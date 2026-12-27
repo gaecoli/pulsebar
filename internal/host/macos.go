@@ -669,8 +669,10 @@ func readDisk(path string) (totalGB, usedGB, freeGB, usedPct float64) {
 		}
 	}
 	bsize := float64(st.Bsize)
-	totalGB = float64(st.Blocks) * bsize / (1024 * 1024 * 1024)
-	freeGB = float64(st.Bavail) * bsize / (1024 * 1024 * 1024)
+	// macOS Finder & System Settings display storage in SI decimal GB (1 GB = 1e9 bytes), not GiB (1024^3).
+	const siGB = 1_000_000_000.0
+	totalGB = float64(st.Blocks) * bsize / siGB
+	freeGB = float64(st.Bavail) * bsize / siGB
 	usedGB = totalGB - freeGB
 	if usedGB < 0 {
 		usedGB = 0

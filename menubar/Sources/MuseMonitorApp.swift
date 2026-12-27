@@ -308,6 +308,8 @@ final class MonitorStore: ObservableObject {
     @Published var latestVersion: String?
     @Published var updateAssetURL: String?
     @Published var isUpdating = false
+    @Published var doctorLines: [(ok: Bool, label: String, detail: String)] = []
+    @Published var showDoctorSheet = false
 
     private var lastUpdateCheck: Date = .distantPast
     var currentVersion: String {
@@ -339,6 +341,7 @@ final class MonitorStore: ObservableObject {
     private var lastSummaryHash = ""
     private var seq = 0
     private var timer: DispatchSourceTimer?
+    private var updateTimer: DispatchSourceTimer?
     private var visiblePanels = 0
     private var caffeinateProc: Process?
     private var managedDaemonProc: Process?
@@ -350,6 +353,7 @@ final class MonitorStore: ObservableObject {
             .appendingPathComponent(".cache/mac-muse-exporter", isDirectory: true)
         ensureDaemonRunning()
         reloadFiles()
+        startUpdateScheduler()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -362,6 +366,8 @@ final class MonitorStore: ObservableObject {
     func cleanup() {
         timer?.cancel()
         timer = nil
+        updateTimer?.cancel()
+        updateTimer = nil
         stopKeepAwake(silent: true)
         if let dp = managedDaemonProc {
             managedDaemonProc = nil
@@ -369,6 +375,17 @@ final class MonitorStore: ObservableObject {
                 dp.terminate()
             }
         }
+    }
+
+    // Coalesced 2-hour background update check (15m leeway -> zero standalone wakeups, ideal for 24/7 Mac Mini)
+    private func startUpdateScheduler() {
+        let t = DispatchSource.makeTimerSource(queue: bgQueue)
+        t.schedule(deadline: .now() + 7200, repeating: .seconds(7200), leeway: .seconds(900))
+        t.setEventHandler { [weak self] in
+            self?.checkForUpdates(manual: false)
+        }
+        t.resume()
+        self.updateTimer = t
     }
 
     private func resolveDaemonBinary() -> String {
@@ -423,6 +440,9 @@ final class MonitorStore: ObservableObject {
         if visible {
             visiblePanels += 1
             reloadFiles()
+            if Date().timeIntervalSince(lastUpdateCheck) >= 1800 {
+                checkForUpdates(manual: false)
+            }
             if timer == nil {
                 startTimer()
             }
@@ -633,23 +653,67 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 3: Flush user DNS cache
+    // Quick Action 3: Flush both macOS user DNS cache & Surge internal DNS cache (zero sudo needed)
     func flushDNS() {
         bgQueue.async { [weak self] in
-            let (code, _) = self?.runQuickProcess(path: "/usr/bin/dscacheutil", args: ["-flushcache"]) ?? (-1, "")
-            self?.showToast(code == 0 ? "DNS 缓存已刷新" : "DNS 刷新失败")
+            guard let self else { return }
+            let (code, _) = self.runQuickProcess(path: "/usr/bin/dscacheutil", args: ["-flushcache"])
+            let surgeCLI = "/Applications/Surge.app/Contents/Applications/surge-cli"
+            var surgeOK = false
+            if FileManager.default.isExecutableFile(atPath: surgeCLI) {
+                let (sCode, _) = self.runQuickProcess(path: surgeCLI, args: ["flush", "dns"])
+                surgeOK = (sCode == 0)
+            }
+            if code == 0 && surgeOK {
+                self.showToast("✓ 系统 + Surge DNS 已清空")
+            } else if code == 0 {
+                self.showToast("✓ 系统 DNS 缓存已刷新")
+            } else {
+                self.showToast("DNS 刷新失败")
+            }
         }
     }
 
-    // Quick Action 4: Run doctor self-check
+    // Quick Action 4: Run doctor self-check & display structured results right inside PulseBar (no terminal needed!)
     func runDoctorCheck() {
         bgQueue.async { [weak self] in
             guard let self else { return }
             let (_, out) = self.runQuickProcess(path: self.resolveDaemonBinary(), args: ["doctor"])
-            if out.contains("ALL CHECKS PASSED") {
-                self.showToast("✓ 自检全通过 (0 告警)")
-            } else {
-                self.showToast("⚠ 自检发现告警，请在终端查看")
+            var parsed: [(ok: Bool, label: String, detail: String)] = []
+            for raw in out.components(separatedBy: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("[PASS]") || line.hasPrefix("[WARN]") {
+                    let isOK = line.hasPrefix("[PASS]")
+                    let rest = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                    let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                    // Doctor formats label padded to 24 chars followed by detail
+                    let label: String
+                    let detail: String
+                    if rest.count > 24 {
+                        let idx = rest.index(rest.startIndex, offsetBy: 24)
+                        label = String(rest[..<idx]).trimmingCharacters(in: .whitespaces)
+                        detail = String(rest[idx...]).trimmingCharacters(in: .whitespaces)
+                    } else if parts.count == 2 {
+                        label = String(parts[0])
+                        detail = String(parts[1])
+                    } else {
+                        label = rest
+                        detail = ""
+                    }
+                    parsed.append((ok: isOK, label: label, detail: detail))
+                }
+            }
+            DispatchQueue.main.async {
+                self.doctorLines = parsed
+                withAnimation(.easeOut(duration: 0.16)) {
+                    self.showDoctorSheet = true
+                }
+                if parsed.isEmpty {
+                    self.showToast("自检未能获取输出")
+                } else {
+                    let warns = parsed.filter { !$0.ok }.count
+                    self.showToast(warns == 0 ? "✓ 自检全通过 (\(parsed.count)/\(parsed.count))" : "⚠ 发现 \(warns) 项告警，已展开明细")
+                }
             }
         }
     }
@@ -669,9 +733,9 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Lightweight GitHub Releases update check (runs once after launch, throttled to every 6h unless manual)
+    // Lightweight GitHub Releases update check (runs on startup, every 2h with 15m leeway, or on panel open after 30m)
     func checkForUpdates(manual: Bool) {
-        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 6 * 3600 { return }
+        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 1800 { return }
         lastUpdateCheck = Date()
         guard let url = URL(string: "https://api.github.com/repos/gaecoli/pulsebar/releases/latest") else { return }
         var req = URLRequest(url: url)
@@ -698,14 +762,18 @@ final class MonitorStore: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
+                let prevLatest = self.latestVersion
                 self.latestVersion = ver
                 self.updateAssetURL = zipURL
+                AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                 if manual {
                     if self.hasUpdate {
                         self.showToast("发现新版本 v\(ver)，点击顶部按钮一键升级")
                     } else {
                         self.showToast("已是最新版本 v\(self.currentVersion)")
                     }
+                } else if self.hasUpdate && prevLatest != ver {
+                    self.showToast("发现新版本 v\(ver)，点击顶部按钮一键升级")
                 }
             }
         }.resume()
@@ -995,13 +1063,13 @@ struct LiquidGlassCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.36))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.08), Color.white.opacity(0.22)],
+                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.10), Color.white.opacity(0.22)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
@@ -1095,7 +1163,10 @@ struct PopoverView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            VisualEffectBackdrop(material: .popover, blending: .behindWindow)
+            VisualEffectBackdrop(material: .hudWindow, blending: .behindWindow)
+                .ignoresSafeArea()
+            Color(nsColor: .windowBackgroundColor)
+                .opacity(0.42)
                 .ignoresSafeArea()
 
             VStack(spacing: 8) {
@@ -1141,6 +1212,11 @@ struct PopoverView: View {
             }
             .padding(12)
 
+            if store.showDoctorSheet {
+                doctorOverlayView
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+
             if let toast = store.toastText {
                 Text(toast)
                     .font(.system(size: 11, weight: .semibold))
@@ -1170,6 +1246,102 @@ struct PopoverView: View {
         .onDisappear { store.setPanelVisible(false) }
     }
 
+    private var doctorOverlayView: some View {
+        let warns = store.doctorLines.filter { !$0.ok }.count
+        return ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
+                }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(warns == 0 ? .mint : .orange)
+                        .font(.system(size: 14, weight: .bold))
+                    Text(warns == 0 ? "系统自检 · 全部通过 (\(store.doctorLines.count)项)" : "系统自检 · \(warns) 项告警")
+                        .font(.system(size: 12.5, weight: .bold))
+                    Spacer()
+                    Button {
+                        let text = store.doctorLines.map { "[\($0.ok ? "PASS" : "WARN")] \($0.label): \($0.detail)" }.joined(separator: "\n")
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制自检报告")
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Divider().opacity(0.25)
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(store.doctorLines.enumerated()), id: \.offset) { _, item in
+                            doctorRow(ok: item.ok, label: item.label, detail: item.detail)
+                        }
+                    }
+                }
+                .frame(maxHeight: 370)
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.92))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.9)
+            )
+            .shadow(color: Color.black.opacity(0.35), radius: 16, y: 6)
+            .padding(14)
+        }
+    }
+
+    private func doctorRow(ok: Bool, label: String, detail: String) -> some View {
+        let fg: Color = ok ? Color.primary : Color.orange
+        let iconColor: Color = ok ? Color.mint : Color.orange
+        let bg: Color = ok ? Color.white.opacity(0.06) : Color.orange.opacity(0.14)
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(iconColor)
+                .font(.system(size: 11))
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(fg)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     private var headerBar: some View {
         HStack(spacing: 7) {
             ZStack {
@@ -1194,7 +1366,7 @@ struct PopoverView: View {
             }
             // Keep-awake coffee duration menu (single click picks duration or turns off)
             Menu {
-                Button("无限期常亮 (∞)") { store.startKeepAwake(seconds: nil, label: "∞") }
+                Button("常亮") { store.startKeepAwake(seconds: nil, label: "常亮") }
                 Divider()
                 Button("30 分钟") { store.startKeepAwake(seconds: 1800, label: "30m") }
                 Button("1 小时") { store.startKeepAwake(seconds: 3600, label: "1h") }
@@ -2086,41 +2258,17 @@ struct PopoverView: View {
 
     private var footerBar: some View {
         HStack(spacing: 12) {
-            Button(action: { store.copyWeeklyReport() }) {
-                Label("周报", systemImage: "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("一键复制 7 天 Markdown 周报")
-
-            Button(action: { store.runDoctorCheck() }) {
-                Label("自检", systemImage: "checkmark.shield")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("运行 mac-muse-exporter doctor 自检")
-
-            Button(action: { store.sleepDisplay() }) {
-                Label("息屏", systemImage: "lock")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("立即息屏锁屏（后台继续运行）")
-
             Button(action: { store.checkForUpdates(manual: true) }) {
-                Label("更新", systemImage: "arrow.down.circle")
+                Label(store.hasUpdate ? "有新版可升" : "检查更新", systemImage: "arrow.down.circle")
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(store.hasUpdate ? .cyan : .secondary)
+            .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
             .help("检查 PulseBar 新版本 (当前 v\(store.currentVersion))")
 
             Spacer()
 
-            Text("v\(store.currentVersion)")
+            Text("v\(store.currentVersion) · ⌘⇧M")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary.opacity(0.75))
 
@@ -2323,9 +2471,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyHandler: EventHandlerRef?
     fileprivate static weak var sharedDelegate: AppDelegate?
 
+    private static let hideDockKey = "PulseBarHideDockIcon"
+    private var hideDockIcon: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.hideDockKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.hideDockKey) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
         _ = MonitorStore.shared
+        NSApp.setActivationPolicy(hideDockIcon ? .accessory : .regular)
         setupStatusItem()
         registerGlobalHotKey()
         if CommandLine.arguments.contains("--preview") {
@@ -2334,15 +2489,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let btn = item.button {
             btn.image = makeEagleMenuBarIcon()
+            btn.imagePosition = .imageLeading
             btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
             btn.target = self
             btn.action = #selector(handleStatusItemClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         self.statusItem = item
+        refreshStatusItemBadge()
+    }
+
+    func refreshStatusItemBadge() {
+        guard let btn = statusItem?.button else { return }
+        let store = MonitorStore.shared
+        if store.hasUpdate, let latest = store.latestVersion {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .foregroundColor: NSColor.systemCyan,
+                .font: NSFont.systemFont(ofSize: 13, weight: .bold)
+            ]
+            btn.attributedTitle = NSAttributedString(string: "•", attributes: attrs)
+            btn.toolTip = "PulseBar · 发现新版本 v\(latest) 可一键升级 (左键面板 · 右键菜单)"
+        } else {
+            btn.attributedTitle = NSAttributedString(string: "")
+            btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
+        }
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -2382,11 +2555,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let awakeTitle = store.keepAwake ? "防休眠 (已开 · \(store.keepAwakeBadge ?? "∞"))" : "防休眠"
+        let awakeTitle = store.keepAwake ? "防休眠 (已开 · \(store.keepAwakeBadge ?? "常亮"))" : "防休眠"
         let awakeRoot = NSMenuItem(title: awakeTitle, action: nil, keyEquivalent: "")
         let awakeSub = NSMenu()
         let durations: [(String, Int?, String)] = [
-            ("无限期常亮 (∞)", nil, "∞"),
+            ("常亮", nil, "常亮"),
             ("30 分钟", 1800, "30m"),
             ("1 小时", 3600, "1h"),
             ("2 小时", 7200, "2h"),
@@ -2415,6 +2588,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         docItem.target = self
         menu.addItem(docItem)
 
+        let dockItem = NSMenuItem(
+            title: hideDockIcon ? "显示程序坞 (Dock) 图标" : "隐藏程序坞 (Dock) 图标",
+            action: #selector(menuToggleDockIcon),
+            keyEquivalent: ""
+        )
+        dockItem.target = self
+        menu.addItem(dockItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出 PulseBar", action: #selector(menuQuit), keyEquivalent: "q")
@@ -2431,12 +2612,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuUpgrade() { MonitorStore.shared.performSelfUpgrade() }
     @objc private func menuCheckUpdate() { MonitorStore.shared.checkForUpdates(manual: true) }
     @objc private func menuFlushDNS() { MonitorStore.shared.flushDNS() }
-    @objc private func menuDoctor() { MonitorStore.shared.runDoctorCheck() }
+    @objc private func menuDoctor() {
+        if panel == nil || !(panel?.isVisible ?? false) {
+            togglePanel()
+        }
+        MonitorStore.shared.runDoctorCheck()
+    }
+    @objc private func menuToggleDockIcon() {
+        let nextHide = !hideDockIcon
+        hideDockIcon = nextHide
+        NSApp.setActivationPolicy(nextHide ? .accessory : .regular)
+        if !nextHide {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
     @objc private func menuStopKeepAwake() { MonitorStore.shared.stopKeepAwake() }
     @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
     @objc private func menuStartKeepAwake(_ sender: NSMenuItem) {
         switch sender.tag {
-        case 0: MonitorStore.shared.startKeepAwake(seconds: nil, label: "∞")
+        case 0: MonitorStore.shared.startKeepAwake(seconds: nil, label: "常亮")
         case 1: MonitorStore.shared.startKeepAwake(seconds: 1800, label: "30m")
         case 2: MonitorStore.shared.startKeepAwake(seconds: 3600, label: "1h")
         case 3: MonitorStore.shared.startKeepAwake(seconds: 7200, label: "2h")
