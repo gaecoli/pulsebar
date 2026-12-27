@@ -310,6 +310,8 @@ final class MonitorStore: ObservableObject {
     @Published var isUpdating = false
     @Published var doctorLines: [(ok: Bool, label: String, detail: String)] = []
     @Published var showDoctorSheet = false
+    @Published var finderDiskFreeGB: Double?
+    @Published var finderDiskUsedPct: Double?
 
     private var lastUpdateCheck: Date = .distantPast
     var currentVersion: String {
@@ -500,8 +502,24 @@ final class MonitorStore: ObservableObject {
                 newSum = parsed
             }
 
-            if newLive != nil || newSum != nil {
+            // Read macOS Finder/System Settings exact available disk (includes APFS purgeable space)
+            var fFree: Double?
+            var fPct: Double?
+            if let rv = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
+               let tot = rv.volumeTotalCapacity, tot > 0,
+               let avail = rv.volumeAvailableCapacityForImportantUsage, avail >= 0 {
+                let totGB = Double(tot) / 1_000_000_000.0
+                let avGB = Double(avail) / 1_000_000_000.0
+                fFree = avGB
+                fPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
+            }
+
+            if newLive != nil || newSum != nil || fFree != nil {
                 DispatchQueue.main.async {
+                    if let ff = fFree, let fp = fPct {
+                        self.finderDiskFreeGB = ff
+                        self.finderDiskUsedPct = fp
+                    }
                     if let l = newLive {
                         self.live = l
                         self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
@@ -1085,6 +1103,7 @@ struct CompactRingGauge: View {
     let sub: String
     let icon: String?
     let colors: [Color]
+    var centerText: String? = nil
 
     var body: some View {
         VStack(spacing: 5) {
@@ -1107,8 +1126,8 @@ struct CompactRingGauge: View {
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(colors.last ?? .primary)
                     }
-                    Text(String(format: "%.0f%%", pct))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                    Text(centerText ?? String(format: "%.0f%%", pct))
+                        .font(.system(size: centerText != nil ? 11.5 : 13, weight: .bold, design: .rounded))
                         .monospacedDigit()
                 }
             }
@@ -1483,35 +1502,58 @@ struct PopoverView: View {
                 }
 
                 LiquidGlassCard {
-                    HStack(spacing: 6) {
-                        CompactRingGauge(
-                            title: "CPU",
-                            pct: h.cpuUsedPct,
-                            sub: String(format: "%d核·%.1f", h.cpuCores, h.load1),
-                            icon: nil,
-                            colors: gaugeColors(h.cpuUsedPct, defaultPair: [.cyan, .blue])
-                        )
-                        CompactRingGauge(
-                            title: "内存",
-                            pct: h.memUsedPct,
-                            sub: String(format: "%.0f GB", h.memTotalGB),
-                            icon: nil,
-                            colors: gaugeColors(h.memUsedPct, defaultPair: [.indigo, .purple])
-                        )
-                        CompactRingGauge(
-                            title: "磁盘",
-                            pct: h.diskUsedPct,
-                            sub: String(format: "余%.0fG", h.diskFreeGB),
-                            icon: nil,
-                            colors: gaugeColors(h.diskUsedPct, defaultPair: [.mint, .teal])
-                        )
-                        CompactRingGauge(
-                            title: "电量",
-                            pct: Double(max(h.batteryPct, 0)),
-                            sub: "健康\(h.batteryHealthPct)%",
-                            icon: h.charging ? "bolt.fill" : nil,
-                            colors: h.batteryPct <= 20 ? [.orange, .red] : [.green, .mint]
-                        )
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("系统资源")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            Text(String(format: "%d核 · 负载 %.2f", h.cpuCores, h.load1))
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 6) {
+                            CompactRingGauge(
+                                title: "CPU",
+                                pct: h.cpuUsedPct,
+                                sub: String(format: "%d核·%.1f", h.cpuCores, h.load1),
+                                icon: nil,
+                                colors: gaugeColors(h.cpuUsedPct, defaultPair: [.cyan, .blue])
+                            )
+                            CompactRingGauge(
+                                title: "内存",
+                                pct: h.memUsedPct,
+                                sub: String(format: "%.0f GB", h.memTotalGB),
+                                icon: nil,
+                                colors: gaugeColors(h.memUsedPct, defaultPair: [.indigo, .purple])
+                            )
+                            let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
+                            let diskFree = store.finderDiskFreeGB ?? h.diskFreeGB
+                            CompactRingGauge(
+                                title: "磁盘",
+                                pct: diskPct,
+                                sub: String(format: "余%.0fG", diskFree),
+                                icon: nil,
+                                colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
+                            )
+                            if h.batteryPct >= 0 {
+                                CompactRingGauge(
+                                    title: "电量",
+                                    pct: Double(h.batteryPct),
+                                    sub: h.batteryHealthPct > 0 ? "健康\(h.batteryHealthPct)%" : (h.charging ? "充电中" : "电池"),
+                                    icon: h.charging ? "bolt.fill" : nil,
+                                    colors: h.batteryPct <= 20 ? [.orange, .red] : [.green, .mint]
+                                )
+                            } else {
+                                CompactRingGauge(
+                                    title: "电源",
+                                    pct: 100,
+                                    sub: "交流直供",
+                                    icon: "powerplug.fill",
+                                    colors: [.mint, .cyan],
+                                    centerText: "AC"
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1578,14 +1620,18 @@ struct PopoverView: View {
                                     .onContinuousHover { phase in
                                         switch phase {
                                         case .active(let loc):
-                                            let origin = geo[proxy.plotAreaFrame].origin
-                                            if let rawID: Int = proxy.value(atX: loc.x - origin.x),
-                                               let nearest = store.netSeries.min(by: { abs($0.id - rawID) < abs($1.id - rawID) }),
-                                               hoveredNetID != nearest.id {
-                                                withAnimation(.easeOut(duration: 0.1)) { hoveredNetID = nearest.id }
+                                            let series = store.netSeries
+                                            guard !series.isEmpty else { return }
+                                            let plotFrame = geo[proxy.plotAreaFrame]
+                                            let width = max(plotFrame.width, 1)
+                                            let relX = min(max((loc.x - plotFrame.origin.x) / width, 0), 1)
+                                            let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
+                                            let targetID = series[idx].id
+                                            if hoveredNetID != targetID {
+                                                hoveredNetID = targetID
                                             }
                                         case .ended:
-                                            withAnimation(.easeOut(duration: 0.15)) { hoveredNetID = nil }
+                                            hoveredNetID = nil
                                         }
                                     }
                             }
@@ -1664,6 +1710,20 @@ struct PopoverView: View {
                         }
                         if let procs = h.topProcs, !procs.isEmpty {
                             Divider().opacity(0.2)
+                            HStack {
+                                Text("Top 进程")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("CPU")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 46, alignment: .trailing)
+                                Text("内存")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, alignment: .trailing)
+                            }
                             ForEach(procs) { p in
                                 HStack {
                                     Text(p.name).font(.system(size: 11)).lineLimit(1)
