@@ -18,19 +18,27 @@
 
 ## Install
 
-### Option 1: Homebrew (Recommended)
+### Option 1: One-Line Installer (Zero Gatekeeper Popup, Recommended)
 
 ```bash
-brew install --cask gaecoli/tap/pulsebar
+curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash
 ```
 
-To upgrade later:
+### Option 2: Homebrew
+
+```bash
+brew tap gaecoli/tap
+brew trust gaecoli/tap
+brew install --cask --no-quarantine gaecoli/tap/pulsebar
+```
+
+To upgrade later (or use the built-in one-click Upgrade banner inside PulseBar):
 
 ```bash
 brew upgrade --cask pulsebar
 ```
 
-### Option 2: Direct Download (`.dmg`)
+### Option 3: Direct Download (`.dmg`)
 
 1. Download `PulseBar-v1.0.0-arm64.dmg` from [GitHub Releases](https://github.com/gaecoli/pulsebar/releases).
 2. Drag **PulseBar.app** into `/Applications` and launch it.
