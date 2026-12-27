@@ -413,7 +413,7 @@ struct PopoverView: View {
                                 CompactRingGauge(
                                     title: "电源",
                                     pct: 100,
-                                    sub: "交流电",
+                                    sub: "已通电",
                                     icon: nil,
                                     colors: [.mint, .cyan],
                                     isACPower: true

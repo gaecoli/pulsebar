@@ -536,6 +536,8 @@ final class MonitorStore: ObservableObject {
                     _ = self.runQuickProcess(path: brewBin, args: ["update"])
                     let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"])
                     if upCode == 0 {
+                        // Purge old downloaded installers so upgrades never accumulate disk space
+                        _ = self.runQuickProcess(path: brewBin, args: ["cleanup", "--prune=all", "pulsebar"])
                         self.relaunchApp()
                         return
                     }

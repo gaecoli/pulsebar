@@ -179,8 +179,192 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func fmtBarSpeed(_ kbps: Double) -> String {
         if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
-        if kbps >= 10 { return String(format: "%.0fK", kbps) }
         return String(format: "%.0fK", max(0, kbps))
+    }
+
+    // Draws a crisp Retina template NSImage with true split alignment (label flush-left, value flush-right)
+    // so numbers never shift labels and 3-item layouts form a harmonious proportional rectangle.
+    private func renderMenuBarCompositeImage(hasUpdate: Bool, host: HostStatus?, diskPct: Double) -> NSImage {
+        let eagle = makeEagleMenuBarIcon()
+        let eagleW: CGFloat = 18
+        let barH: CGFloat = 22
+
+        guard anyBarMetricEnabled, let h = host else {
+            if !hasUpdate { return eagle }
+            let w: CGFloat = eagleW + 7
+            let img = NSImage(size: NSSize(width: w, height: barH), flipped: false) { _ in
+                eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: eagleW + 2, y: 12, width: 4.5, height: 4.5)).fill()
+                return true
+            }
+            img.isTemplate = true
+            return img
+        }
+
+        // Collect selected metric pairs (shortTag, fullTag, value)
+        var sys: [(short: String, full: String, val: String)] = []
+        if showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", h.cpuUsedPct))) }
+        if showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", h.memUsedPct))) }
+        if showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
+        let rxVal = fmtBarSpeed(h.netRxKBps)
+        let txVal = fmtBarSpeed(h.netTxKBps)
+
+        let startX: CGFloat = eagleW + (hasUpdate ? 7 : 3.5)
+
+        func measure(_ s: String, _ f: NSFont) -> CGFloat {
+            ceil(NSAttributedString(string: s, attributes: [.font: f]).size().width)
+        }
+        func drawText(_ s: String, _ f: NSFont, x: CGFloat, y: CGFloat, alpha: CGFloat = 1.0) {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: f,
+                .foregroundColor: NSColor.black.withAlphaComponent(alpha)
+            ]
+            NSAttributedString(string: s, attributes: attrs).draw(at: NSPoint(x: x, y: y))
+        }
+
+        if !barTwoLine {
+            let f = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            var parts: [String] = sys.map { "\($0.full) \($0.val)" }
+            if showBarNet { parts.append("↓\(rxVal) ↑\(txVal)") }
+            let text = parts.joined(separator: " · ")
+            let textW = measure(text, f)
+            let totalW = startX + textW + 1
+            let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { _ in
+                eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+                if hasUpdate {
+                    NSColor.black.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: eagleW + 1.5, y: 13, width: 4, height: 4)).fill()
+                }
+                drawText(text, f, x: startX, y: 4.5)
+                return true
+            }
+            img.isTemplate = true
+            return img
+        }
+
+        // Two-line precision layouts (compact gaps, stable flush-left labels & flush-right values):
+        let fTiny = NSFont.monospacedDigitSystemFont(ofSize: 7.8, weight: .semibold)
+        let fRow  = NSFont.monospacedDigitSystemFont(ofSize: 8.8, weight: .semibold)
+        let fHero = NSFont.monospacedDigitSystemFont(ofSize: 9.8, weight: .bold)
+        let fSingle = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+
+        var blockW: CGFloat = 38
+        var drawBlock: ((CGFloat) -> Void) = { _ in }
+
+        if !showBarNet {
+            switch sys.count {
+            case 1:
+                let txt = "\(sys[0].full) \(sys[0].val)"
+                blockW = measure(txt, fSingle)
+                drawBlock = { ox in drawText(txt, fSingle, x: ox, y: 4.5) }
+            case 2:
+                // 2 items: labels strictly flush-left, values strictly flush-right (compact 2pt min gap)
+                let lblW = max(measure(sys[0].full, fRow), measure(sys[1].full, fRow))
+                let valW = max(measure("99%", fRow), max(measure(sys[0].val, fRow), measure(sys[1].val, fRow)))
+                blockW = lblW + 2 + valW
+                drawBlock = { ox in
+                    drawText(sys[0].full, fRow, x: ox, y: 11.2, alpha: 0.78)
+                    drawText(sys[0].val, fRow, x: ox + blockW - measure(sys[0].val, fRow), y: 11.2)
+                    drawText(sys[1].full, fRow, x: ox, y: 1.5, alpha: 0.78)
+                    drawText(sys[1].val, fRow, x: ox + blockW - measure(sys[1].val, fRow), y: 1.5)
+                }
+            default:
+                // 3 items: top row has 2 compact items, bottom row has 1 bold item; matched widths for tight middle gap
+                let topLeft = "\(sys[0].short)\(sys[0].val)"
+                let topRight = "\(sys[1].short)\(sys[1].val)"
+                let topW = measure(topLeft, fTiny) + 3.5 + measure(topRight, fTiny)
+                let botValW = max(measure("99%", fHero), measure(sys[2].val, fHero))
+                let botMinW = measure(sys[2].full, fHero) + 2 + botValW
+                blockW = max(topW, botMinW)
+                drawBlock = { ox in
+                    drawText(topLeft, fTiny, x: ox, y: 12.4, alpha: 0.85)
+                    drawText(topRight, fTiny, x: ox + blockW - measure(topRight, fTiny), y: 12.4, alpha: 0.85)
+                    drawText(sys[2].full, fHero, x: ox, y: 1.0)
+                    drawText(sys[2].val, fHero, x: ox + blockW - measure(sys[2].val, fHero), y: 1.0)
+                }
+            }
+        } else {
+            let speedMinW = max(measure("999K", fRow), max(measure(rxVal, fRow), measure(txVal, fRow)))
+            switch sys.count {
+            case 0:
+                // Net only: arrows strictly flush-left, speeds strictly flush-right
+                let arrowW = measure("↓", fRow)
+                blockW = arrowW + 1.5 + speedMinW
+                drawBlock = { ox in
+                    drawText("↓", fRow, x: ox, y: 11.2, alpha: 0.8)
+                    drawText(rxVal, fRow, x: ox + blockW - measure(rxVal, fRow), y: 11.2)
+                    drawText("↑", fRow, x: ox, y: 1.5, alpha: 0.8)
+                    drawText(txVal, fRow, x: ox + blockW - measure(txVal, fRow), y: 1.5)
+                }
+            case 1:
+                // 1 sys + Net: top compact ↓/↑ flush left & right, bottom larger bold sys flush left & right
+                let topL = "↓\(rxVal)"
+                let topR = "↑\(txVal)"
+                let topW = measure(topL, fTiny) + 3.5 + measure(topR, fTiny)
+                let botValW = max(measure("99%", fHero), measure(sys[0].val, fHero))
+                let botMinW = measure(sys[0].full, fHero) + 2 + botValW
+                blockW = max(topW, botMinW)
+                drawBlock = { ox in
+                    drawText(topL, fTiny, x: ox, y: 12.4, alpha: 0.85)
+                    drawText(topR, fTiny, x: ox + blockW - measure(topR, fTiny), y: 12.4, alpha: 0.85)
+                    drawText(sys[0].full, fHero, x: ox, y: 1.0)
+                    drawText(sys[0].val, fHero, x: ox + blockW - measure(sys[0].val, fHero), y: 1.0)
+                }
+            case 2:
+                // 2x2 grid: left col (label left, pct right) + right col (arrow left, speed right)
+                let col1LblW = max(measure(sys[0].short, fRow), measure(sys[1].short, fRow))
+                let col1ValW = max(measure("99%", fRow), max(measure(sys[0].val, fRow), measure(sys[1].val, fRow)))
+                let col1W = col1LblW + 1.5 + col1ValW
+                let col2W = measure("↓", fRow) + 1.5 + speedMinW
+                let gap: CGFloat = 4.5
+                blockW = col1W + gap + col2W
+                drawBlock = { ox in
+                    drawText(sys[0].short, fRow, x: ox, y: 11.2, alpha: 0.78)
+                    drawText(sys[0].val, fRow, x: ox + col1W - measure(sys[0].val, fRow), y: 11.2)
+                    drawText(sys[1].short, fRow, x: ox, y: 1.5, alpha: 0.78)
+                    drawText(sys[1].val, fRow, x: ox + col1W - measure(sys[1].val, fRow), y: 1.5)
+                    let c2 = ox + col1W + gap
+                    drawText("↓", fRow, x: c2, y: 11.2, alpha: 0.8)
+                    drawText(rxVal, fRow, x: c2 + col2W - measure(rxVal, fRow), y: 11.2)
+                    drawText("↑", fRow, x: c2, y: 1.5, alpha: 0.8)
+                    drawText(txVal, fRow, x: c2 + col2W - measure(txVal, fRow), y: 1.5)
+                }
+            default:
+                // All 4: left 2-over-1 sys block + right ↓/↑ speed col
+                let topL = "\(sys[0].short)\(sys[0].val)"
+                let topR = "\(sys[1].short)\(sys[1].val)"
+                let botValW = max(measure("99%", fRow), measure(sys[2].val, fRow))
+                let leftW = max(measure(topL, fTiny) + 3.5 + measure(topR, fTiny), measure(sys[2].full, fRow) + 2 + botValW)
+                let rightW = measure("↓", fRow) + 1.5 + speedMinW
+                let gap: CGFloat = 4.5
+                blockW = leftW + gap + rightW
+                drawBlock = { ox in
+                    drawText(topL, fTiny, x: ox, y: 12.4, alpha: 0.85)
+                    drawText(topR, fTiny, x: ox + leftW - measure(topR, fTiny), y: 12.4, alpha: 0.85)
+                    drawText(sys[2].full, fRow, x: ox, y: 1.5, alpha: 0.85)
+                    drawText(sys[2].val, fRow, x: ox + leftW - measure(sys[2].val, fRow), y: 1.5)
+                    let c2 = ox + leftW + gap
+                    drawText("↓", fRow, x: c2, y: 11.2, alpha: 0.8)
+                    drawText(rxVal, fRow, x: c2 + rightW - measure(rxVal, fRow), y: 11.2)
+                    drawText("↑", fRow, x: c2, y: 1.5, alpha: 0.8)
+                    drawText(txVal, fRow, x: c2 + rightW - measure(txVal, fRow), y: 1.5)
+                }
+            }
+        }
+
+        let totalW = startX + blockW + 1
+        let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { _ in
+            eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+            if hasUpdate {
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: eagleW + 1.5, y: 13, width: 4, height: 4)).fill()
+            }
+            drawBlock(startX)
+            return true
+        }
+        img.isTemplate = true
+        return img
     }
 
     func refreshStatusItemBadge() {
@@ -188,106 +372,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let store = MonitorStore.shared
         store.menuBarMetricsActive = anyBarMetricEnabled
 
-        let out = NSMutableAttributedString()
         if store.hasUpdate, let latest = store.latestVersion {
-            out.append(NSAttributedString(string: "•", attributes: [
-                .foregroundColor: NSColor.systemCyan,
-                .font: NSFont.systemFont(ofSize: 13, weight: .bold)
-            ]))
             btn.toolTip = "PulseBar · 发现新版本 v\(latest) 可一键升级 (左键面板 · 右键菜单)"
         } else {
             btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
         }
 
-        if anyBarMetricEnabled, let h = store.live?.host {
-            let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
-            if barTwoLine {
-                let smallFont = NSFont.monospacedSystemFont(ofSize: 8.6, weight: .semibold)
-                let midFont = NSFont.monospacedSystemFont(ofSize: 9.4, weight: .bold)
-                let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-
-                var sysShort: [String] = []
-                var sysFull: [String] = []
-                if showBarCPU {
-                    sysShort.append(String(format: "C %2.0f%%", h.cpuUsedPct))
-                    sysFull.append(String(format: "CPU %.0f%%", h.cpuUsedPct))
-                }
-                if showBarMem {
-                    sysShort.append(String(format: "M %2.0f%%", h.memUsedPct))
-                    sysFull.append(String(format: "MEM %.0f%%", h.memUsedPct))
-                }
-                if showBarDisk {
-                    sysShort.append(String(format: "D %2.0f%%", diskPct))
-                    sysFull.append(String(format: "SSD %.0f%%", diskPct))
-                }
-
-                let rxStr = "↓\(fmtBarSpeed(h.netRxKBps))"
-                let txStr = "↑\(fmtBarSpeed(h.netTxKBps))"
-
-                func appendTwoLines(top: String, topFont: NSFont, bot: String, botFont: NSFont, align: NSTextAlignment = .right) {
-                    let pStyle = NSMutableParagraphStyle()
-                    pStyle.lineSpacing = 0
-                    pStyle.maximumLineHeight = 9.5
-                    pStyle.minimumLineHeight = 9.5
-                    pStyle.alignment = align
-                    out.append(NSAttributedString(string: " \(top)\n", attributes: [
-                        .font: topFont,
-                        .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: pStyle,
-                        .baselineOffset: -1.5
-                    ]))
-                    out.append(NSAttributedString(string: " \(bot)", attributes: [
-                        .font: botFont,
-                        .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: pStyle,
-                        .baselineOffset: -1.5
-                    ]))
-                }
-
-                if !showBarNet {
-                    switch sysFull.count {
-                    case 1:
-                        out.append(NSAttributedString(string: " " + sysFull[0], attributes: [
-                            .font: singleFont,
-                            .foregroundColor: NSColor.labelColor
-                        ]))
-                    case 2:
-                        appendTwoLines(top: sysFull[0], topFont: smallFont, bot: sysFull[1], botFont: smallFont, align: .right)
-                    default:
-                        appendTwoLines(
-                            top: "\(sysShort[0])  \(sysShort[1])",
-                            topFont: smallFont,
-                            bot: sysFull[2],
-                            botFont: midFont,
-                            align: .right
-                        )
-                    }
-                } else {
-                    switch sysShort.count {
-                    case 0:
-                        appendTwoLines(top: rxStr, topFont: smallFont, bot: txStr, botFont: smallFont, align: .right)
-                    case 1:
-                        appendTwoLines(top: "\(rxStr) \(txStr)", topFont: smallFont, bot: sysFull[0], botFont: midFont, align: .right)
-                    case 2:
-                        appendTwoLines(top: "\(sysShort[0])  \(rxStr)", topFont: smallFont, bot: "\(sysShort[1])  \(txStr)", botFont: smallFont, align: .right)
-                    default:
-                        appendTwoLines(top: "\(sysShort[0]) \(sysShort[1]) \(rxStr)", topFont: smallFont, bot: "\(sysFull[2])  \(txStr)", botFont: smallFont, align: .right)
-                    }
-                }
-            } else {
-                var parts: [String] = []
-                if showBarCPU { parts.append(String(format: "CPU %.0f%%", h.cpuUsedPct)) }
-                if showBarMem { parts.append(String(format: "MEM %.0f%%", h.memUsedPct)) }
-                if showBarDisk { parts.append(String(format: "SSD %.0f%%", diskPct)) }
-                if showBarNet { parts.append("↓\(fmtBarSpeed(h.netRxKBps)) ↑\(fmtBarSpeed(h.netTxKBps))") }
-                let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-                out.append(NSAttributedString(string: " " + parts.joined(separator: " · "), attributes: [
-                    .font: singleFont,
-                    .foregroundColor: NSColor.labelColor
-                ]))
-            }
-        }
-        btn.attributedTitle = out
+        let diskPct = store.finderDiskUsedPct ?? store.live?.host.diskUsedPct ?? 0
+        btn.attributedTitle = NSAttributedString(string: "")
+        btn.image = renderMenuBarCompositeImage(hasUpdate: store.hasUpdate, host: store.live?.host, diskPct: diskPct)
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
