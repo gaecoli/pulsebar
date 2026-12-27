@@ -352,6 +352,12 @@ func detectAIExitTimezone(activeNode string) *model.EgressTZInfo {
 	if err := json.NewDecoder(resp.Body).Decode(&geo); err != nil || !geo.Success || geo.Timezone.ID == "" {
 		return fallbackTZForNode(activeNode)
 	}
+	// Guard against split-routing mismatch: `ipwho.is` may traverse the default Proxies group (e.g. TW)
+	// while the AI group uses a US/JP/SG/GB node. If the node name clearly encodes a different country,
+	// trust the node's region timezone instead of the default proxy's GeoIP.
+	if expected := expectedCountryForNode(activeNode); expected != "" && !strings.EqualFold(geo.CountryCode, expected) {
+		return fallbackTZForNode(activeNode)
+	}
 	locale := "en_US.UTF-8"
 	switch geo.CountryCode {
 	case "JP":
@@ -374,6 +380,26 @@ func detectAIExitTimezone(activeNode string) *model.EgressTZInfo {
 	aiTZMu.Unlock()
 	res := *info
 	return &res
+}
+
+func expectedCountryForNode(node string) string {
+	low := strings.ToLower(node)
+	switch {
+	case strings.Contains(low, "-us") || strings.Contains(low, "usa") || strings.Contains(low, "美国") || strings.HasSuffix(low, "us"):
+		return "US"
+	case strings.Contains(low, "-jp") || strings.Contains(low, "jpn") || strings.Contains(low, "日本") || strings.HasSuffix(low, "jp"):
+		return "JP"
+	case strings.Contains(low, "-sg") || strings.Contains(low, "sgp") || strings.Contains(low, "狮城") || strings.HasSuffix(low, "sg"):
+		return "SG"
+	case strings.Contains(low, "-tw") || strings.Contains(low, "twn") || strings.Contains(low, "台湾") || strings.HasSuffix(low, "tw"):
+		return "TW"
+	case strings.Contains(low, "-gb") || strings.Contains(low, "-uk") || strings.Contains(low, "英国"):
+		return "GB"
+	case strings.Contains(low, "-de") || strings.Contains(low, "德国"):
+		return "DE"
+	default:
+		return ""
+	}
 }
 
 func fallbackTZForNode(node string) *model.EgressTZInfo {

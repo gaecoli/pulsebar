@@ -347,6 +347,9 @@ final class MonitorStore: ObservableObject {
     private var timer: DispatchSourceTimer?
     private var updateTimer: DispatchSourceTimer?
     private var visiblePanels = 0
+    var menuBarMetricsActive = false {
+        didSet { updateTimerLifecycle() }
+    }
     private var caffeinateProc: Process?
     private var managedDaemonProc: Process?
     private var toastWorkItem: DispatchWorkItem?
@@ -381,10 +384,10 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Coalesced 2-hour background update check (15m leeway -> zero standalone wakeups, ideal for 24/7 Mac Mini)
+    // Coalesced 15-minute background update check (3m leeway -> coalesced wakeups, zero GitHub API rate limit via releases/latest redirect)
     private func startUpdateScheduler() {
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + 7200, repeating: .seconds(7200), leeway: .seconds(900))
+        t.schedule(deadline: .now() + 900, repeating: .seconds(900), leeway: .seconds(180))
         t.setEventHandler { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -439,23 +442,29 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Zero-wakeup idle: timer ONLY runs (every 10s) while a PulseBar panel/popover is actually open on screen.
+    // Zero-wakeup idle: timer ONLY runs (every 10s) while a panel is open OR menu bar live metrics are enabled.
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
             reloadFiles()
-            if Date().timeIntervalSince(lastUpdateCheck) >= 1800 {
+            if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
                 checkForUpdates(manual: false)
             }
+        } else {
+            visiblePanels = max(0, visiblePanels - 1)
+        }
+        updateTimerLifecycle()
+    }
+
+    private func updateTimerLifecycle() {
+        let shouldRun = visiblePanels > 0 || menuBarMetricsActive
+        if shouldRun {
             if timer == nil {
                 startTimer()
             }
         } else {
-            visiblePanels = max(0, visiblePanels - 1)
-            if visiblePanels == 0 {
-                timer?.cancel()
-                timer = nil
-            }
+            timer?.cancel()
+            timer = nil
         }
     }
 
@@ -525,6 +534,7 @@ final class MonitorStore: ObservableObject {
                     if let l = newLive {
                         self.live = l
                         self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
+                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                     }
                     if let s = newSum { self.summary = s }
                 }
@@ -753,36 +763,30 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Lightweight GitHub Releases update check (runs on startup, every 2h with 15m leeway, or on panel open after 30m)
+    // Zero-rate-limit update check via GitHub /releases/latest redirect (never hits api.github.com 60/hr limit, ignores HTTP cache).
+    // Fires a one-time native macOS notification banner per new version so 24/7 Macs notify automatically.
+    private var notifiedVersion: String = ""
+
     func checkForUpdates(manual: Bool) {
-        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 1800 { return }
+        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 300 { return }
         lastUpdateCheck = Date()
-        guard let url = URL(string: "https://api.github.com/repos/gaecoli/pulsebar/releases/latest") else { return }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 8
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        guard let url = URL(string: "https://github.com/gaecoli/pulsebar/releases/latest") else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
+        req.httpMethod = "HEAD"
         req.setValue("PulseBar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
             guard let self else { return }
-            guard err == nil, let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = obj["tag_name"] as? String else {
+            guard err == nil,
+                  let finalURL = resp?.url?.absoluteString,
+                  let range = finalURL.range(of: "/releases/tag/") else {
                 if manual { self.showToast("检查更新失败，请检查网络") }
                 return
             }
+            let tag = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\r"))
             let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            var zipURL: String?
-            if let assets = obj["assets"] as? [[String: Any]] {
-                for a in assets {
-                    if let name = a["name"] as? String, name.hasSuffix("-arm64.zip"),
-                       let dl = a["browser_download_url"] as? String {
-                        zipURL = dl
-                        break
-                    }
-                }
-            }
+            guard !ver.isEmpty else { return }
+            let zipURL = "https://github.com/gaecoli/pulsebar/releases/download/\(tag)/PulseBar-\(tag)-arm64.zip"
             DispatchQueue.main.async {
-                let prevLatest = self.latestVersion
                 self.latestVersion = ver
                 self.updateAssetURL = zipURL
                 AppDelegate.sharedDelegate?.refreshStatusItemBadge()
@@ -792,11 +796,19 @@ final class MonitorStore: ObservableObject {
                     } else {
                         self.showToast("已是最新版本 v\(self.currentVersion)")
                     }
-                } else if self.hasUpdate && prevLatest != ver {
-                    self.showToast("发现新版本 v\(ver)，点击顶部按钮一键升级")
+                } else if self.hasUpdate && self.notifiedVersion != ver {
+                    self.notifiedVersion = ver
+                    self.postUpdateNotification(version: ver)
                 }
             }
         }.resume()
+    }
+
+    private func postUpdateNotification(version: String) {
+        bgQueue.async { [weak self] in
+            let script = "display notification \"PulseBar v\(version) 已发布，点击顶部鹰头即可一键升级\" with title \"PulseBar 发现新版本\""
+            _ = self?.runQuickProcess(path: "/usr/bin/osascript", args: ["-e", script])
+        }
     }
 
     // One-click self-upgrade: uses Homebrew Cask if brew-managed, else downloads official release ZIP & atomically swaps /Applications/PulseBar.app
@@ -876,6 +888,29 @@ final class MonitorStore: ObservableObject {
         return ("America/Los_Angeles", "en_US.UTF-8", "US · America/Los_Angeles")
     }
 
+    @Published var autoGuardedBundleIDs: Set<String> = {
+        if let saved = UserDefaults.standard.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String] {
+            return Set(saved)
+        }
+        return ["com.anthropic.claudefordesktop", "com.openai.chat"]
+    }()
+
+    func toggleAutoGuardApp(_ app: AIAppOption) {
+        if autoGuardedBundleIDs.contains(app.bundleID) {
+            autoGuardedBundleIDs.remove(app.bundleID)
+            UserDefaults.standard.set(Array(autoGuardedBundleIDs), forKey: "PulseBarAutoGuardBundleIDs")
+            showToast("已取消自动对齐 \(app.name)")
+        } else {
+            autoGuardedBundleIDs.insert(app.bundleID)
+            UserDefaults.standard.set(Array(autoGuardedBundleIDs), forKey: "PulseBarAutoGuardBundleIDs")
+            showToast("✓ 已开启 \(app.name) 启动自动对齐 (\(currentAITZ.tz))")
+        }
+    }
+
+    func isAppAutoGuarded(_ bundleID: String) -> Bool {
+        autoGuardedBundleIDs.contains(bundleID)
+    }
+
     struct AIAppOption: Identifiable, Hashable {
         let id: String
         let name: String
@@ -891,7 +926,9 @@ final class MonitorStore: ObservableObject {
             AIAppOption(id: "chatgpt", name: "ChatGPT", bundleID: "com.openai.chat", appPath: "/Applications/ChatGPT.app"),
             AIAppOption(id: "antigravity", name: "Antigravity", bundleID: "com.google.antigravity", appPath: "/Applications/Antigravity.app"),
             AIAppOption(id: "cursor", name: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", appPath: "/Applications/Cursor.app"),
-            AIAppOption(id: "windsurf", name: "Windsurf", bundleID: "com.exafunction.windsurf", appPath: "/Applications/Windsurf.app")
+            AIAppOption(id: "windsurf", name: "Windsurf", bundleID: "com.exafunction.windsurf", appPath: "/Applications/Windsurf.app"),
+            AIAppOption(id: "cmux", name: "cmux", bundleID: "com.cmuxterm.app", appPath: "/Applications/cmux.app"),
+            AIAppOption(id: "iterm", name: "iTerm", bundleID: "com.googlecode.iterm2", appPath: "/Applications/iTerm.app")
         ]
         return candidates.filter { FileManager.default.fileExists(atPath: $0.appPath) }
     }
@@ -1887,17 +1924,23 @@ struct PopoverView: View {
         let terms = store.availableTerminals
         return Menu {
             if !apps.isEmpty {
-                Section("桌面 AI 应用 (对齐出口时区)") {
+                Section("启动自动对齐出口时区 (勾选即生效)") {
                     ForEach(apps) { app in
-                        let running = store.isAppRunning(app)
-                        Button(running ? "\(app.name) (运行中 · 重启对齐)" : app.name) {
-                            store.launchIsolatedApp(app)
+                        let checked = store.isAppAutoGuarded(app.bundleID)
+                        Button {
+                            store.toggleAutoGuardApp(app)
+                        } label: {
+                            if checked {
+                                Label(app.name, systemImage: "checkmark")
+                            } else {
+                                Text(app.name)
+                            }
                         }
                     }
                 }
             }
             if !terms.isEmpty {
-                Section("终端工具") {
+                Section("隔离终端 (立即打开)") {
                     ForEach(terms) { t in
                         Button(t.id == "cmux" ? "\(t.name) (推荐)" : t.name) {
                             store.launchIsolatedTerminal(appID: t.id)
@@ -2596,19 +2639,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     fileprivate static weak var sharedDelegate: AppDelegate?
 
     private static let hideDockKey = "PulseBarHideDockIcon"
+    private static let autoGuardAIKey = "PulseBarAutoGuardAITZ"
+    private static let mbCPUKey = "PulseBarMenuShowCPU"
+    private static let mbMemKey = "PulseBarMenuShowMem"
+    private static let mbDiskKey = "PulseBarMenuShowDisk"
+    private static let mbNetKey = "PulseBarMenuShowNet"
+    private static let mbTwoLineKey = "PulseBarMenuTwoLine"
+
     private var hideDockIcon: Bool {
         get { UserDefaults.standard.bool(forKey: Self.hideDockKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.hideDockKey) }
     }
+    private var autoGuardAITZ: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.autoGuardAIKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: Self.autoGuardAIKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.autoGuardAIKey) }
+    }
+    private var lastAutoRelaunchAt: [String: Date] = [:]
+    private var showBarCPU: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.mbCPUKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.mbCPUKey) }
+    }
+    private var showBarMem: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.mbMemKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.mbMemKey) }
+    }
+    private var showBarDisk: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.mbDiskKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.mbDiskKey) }
+    }
+    private var showBarNet: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.mbNetKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.mbNetKey) }
+    }
+    private var barTwoLine: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.mbTwoLineKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: Self.mbTwoLineKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.mbTwoLineKey) }
+    }
+    private var anyBarMetricEnabled: Bool {
+        showBarCPU || showBarMem || showBarDisk || showBarNet
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
-        _ = MonitorStore.shared
+        let store = MonitorStore.shared
+        store.menuBarMetricsActive = anyBarMetricEnabled
         NSApp.setActivationPolicy(hideDockIcon ? .accessory : .regular)
         setupStatusItem()
         registerGlobalHotKey()
+        registerAIAppLaunchGuardian()
         if CommandLine.arguments.contains("--preview") {
             togglePanel()
+        }
+    }
+
+    // Zero-CPU kernel-driven observer: when Claude.app / ChatGPT.app is launched from Dock/Spotlight without exit TZ,
+    // PulseBar automatically relaunches it with `open --env TZ=...` (ironclad 12s anti-loop guard).
+    private func registerAIAppLaunchGuardian() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleWorkspaceAppLaunched(_:)),
+            name: NSWorkspace.didLaunchApplicationNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleWorkspaceAppLaunched(_ note: Notification) {
+        guard autoGuardAITZ,
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bid = app.bundleIdentifier,
+              MonitorStore.shared.isAppAutoGuarded(bid),
+              let appURL = app.bundleURL else { return }
+
+        // Anti-loop cooldown: never re-trigger within 12s for the same app
+        if let last = lastAutoRelaunchAt[bid], Date().timeIntervalSince(last) < 12 {
+            return
+        }
+
+        let pid = app.processIdentifier
+        let store = MonitorStore.shared
+        let expectedTZ = store.currentAITZ.tz
+        let appName = app.localizedName ?? bid
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            // Check whether this launched process already has the expected TZ
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+            proc.arguments = ["eww", "-p", "\(pid)"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            defer { try? pipe.fileHandleForReading.close() }
+            var hasExpectedTZ = false
+            if (try? proc.run()) != nil {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if let out = String(data: data, encoding: .utf8), out.contains("TZ=\(expectedTZ)") {
+                    hasExpectedTZ = true
+                }
+            }
+            if hasExpectedTZ { return }
+
+            DispatchQueue.main.async {
+                self.lastAutoRelaunchAt[bid] = Date()
+                let opt = MonitorStore.AIAppOption(id: bid, name: appName, bundleID: bid, appPath: appURL.path)
+                store.launchIsolatedApp(opt)
+            }
         }
     }
 
@@ -2626,20 +2768,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshStatusItemBadge()
     }
 
+    private func fmtBarSpeed(_ kbps: Double) -> String {
+        if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
+        if kbps >= 10 { return String(format: "%.0fK", kbps) }
+        return String(format: "%.0fK", max(0, kbps))
+    }
+
     func refreshStatusItemBadge() {
         guard let btn = statusItem?.button else { return }
         let store = MonitorStore.shared
+        store.menuBarMetricsActive = anyBarMetricEnabled
+
+        let out = NSMutableAttributedString()
         if store.hasUpdate, let latest = store.latestVersion {
-            let attrs: [NSAttributedString.Key: Any] = [
+            out.append(NSAttributedString(string: "•", attributes: [
                 .foregroundColor: NSColor.systemCyan,
                 .font: NSFont.systemFont(ofSize: 13, weight: .bold)
-            ]
-            btn.attributedTitle = NSAttributedString(string: "•", attributes: attrs)
+            ]))
             btn.toolTip = "PulseBar · 发现新版本 v\(latest) 可一键升级 (左键面板 · 右键菜单)"
         } else {
-            btn.attributedTitle = NSAttributedString(string: "")
             btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
         }
+
+        if anyBarMetricEnabled, let h = store.live?.host {
+            let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
+            if barTwoLine {
+                var topParts: [String] = []
+                var botParts: [String] = []
+                var sysItems: [String] = []
+                if showBarCPU { sysItems.append(String(format: "C %.0f%%", h.cpuUsedPct)) }
+                if showBarMem { sysItems.append(String(format: "M %.0f%%", h.memUsedPct)) }
+                if showBarDisk { sysItems.append(String(format: "D %.0f%%", diskPct)) }
+                for (i, s) in sysItems.enumerated() {
+                    if i % 2 == 0 { topParts.append(s) } else { botParts.append(s) }
+                }
+                if showBarNet {
+                    topParts.append("↓\(fmtBarSpeed(h.netRxKBps))")
+                    botParts.append("↑\(fmtBarSpeed(h.netTxKBps))")
+                }
+                if botParts.isEmpty {
+                    let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+                    out.append(NSAttributedString(string: " " + topParts.joined(separator: " "), attributes: [
+                        .font: singleFont,
+                        .foregroundColor: NSColor.labelColor
+                    ]))
+                } else {
+                    let topStr = topParts.joined(separator: " ")
+                    let botStr = botParts.joined(separator: " ")
+                    let pStyle = NSMutableParagraphStyle()
+                    pStyle.lineSpacing = 0
+                    pStyle.maximumLineHeight = 9.5
+                    pStyle.minimumLineHeight = 9.5
+                    pStyle.alignment = .left
+                    let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 8.8, weight: .semibold)
+                    out.append(NSAttributedString(string: " \(topStr)\n \(botStr)", attributes: [
+                        .font: smallFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: pStyle,
+                        .baselineOffset: -1.5
+                    ]))
+                }
+            } else {
+                var parts: [String] = []
+                if showBarCPU { parts.append(String(format: "CPU %.0f%%", h.cpuUsedPct)) }
+                if showBarMem { parts.append(String(format: "MEM %.0f%%", h.memUsedPct)) }
+                if showBarDisk { parts.append(String(format: "SSD %.0f%%", diskPct)) }
+                if showBarNet { parts.append("↓\(fmtBarSpeed(h.netRxKBps)) ↑\(fmtBarSpeed(h.netTxKBps))") }
+                let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+                out.append(NSAttributedString(string: " " + parts.joined(separator: " · "), attributes: [
+                    .font: singleFont,
+                    .foregroundColor: NSColor.labelColor
+                ]))
+            }
+        }
+        btn.attributedTitle = out
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -2712,6 +2914,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         docItem.target = self
         menu.addItem(docItem)
 
+        let guardItem = NSMenuItem(
+            title: "自动守护 Claude/ChatGPT 时区",
+            action: #selector(menuToggleAutoGuard),
+            keyEquivalent: ""
+        )
+        guardItem.target = self
+        guardItem.state = autoGuardAITZ ? .on : .off
+        menu.addItem(guardItem)
+
         let dockItem = NSMenuItem(
             title: hideDockIcon ? "显示程序坞 (Dock) 图标" : "隐藏程序坞 (Dock) 图标",
             action: #selector(menuToggleDockIcon),
@@ -2719,6 +2930,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         dockItem.target = self
         menu.addItem(dockItem)
+
+        let metricsRoot = NSMenuItem(title: "菜单栏指标显示", action: nil, keyEquivalent: "")
+        let metricsSub = NSMenu()
+        let metricToggles: [(String, Bool, Selector)] = [
+            ("显示 CPU 占用", showBarCPU, #selector(menuToggleBarCPU)),
+            ("显示内存占用", showBarMem, #selector(menuToggleBarMem)),
+            ("显示磁盘占用", showBarDisk, #selector(menuToggleBarDisk)),
+            ("显示实时网速", showBarNet, #selector(menuToggleBarNet))
+        ]
+        for (title, on, sel) in metricToggles {
+            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            it.target = self
+            it.state = on ? .on : .off
+            metricsSub.addItem(it)
+        }
+        metricsSub.addItem(.separator())
+        let oneLineItem = NSMenuItem(title: "单行清爽排版", action: #selector(menuSetOneLine), keyEquivalent: "")
+        oneLineItem.target = self
+        oneLineItem.state = !barTwoLine ? .on : .off
+        metricsSub.addItem(oneLineItem)
+        let twoLineItem = NSMenuItem(title: "双行紧凑排版 (推荐)", action: #selector(menuSetTwoLine), keyEquivalent: "")
+        twoLineItem.target = self
+        twoLineItem.state = barTwoLine ? .on : .off
+        metricsSub.addItem(twoLineItem)
+        if anyBarMetricEnabled {
+            metricsSub.addItem(.separator())
+            let clearItem = NSMenuItem(title: "全部关闭 (仅留图标 · 0唤醒)", action: #selector(menuClearBarMetrics), keyEquivalent: "")
+            clearItem.target = self
+            metricsSub.addItem(clearItem)
+        }
+        metricsRoot.submenu = metricsSub
+        menu.addItem(metricsRoot)
 
         menu.addItem(.separator())
 
@@ -2742,6 +2985,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         MonitorStore.shared.runDoctorCheck()
     }
+    @objc private func menuToggleAutoGuard() {
+        autoGuardAITZ.toggle()
+    }
     @objc private func menuToggleDockIcon() {
         let nextHide = !hideDockIcon
         hideDockIcon = nextHide
@@ -2749,6 +2995,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !nextHide {
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+    @objc private func menuToggleBarCPU() { showBarCPU.toggle(); applyBarMetricChange() }
+    @objc private func menuToggleBarMem() { showBarMem.toggle(); applyBarMetricChange() }
+    @objc private func menuToggleBarDisk() { showBarDisk.toggle(); applyBarMetricChange() }
+    @objc private func menuToggleBarNet() { showBarNet.toggle(); applyBarMetricChange() }
+    @objc private func menuSetOneLine() { barTwoLine = false; refreshStatusItemBadge() }
+    @objc private func menuSetTwoLine() { barTwoLine = true; refreshStatusItemBadge() }
+    @objc private func menuClearBarMetrics() {
+        showBarCPU = false; showBarMem = false; showBarDisk = false; showBarNet = false
+        applyBarMetricChange()
+    }
+    private func applyBarMetricChange() {
+        MonitorStore.shared.menuBarMetricsActive = anyBarMetricEnabled
+        if anyBarMetricEnabled { MonitorStore.shared.reloadFiles() }
+        refreshStatusItemBadge()
     }
     @objc private func menuStopKeepAwake() { MonitorStore.shared.stopKeepAwake() }
     @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
