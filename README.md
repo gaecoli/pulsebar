@@ -21,7 +21,7 @@
 ### Option 1: Homebrew (Recommended)
 
 ```bash
-brew install --cask gaecoli/pulsebar/pulsebar
+brew install --cask gaecoli/tap/pulsebar
 ```
 
 To upgrade later:
