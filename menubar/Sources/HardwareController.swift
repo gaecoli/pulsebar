@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreAudio
 import IOKit
 import IOKit.ps
+import IOBluetooth
 import Darwin
 
 // MARK: - On-Demand Hardware Controller (Zero Background Polling: 0% CPU when panel is closed)
@@ -625,9 +626,31 @@ final class HardwareController: ObservableObject {
             }
         }
 
-        // 1. Fast in-process IOKit scan for AppleDeviceManagementHIDEventService + IOHIDDevice + IOBluetoothHIDDriver
+        // 0b. IOBluetoothDevice private battery selectors (catches Logitech M240 / MX / third-party BLE & Classic BT mice/headsets!)
+        if let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] {
+            for dev in paired where dev.isConnected() {
+                guard let name = dev.name, !name.isEmpty else { continue }
+                let norm = Self.normBTKey(name)
+                let single = Self.readIOBTByte(dev, "batteryPercentSingle")
+                let combined = Self.readIOBTByte(dev, "batteryPercentCombined")
+                let left = Self.readIOBTByte(dev, "batteryPercentLeft")
+                let right = Self.readIOBTByte(dev, "batteryPercentRight")
+                let bCase = Self.readIOBTByte(dev, "batteryPercentCase")
+                let pct = single ?? combined ?? ([left, right].compactMap { $0 }.min())
+                if let p = pct {
+                    batteryByName[norm] = p
+                }
+                hidDevices.append((name, Self.inferBTKind(name: name, minorType: "", usage: 0), pct))
+                if left != nil || right != nil || bCase != nil {
+                    // Store AirPods detail via batteryByName fallback handled below
+                    _ = bCase
+                }
+            }
+        }
+
+        // 1. Fast in-process IOKit scan for AppleDeviceManagementHIDEventService + AppleHSBluetoothDevice + IOHIDDevice + IOBluetoothHIDDriver
         let batteryKeys = ["BatteryPercent", "BatteryPercentSingle", "BatteryPercentCombined"]
-        for className in ["AppleDeviceManagementHIDEventService", "IOHIDDevice", "IOBluetoothHIDDriver"] {
+        for className in ["AppleDeviceManagementHIDEventService", "AppleHSBluetoothDevice", "IOHIDDevice", "IOBluetoothHIDDriver"] {
             guard let matching = IOServiceMatching(className) else { continue }
             var iter: io_iterator_t = 0
             guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { continue }
@@ -710,6 +733,15 @@ final class HardwareController: ObservableObject {
 
     private static func normBTKey(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func readIOBTByte(_ dev: IOBluetoothDevice, _ selectorName: String) -> Int? {
+        let sel = NSSelectorFromString(selectorName)
+        guard dev.responds(to: sel) else { return nil }
+        let imp = dev.method(for: sel)
+        typealias Fn = @convention(c) (AnyObject, Selector) -> UInt8
+        let val = Int(unsafeBitCast(imp, to: Fn.self)(dev, sel))
+        return (val >= 1 && val <= 100) ? val : nil
     }
 
     private static func parsePct(_ raw: String?) -> Int? {

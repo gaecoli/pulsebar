@@ -43,6 +43,7 @@ final class FloatingPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
+    private var outsideClickMonitor: Any?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     static weak var sharedDelegate: AppDelegate?
@@ -245,113 +246,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return img
         }
 
-        // Two-line precision layouts (compact gaps, stable flush-left labels & flush-right values):
-        let fTiny = NSFont.monospacedDigitSystemFont(ofSize: 7.8, weight: .semibold)
-        let fRow  = NSFont.monospacedDigitSystemFont(ofSize: 8.8, weight: .semibold)
-        let fHero = NSFont.monospacedDigitSystemFont(ofSize: 9.8, weight: .bold)
-        let fSingle = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        // Unified Columnar Style (bold label + bold value, matched width & centered so top/bottom align cleanly without overhang):
+        //   CPU   MEM   SSD
+        //   11%   38%   26%
+        let fLbl = NSFont.systemFont(ofSize: 8.8, weight: .bold)
+        let fVal = NSFont.monospacedDigitSystemFont(ofSize: 10.2, weight: .bold)
+        let fNet = NSFont.monospacedDigitSystemFont(ofSize: 8.6, weight: .semibold)
+        let colGap: CGFloat = 5.5
 
-        var blockW: CGFloat = 38
-        var drawBlock: ((CGFloat) -> Void) = { _ in }
+        struct ColSpec {
+            let width: CGFloat
+            let draw: (CGFloat) -> Void
+        }
+        var cols: [ColSpec] = []
 
-        if !showBarNet {
-            switch sys.count {
-            case 1:
-                let txt = "\(sys[0].full) \(sys[0].val)"
-                blockW = measure(txt, fSingle)
-                drawBlock = { ox in drawText(txt, fSingle, x: ox, y: 4.5) }
-            case 2:
-                // 2 items: labels strictly flush-left, values strictly flush-right (compact 2pt min gap)
-                let lblW = max(measure(sys[0].full, fRow), measure(sys[1].full, fRow))
-                let valW = max(measure("99%", fRow), max(measure(sys[0].val, fRow), measure(sys[1].val, fRow)))
-                blockW = lblW + 2 + valW
-                drawBlock = { ox in
-                    drawText(sys[0].full, fRow, x: ox, y: 11.2, alpha: 0.78)
-                    drawText(sys[0].val, fRow, x: ox + blockW - measure(sys[0].val, fRow), y: 11.2)
-                    drawText(sys[1].full, fRow, x: ox, y: 1.5, alpha: 0.78)
-                    drawText(sys[1].val, fRow, x: ox + blockW - measure(sys[1].val, fRow), y: 1.5)
-                }
-            default:
-                // 3 items: top row has 2 compact items, bottom row has 1 bold item; matched widths for tight middle gap
-                let topLeft = "\(sys[0].short)\(sys[0].val)"
-                let topRight = "\(sys[1].short)\(sys[1].val)"
-                let topW = measure(topLeft, fTiny) + 3.5 + measure(topRight, fTiny)
-                let botValW = max(measure("99%", fHero), measure(sys[2].val, fHero))
-                let botMinW = measure(sys[2].full, fHero) + 2 + botValW
-                blockW = max(topW, botMinW)
-                drawBlock = { ox in
-                    drawText(topLeft, fTiny, x: ox, y: 12.4, alpha: 0.85)
-                    drawText(topRight, fTiny, x: ox + blockW - measure(topRight, fTiny), y: 12.4, alpha: 0.85)
-                    drawText(sys[2].full, fHero, x: ox, y: 1.0)
-                    drawText(sys[2].val, fHero, x: ox + blockW - measure(sys[2].val, fHero), y: 1.0)
-                }
-            }
-        } else {
-            let speedMinW = max(measure("999K", fRow), max(measure(rxVal, fRow), measure(txVal, fRow)))
-            switch sys.count {
-            case 0:
-                // Net only: arrows strictly flush-left, speeds strictly flush-right
-                let arrowW = measure("↓", fRow)
-                blockW = arrowW + 1.5 + speedMinW
-                drawBlock = { ox in
-                    drawText("↓", fRow, x: ox, y: 11.2, alpha: 0.8)
-                    drawText(rxVal, fRow, x: ox + blockW - measure(rxVal, fRow), y: 11.2)
-                    drawText("↑", fRow, x: ox, y: 1.5, alpha: 0.8)
-                    drawText(txVal, fRow, x: ox + blockW - measure(txVal, fRow), y: 1.5)
-                }
-            case 1:
-                // 1 sys + Net: top compact ↓/↑ flush left & right, bottom larger bold sys flush left & right
-                let topL = "↓\(rxVal)"
-                let topR = "↑\(txVal)"
-                let topW = measure(topL, fTiny) + 3.5 + measure(topR, fTiny)
-                let botValW = max(measure("99%", fHero), measure(sys[0].val, fHero))
-                let botMinW = measure(sys[0].full, fHero) + 2 + botValW
-                blockW = max(topW, botMinW)
-                drawBlock = { ox in
-                    drawText(topL, fTiny, x: ox, y: 12.4, alpha: 0.85)
-                    drawText(topR, fTiny, x: ox + blockW - measure(topR, fTiny), y: 12.4, alpha: 0.85)
-                    drawText(sys[0].full, fHero, x: ox, y: 1.0)
-                    drawText(sys[0].val, fHero, x: ox + blockW - measure(sys[0].val, fHero), y: 1.0)
-                }
-            case 2:
-                // 2x2 grid: left col (label left, pct right) + right col (arrow left, speed right)
-                let col1LblW = max(measure(sys[0].short, fRow), measure(sys[1].short, fRow))
-                let col1ValW = max(measure("99%", fRow), max(measure(sys[0].val, fRow), measure(sys[1].val, fRow)))
-                let col1W = col1LblW + 1.5 + col1ValW
-                let col2W = measure("↓", fRow) + 1.5 + speedMinW
-                let gap: CGFloat = 4.5
-                blockW = col1W + gap + col2W
-                drawBlock = { ox in
-                    drawText(sys[0].short, fRow, x: ox, y: 11.2, alpha: 0.78)
-                    drawText(sys[0].val, fRow, x: ox + col1W - measure(sys[0].val, fRow), y: 11.2)
-                    drawText(sys[1].short, fRow, x: ox, y: 1.5, alpha: 0.78)
-                    drawText(sys[1].val, fRow, x: ox + col1W - measure(sys[1].val, fRow), y: 1.5)
-                    let c2 = ox + col1W + gap
-                    drawText("↓", fRow, x: c2, y: 11.2, alpha: 0.8)
-                    drawText(rxVal, fRow, x: c2 + col2W - measure(rxVal, fRow), y: 11.2)
-                    drawText("↑", fRow, x: c2, y: 1.5, alpha: 0.8)
-                    drawText(txVal, fRow, x: c2 + col2W - measure(txVal, fRow), y: 1.5)
-                }
-            default:
-                // All 4: left 2-over-1 sys block + right ↓/↑ speed col
-                let topL = "\(sys[0].short)\(sys[0].val)"
-                let topR = "\(sys[1].short)\(sys[1].val)"
-                let botValW = max(measure("99%", fRow), measure(sys[2].val, fRow))
-                let leftW = max(measure(topL, fTiny) + 3.5 + measure(topR, fTiny), measure(sys[2].full, fRow) + 2 + botValW)
-                let rightW = measure("↓", fRow) + 1.5 + speedMinW
-                let gap: CGFloat = 4.5
-                blockW = leftW + gap + rightW
-                drawBlock = { ox in
-                    drawText(topL, fTiny, x: ox, y: 12.4, alpha: 0.85)
-                    drawText(topR, fTiny, x: ox + leftW - measure(topR, fTiny), y: 12.4, alpha: 0.85)
-                    drawText(sys[2].full, fRow, x: ox, y: 1.5, alpha: 0.85)
-                    drawText(sys[2].val, fRow, x: ox + leftW - measure(sys[2].val, fRow), y: 1.5)
-                    let c2 = ox + leftW + gap
-                    drawText("↓", fRow, x: c2, y: 11.2, alpha: 0.8)
-                    drawText(rxVal, fRow, x: c2 + rightW - measure(rxVal, fRow), y: 11.2)
-                    drawText("↑", fRow, x: c2, y: 1.5, alpha: 0.8)
-                    drawText(txVal, fRow, x: c2 + rightW - measure(txVal, fRow), y: 1.5)
-                }
+        for item in sys {
+            let lblW = measure(item.full, fLbl)
+            let valW = measure(item.val, fVal)
+            let cw = max(lblW, max(measure("99%", fVal), valW))
+            cols.append(ColSpec(width: cw) { ox in
+                drawText(item.full, fLbl, x: ox + floor((cw - lblW) / 2.0), y: 11.8, alpha: 0.90)
+                drawText(item.val, fVal, x: ox + floor((cw - valW) / 2.0), y: 1.0, alpha: 1.0)
+            })
+        }
+
+        if showBarNet {
+            let arrowW = measure("↓", fNet)
+            let speedW = max(measure("999K", fNet), max(measure(rxVal, fNet), measure(txVal, fNet)))
+            let cw = arrowW + 1.5 + speedW
+            cols.append(ColSpec(width: cw) { ox in
+                drawText("↓", fNet, x: ox, y: 11.4, alpha: 0.82)
+                drawText(rxVal, fNet, x: ox + cw - measure(rxVal, fNet), y: 11.4)
+                drawText("↑", fNet, x: ox, y: 1.4, alpha: 0.82)
+                drawText(txVal, fNet, x: ox + cw - measure(txVal, fNet), y: 1.4)
+            })
+        }
+
+        let blockW: CGFloat = cols.reduce(0) { $0 + $1.width } + max(0, CGFloat(cols.count - 1)) * colGap
+        let drawBlock: (CGFloat) -> Void = { ox in
+            var x = ox
+            for (i, c) in cols.enumerated() {
+                c.draw(x)
+                x += c.width + (i + 1 < cols.count ? colGap : 0)
             }
         }
 
@@ -598,8 +534,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
-    // Releasing contentViewController + panel on hide frees SwiftUI/Charts Metal caches immediately.
+    // Releasing contentViewController + panel + global click monitor on hide frees SwiftUI/Charts Metal caches immediately (0% CPU when closed).
     func hidePanel() {
+        if let mon = outsideClickMonitor {
+            NSEvent.removeMonitor(mon)
+            outsideClickMonitor = nil
+        }
         guard let p = panel else { return }
         p.orderOut(nil)
         p.contentViewController = nil
@@ -641,5 +581,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.panel = p
+
+        // Dismiss immediately when user clicks anywhere outside the panel (removed on hide -> 0 background cost)
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, let p = self.panel, p.isVisible else { return }
+            let loc = NSEvent.mouseLocation
+            if p.frame.contains(loc) { return }
+            if let btn = self.statusItem?.button, let bw = btn.window {
+                let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
+                if btnRect.contains(loc) { return }
+            }
+            self.hidePanel()
+        }
     }
 }
