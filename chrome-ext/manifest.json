@@ -1,0 +1,83 @@
+{
+  "manifest_version": 3,
+  "name": "PulseBar AI Shield",
+  "version": "1.0.0",
+  "description": "Zero-invasion timezone alignment for foreign AI sites + WebRTC IP leak protection, synced with PulseBar.",
+  "icons": {
+    "128": "icon128.png"
+  },
+  "permissions": [
+    "privacy",
+    "storage",
+    "declarativeNetRequest"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ai_accept_lang",
+        "enabled": true,
+        "path": "rules_lang.json"
+      }
+    ]
+  },
+  "host_permissions": [
+    "http://127.0.0.1:9199/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "128": "icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://*.claude.ai/*",
+        "https://*.anthropic.com/*",
+        "https://chatgpt.com/*",
+        "https://*.chatgpt.com/*",
+        "https://*.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://grok.com/*",
+        "https://*.x.ai/*",
+        "https://www.perplexity.ai/*",
+        "https://poe.com/*",
+        "https://browserleaks.com/*",
+        "https://whoer.net/*",
+        "https://*.whoer.net/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://*.claude.ai/*",
+        "https://*.anthropic.com/*",
+        "https://chatgpt.com/*",
+        "https://*.chatgpt.com/*",
+        "https://*.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://grok.com/*",
+        "https://*.x.ai/*",
+        "https://www.perplexity.ai/*",
+        "https://poe.com/*",
+        "https://browserleaks.com/*",
+        "https://whoer.net/*",
+        "https://*.whoer.net/*"
+      ],
+      "js": ["tz-patch.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    }
+  ]
+}

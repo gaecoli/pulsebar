@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body {
+      margin: 0;
+      width: 268px;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: #0f131a;
+      color: #f3f5f8;
+    }
+    .hdr { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .hdr img { width: 26px; height: 26px; border-radius: 6px; }
+    .title { font-size: 13px; font-weight: 700; }
+    .sub { font-size: 10px; color: #8c96a6; }
+    .card {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #5eead4; }
+    .badge { padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 600; }
+    .ok { background: rgba(52,211,153,0.18); color: #34d399; }
+    .off { background: rgba(251,146,60,0.18); color: #fb923c; }
+    button {
+      width: 100%;
+      padding: 7px;
+      border-radius: 8px;
+      border: 1px solid rgba(94,234,212,0.35);
+      background: rgba(94,234,212,0.14);
+      color: #5eead4;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(94,234,212,0.22); }
+    input[type="checkbox"] { accent-color: #34d399; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <img src="icon128.png" alt="PulseBar" />
+    <div>
+      <div class="title">PulseBar AI Shield</div>
+      <div class="sub">主浏览器无侵入 · 仅对国外 AI 站生效</div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <span>出口时区</span>
+      <span id="tz" class="mono">--</span>
+    </div>
+    <div class="row">
+      <span>出口地区</span>
+      <span id="place" class="mono">--</span>
+    </div>
+    <div class="row">
+      <span>PulseBar 联动</span>
+      <span id="status" class="badge off">检测中</span>
+    </div>
+  </div>
+  <div class="card">
+    <label class="row">
+      <span>启用 AI 时区对齐</span>
+      <input id="enabled" type="checkbox" />
+    </label>
+    <label class="row">
+      <span>WebRTC 防 IP 泄漏</span>
+      <input id="webrtc" type="checkbox" />
+    </label>
+  </div>
+  <button id="syncBtn">同步最新出口时区</button>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,2198 @@
+import SwiftUI
+import AppKit
+import Charts
+import Carbon
+import Combine
+
+// MARK: - Schema v2 Read-Only DTOs
+
+struct LiveSnapshot: Decodable {
+    let schemaVersion: Int
+    let contentHash: String
+    let ts: String
+    let host: HostStatus
+    let today: DaySummary
+    let todayByModel: [ModelUsageItem]?
+    let costToday: CostTodayDTO
+    let alerts: [AlertItem]?
+    let watchMode: String?
+    let watchedFds: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case contentHash = "content_hash"
+        case ts, host, today
+        case todayByModel = "today_by_model"
+        case costToday = "cost_today"
+        case alerts
+        case watchMode = "watch_mode"
+        case watchedFds = "watched_fds"
+    }
+}
+
+struct SummarySnapshot: Decodable {
+    let schemaVersion: Int
+    let contentHash: String?
+    let host: HostStatus
+    let quotas: [QuotaInfo]?
+    let network: NetSnapshot?
+    let cost: CostSummary?
+    let alerts: [AlertItem]?
+    let grandTotal: TokenBucket
+    let today: DaySummary
+    let todayByModel: [ModelUsageItem]?
+    let allByModel: [ModelUsageItem]?
+    let last7Days: [DaySummary]?
+    let last30Days: [DaySummary]?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case contentHash = "content_hash"
+        case host, quotas, network, cost, alerts, today
+        case grandTotal = "grand_total"
+        case todayByModel = "today_by_model"
+        case allByModel = "all_by_model"
+        case last7Days = "last_7_days"
+        case last30Days = "last_30_days"
+    }
+}
+
+struct ProcInfo: Decodable, Identifiable {
+    var id: String { name }
+    let name: String
+    let cpuPct: Double
+    let memMB: Double
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case cpuPct = "cpu_pct"
+        case memMB = "mem_mb"
+    }
+}
+
+struct HostStatus: Decodable {
+    let deviceLabel: String
+    let presence: String
+    let screenLocked: Bool?
+    let idleSeconds: Int64
+    let cpuCores: Int
+    let cpuUsedPct: Double
+    let load1: Double
+    let memUsedPct: Double
+    let memTotalGB: Double
+    let diskUsedGB: Double
+    let diskFreeGB: Double
+    let diskTotalGB: Double
+    let diskUsedPct: Double
+    let netRxKBps: Double
+    let netTxKBps: Double
+    let topProcs: [ProcInfo]?
+    let batteryPct: Int
+    let charging: Bool
+    let batteryHealthPct: Int
+    let batteryCycles: Int
+    let activeAgents: [String]?
+    let exporterRSSMB: Double
+
+    enum CodingKeys: String, CodingKey {
+        case deviceLabel = "device_label"
+        case presence
+        case screenLocked = "screen_locked"
+        case idleSeconds = "idle_seconds"
+        case cpuCores = "cpu_cores"
+        case cpuUsedPct = "cpu_used_pct"
+        case load1 = "load_1m"
+        case memUsedPct = "mem_used_pct"
+        case memTotalGB = "mem_total_gb"
+        case diskUsedGB = "disk_used_gb"
+        case diskFreeGB = "disk_free_gb"
+        case diskTotalGB = "disk_total_gb"
+        case diskUsedPct = "disk_used_pct"
+        case netRxKBps = "net_rx_kbps"
+        case netTxKBps = "net_tx_kbps"
+        case topProcs = "top_procs"
+        case batteryPct = "battery_pct"
+        case charging
+        case batteryHealthPct = "battery_health_pct"
+        case batteryCycles = "battery_cycles"
+        case activeAgents = "active_agents"
+        case exporterRSSMB = "exporter_rss_mb"
+    }
+}
+
+struct TokenBucket: Decodable {
+    let input: Int64
+    let output: Int64
+    let cacheRead: Int64
+    let cacheWrite: Int64?
+    let events: Int64
+
+    var total: Int64 { input + output + cacheRead + (cacheWrite ?? 0) }
+    var cacheHitPct: Double {
+        let denom = input + cacheRead
+        return denom > 0 ? Double(cacheRead) * 100.0 / Double(denom) : 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case input, output, events
+        case cacheRead = "cache_read"
+        case cacheWrite = "cache_write"
+    }
+}
+
+struct DaySummary: Decodable, Identifiable {
+    var id: String { date }
+    let date: String
+    let total: TokenBucket
+    let cacheHitRatePct: Double
+
+    var shortDate: String {
+        date.count >= 10 ? String(date.suffix(5)) : date
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date, total
+        case cacheHitRatePct = "cache_hit_rate_pct"
+    }
+}
+
+struct CostTodayDTO: Decodable {
+    let todayUSD: Double
+    let todayCacheSavedUSD: Double
+
+    enum CodingKeys: String, CodingKey {
+        case todayUSD = "today_usd"
+        case todayCacheSavedUSD = "today_cache_saved_usd"
+    }
+}
+
+struct CostSummary: Decodable {
+    let todayUSD: Double
+    let todayCacheSavedUSD: Double
+    let last30dUSD: Double
+    let last30dCacheSavedUSD: Double
+    let grandUSD: Double
+    let grandCacheSavedUSD: Double
+
+    enum CodingKeys: String, CodingKey {
+        case todayUSD = "today_usd"
+        case todayCacheSavedUSD = "today_cache_saved_usd"
+        case last30dUSD = "last_30d_usd"
+        case last30dCacheSavedUSD = "last_30d_cache_saved_usd"
+        case grandUSD = "grand_usd"
+        case grandCacheSavedUSD = "grand_cache_saved_usd"
+    }
+}
+
+struct ModelUsageItem: Decodable, Identifiable {
+    var id: String { "\(tool):\(model)" }
+    let tool: String
+    let model: String
+    let input: Int64
+    let output: Int64
+    let cacheRead: Int64
+    let events: Int64
+    let cacheHitRatePct: Double
+    let usd: Double
+    let cacheSavedUSD: Double
+
+    var totalTokens: Int64 { input + output + cacheRead }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, model, input, output, events, usd
+        case cacheRead = "cache_read"
+        case cacheHitRatePct = "cache_hit_rate_pct"
+        case cacheSavedUSD = "cache_saved_usd"
+    }
+}
+
+struct AlertItem: Decodable, Identifiable {
+    var id: String { "\(category):\(message)" }
+    let level: String
+    let category: String
+    let message: String
+}
+
+struct QuotaInfo: Decodable, Identifiable {
+    var id: String { "\(provider):\(account)" }
+    let provider: String
+    let account: String
+    let planType: String?
+    let status: String
+    let fiveHourUsed: Double?
+    let weeklyUsed: Double?
+    let burnRatePctHr: Double?
+    let estExhaustMins: Int?
+    let buckets: [String: Double]?
+    let balanceCNY: Double?
+    let spentTodayCNY: Double?
+    let spent7dCNY: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case provider, account, status, buckets
+        case planType = "plan_type"
+        case fiveHourUsed = "five_hour_used_pct"
+        case weeklyUsed = "weekly_used_pct"
+        case burnRatePctHr = "burn_rate_pct_hr"
+        case estExhaustMins = "est_exhaust_mins"
+        case balanceCNY = "balance_cny"
+        case spentTodayCNY = "spent_today_cny"
+        case spent7dCNY = "spent_7d_cny"
+    }
+}
+
+struct NodeLatency: Decodable, Identifiable {
+    var id: String { name }
+    let name: String
+    let group: String
+    let ok: Bool
+    let level: String
+    let rttMs: Int?
+    let tcpMs: Int?
+    let error: String?
+    let slots24h: String?
+    let uptime24hPct: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case name, group, ok, level, error
+        case rttMs = "rtt_ms"
+        case tcpMs = "tcp_ms"
+        case slots24h = "slots_24h"
+        case uptime24hPct = "uptime_24h_pct"
+    }
+}
+
+struct EgressTZInfo: Decodable {
+    let node: String?
+    let country: String?
+    let city: String?
+    let tz: String?
+    let locale: String?
+}
+
+struct NetSnapshot: Decodable {
+    let surgeRunning: Bool
+    let groups: [String: String]?
+    let selected: [String: String]?
+    let nodes: [NodeLatency]?
+    let aiExitTZ: EgressTZInfo?
+    let checkedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case surgeRunning = "surge_running"
+        case groups, selected, nodes
+        case aiExitTZ = "ai_exit_tz"
+        case checkedAt = "checked_at"
+    }
+}
+
+struct NetPoint: Identifiable {
+    let id: Int
+    let timeLabel: String
+    let rx: Double
+    let tx: Double
+}
+
+// MARK: - Singleton Ultra-Low-Power Data Store + Safe Action Runner (Zero FD / Process Leaks)
+
+final class MonitorStore: ObservableObject {
+    static let shared = MonitorStore()
+
+    @Published var live: LiveSnapshot?
+    @Published var summary: SummarySnapshot?
+    @Published var netSeries: [NetPoint] = []
+    @Published var isRefreshing = false
+    @Published var keepAwake = false
+    @Published var keepAwakeBadge: String?
+    @Published var toastText: String?
+
+    private static let timeFmt: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
+
+    private let cacheDir: URL
+    private var lastLiveHash = ""
+    private var lastSummaryHash = ""
+    private var seq = 0
+    private var timer: DispatchSourceTimer?
+    private var caffeinateProc: Process?
+    private var managedDaemonProc: Process?
+    private var toastWorkItem: DispatchWorkItem?
+    private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
+
+    private init() {
+        self.cacheDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/mac-muse-exporter", isDirectory: true)
+        ensureDaemonRunning()
+        reloadFiles()
+        startTimer()
+    }
+
+    deinit {
+        cleanup()
+    }
+
+    func cleanup() {
+        timer?.cancel()
+        timer = nil
+        stopKeepAwake(silent: true)
+        if let dp = managedDaemonProc {
+            managedDaemonProc = nil
+            if dp.isRunning {
+                dp.terminate()
+            }
+        }
+    }
+
+    private func resolveDaemonBinary() -> String {
+        if let execURL = Bundle.main.executableURL {
+            let bundled = execURL.deletingLastPathComponent().appendingPathComponent("pulsebar-daemon").path
+            if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        }
+        for p in ["/opt/homebrew/bin/pulsebar", "/opt/homebrew/bin/mac-muse-exporter", "/usr/local/bin/pulsebar"] {
+            if FileManager.default.isExecutableFile(atPath: p) { return p }
+        }
+        return "/opt/homebrew/bin/pulsebar"
+    }
+
+    // Zero-config out-of-the-box experience: if no standalone LaunchAgent daemon is listening on 127.0.0.1:9199,
+    // PulseBar automatically starts its bundled `pulsebar-daemon` and stops it cleanly on quit.
+    private func ensureDaemonRunning() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let url = URL(string: "http://127.0.0.1:9199/healthz")!
+            let sem = DispatchSemaphore(value: 0)
+            var healthy = false
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 0.5
+            URLSession.shared.dataTask(with: req) { _, resp, _ in
+                if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                    healthy = true
+                }
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 0.6)
+            if healthy { return }
+
+            let bin = self.resolveDaemonBinary()
+            guard FileManager.default.isExecutableFile(atPath: bin) else { return }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = []
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                self.managedDaemonProc = proc
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.reloadFiles()
+                }
+            } catch {}
+        }
+    }
+
+    private func startTimer() {
+        let t = DispatchSource.makeTimerSource(queue: bgQueue)
+        t.schedule(deadline: .now() + 15, repeating: .seconds(15), leeway: .seconds(5))
+        t.setEventHandler { [weak self] in self?.reloadFiles() }
+        t.resume()
+        self.timer = t
+    }
+
+    private func showToast(_ msg: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.toastWorkItem?.cancel()
+            withAnimation(.easeOut(duration: 0.15)) { self.toastText = msg }
+            let item = DispatchWorkItem { [weak self] in
+                withAnimation(.easeOut(duration: 0.2)) { self?.toastText = nil }
+            }
+            self.toastWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+        }
+    }
+
+    func reloadFiles() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let decoder = JSONDecoder()
+
+            let liveURL = self.cacheDir.appendingPathComponent("live.json")
+            var newLive: LiveSnapshot?
+            if let data = try? Data(contentsOf: liveURL),
+               let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
+               parsed.contentHash != self.lastLiveHash {
+                self.lastLiveHash = parsed.contentHash
+                newLive = parsed
+            }
+
+            let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
+            var newSum: SummarySnapshot?
+            if let data = try? Data(contentsOf: sumURL),
+               let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
+               (parsed.contentHash ?? "") != self.lastSummaryHash {
+                self.lastSummaryHash = parsed.contentHash ?? ""
+                newSum = parsed
+            }
+
+            if newLive != nil || newSum != nil {
+                DispatchQueue.main.async {
+                    if let l = newLive {
+                        self.live = l
+                        self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
+                    }
+                    if let s = newSum { self.summary = s }
+                }
+            }
+        }
+    }
+
+    private func appendNetPoint(rx: Double, tx: Double) {
+        let now = Date()
+        if netSeries.isEmpty {
+            for i in stride(from: 5, through: 1, by: -1) {
+                seq += 1
+                let t = now.addingTimeInterval(Double(-i * 15))
+                netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: t), rx: rx, tx: tx))
+            }
+        }
+        seq += 1
+        netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: now), rx: rx, tx: tx))
+        if netSeries.count > 24 {
+            netSeries.removeFirst(netSeries.count - 24)
+        }
+    }
+
+    // Non-blocking async refresh (no semaphore thread block)
+    func triggerRefresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        guard let url = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1") else {
+            isRefreshing = false
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            guard let self else { return }
+            self.bgQueue.async {
+                self.lastLiveHash = ""
+                self.lastSummaryHash = ""
+                self.reloadFiles()
+                DispatchQueue.main.async { self.isRefreshing = false }
+            }
+        }.resume()
+    }
+
+    // Safe subprocess helper that always closes pipes (zero FD leak)
+    private func runQuickProcess(path: String, args: [String]) -> (Int32, String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        defer { try? pipe.fileHandleForReading.close() }
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+    }
+
+    // Quick Action 1: Keep Awake with selectable duration using `caffeinate -s [-t sec] -w <selfPID>`
+    // Auto-exits if app terminates, and terminationHandler resets UI with zero extra timers.
+    func startKeepAwake(seconds: Int?, label: String) {
+        stopKeepAwake(silent: true)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+        var args = ["-s"]
+        if let sec = seconds, sec > 0 {
+            args += ["-t", "\(sec)"]
+        }
+        args += ["-w", "\(ProcessInfo.processInfo.processIdentifier)"]
+        proc.arguments = args
+        proc.terminationHandler = { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self, self.caffeinateProc === finished else { return }
+                self.caffeinateProc = nil
+                self.keepAwake = false
+                self.keepAwakeBadge = nil
+            }
+        }
+        do {
+            try proc.run()
+            caffeinateProc = proc
+            keepAwake = true
+            keepAwakeBadge = label
+            showToast("☕ 已开启防休眠 (\(label))")
+        } catch {
+            showToast("防休眠启动失败")
+        }
+    }
+
+    func stopKeepAwake(silent: Bool = false) {
+        if let p = caffeinateProc {
+            caffeinateProc = nil
+            if p.isRunning {
+                p.terminate()
+                p.waitUntilExit()
+            }
+        }
+        let reset = {
+            self.keepAwake = false
+            self.keepAwakeBadge = nil
+        }
+        if Thread.isMainThread {
+            reset()
+        } else {
+            DispatchQueue.main.async(execute: reset)
+        }
+        if !silent {
+            showToast("已关闭防休眠")
+        }
+    }
+
+    // Quick Action 2: Switch Surge policy group exit node
+    func switchSurgeNode(_ node: NodeLatency) {
+        let targetGroup = node.group.contains("US") ? "US家宽" : "TW家宽"
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let (code, _) = self.runQuickProcess(
+                path: "/Applications/Surge.app/Contents/Applications/surge-cli",
+                args: ["policy-group", "set", targetGroup, node.name]
+            )
+            if code == 0 {
+                self.showToast("已切换 \(targetGroup) → \(node.name)")
+                DispatchQueue.main.async { self.triggerRefresh() }
+            } else {
+                self.showToast("切换失败，请检查 Surge")
+            }
+        }
+    }
+
+    // Quick Action 3: Flush user DNS cache
+    func flushDNS() {
+        bgQueue.async { [weak self] in
+            let (code, _) = self?.runQuickProcess(path: "/usr/bin/dscacheutil", args: ["-flushcache"]) ?? (-1, "")
+            self?.showToast(code == 0 ? "DNS 缓存已刷新" : "DNS 刷新失败")
+        }
+    }
+
+    // Quick Action 4: Run doctor self-check
+    func runDoctorCheck() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let (_, out) = self.runQuickProcess(path: self.resolveDaemonBinary(), args: ["doctor"])
+            if out.contains("ALL CHECKS PASSED") {
+                self.showToast("✓ 自检全通过 (0 告警)")
+            } else {
+                self.showToast("⚠ 自检发现告警，请在终端查看")
+            }
+        }
+    }
+
+    // Quick Action 5: Copy 7d Markdown weekly report
+    func copyWeeklyReport() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let (code, out) = self.runQuickProcess(path: self.resolveDaemonBinary(), args: ["report"])
+            if code == 0 && !out.isEmpty {
+                DispatchQueue.main.async {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(out, forType: .string)
+                }
+                self.showToast("✓ 已复制 7 天周报")
+            }
+        }
+    }
+
+    // Quick Action 6: Sleep display / lock screen
+    func sleepDisplay() {
+        bgQueue.async { [weak self] in
+            _ = self?.runQuickProcess(path: "/usr/bin/pmset", args: ["displaysleepnow"])
+        }
+    }
+
+    var currentAITZ: (tz: String, locale: String, label: String) {
+        if let info = summary?.network?.aiExitTZ, let tz = info.tz, !tz.isEmpty {
+            let loc = info.locale ?? "en_US.UTF-8"
+            let place = [info.country, info.city].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "·")
+            return (tz, loc, place.isEmpty ? tz : "\(place) · \(tz)")
+        }
+        return ("America/Los_Angeles", "en_US.UTF-8", "US · America/Los_Angeles")
+    }
+
+    struct AIAppOption: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let bundleID: String
+        let appPath: String
+    }
+
+    var availableAIApps: [AIAppOption] {
+        let candidates: [AIAppOption] = [
+            AIAppOption(id: "orca", name: "Orca", bundleID: "com.stablyai.orca", appPath: "/Applications/Orca.app"),
+            AIAppOption(id: "cindy", name: "Cindy", bundleID: "com.xd.cindy", appPath: "/Applications/Cindy.app"),
+            AIAppOption(id: "claude", name: "Claude", bundleID: "com.anthropic.claudefordesktop", appPath: "/Applications/Claude.app"),
+            AIAppOption(id: "chatgpt", name: "ChatGPT", bundleID: "com.openai.chat", appPath: "/Applications/ChatGPT.app"),
+            AIAppOption(id: "antigravity", name: "Antigravity", bundleID: "com.google.antigravity", appPath: "/Applications/Antigravity.app"),
+            AIAppOption(id: "cursor", name: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", appPath: "/Applications/Cursor.app"),
+            AIAppOption(id: "windsurf", name: "Windsurf", bundleID: "com.exafunction.windsurf", appPath: "/Applications/Windsurf.app")
+        ]
+        return candidates.filter { FileManager.default.fileExists(atPath: $0.appPath) }
+    }
+
+    func isAppRunning(_ app: AIAppOption) -> Bool {
+        let targetURL = URL(fileURLWithPath: app.appPath).standardizedFileURL
+        return NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == app.bundleID || $0.bundleURL?.standardizedFileURL == targetURL
+        }
+    }
+
+    // Zero-invasion isolated Desktop AI App launcher using macOS native `open --env TZ=... --env LC_ALL=...`.
+    // Child processes (agents, embedded browsers, terminals) inherit the exit TZ automatically; quitting leaves zero trace.
+    func launchIsolatedApp(_ app: AIAppOption) {
+        let info = currentAITZ
+        let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
+        let safeLoc = info.locale.replacingOccurrences(of: "'", with: "")
+        let targetURL = URL(fileURLWithPath: app.appPath).standardizedFileURL
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == app.bundleID || $0.bundleURL?.standardizedFileURL == targetURL
+        }
+        let wasRunning = !running.isEmpty
+        if wasRunning {
+            showToast("正在以 \(safeTZ) 重启 \(app.name)…")
+            for r in running { r.terminate() }
+        }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            if wasRunning {
+                for _ in 0..<35 {
+                    if running.allSatisfy({ $0.isTerminated }) { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+            let (code, _) = self.runQuickProcess(
+                path: "/usr/bin/open",
+                args: ["--env", "TZ=\(safeTZ)", "--env", "LC_ALL=\(safeLoc)", "-a", app.appPath]
+            )
+            if code == 0 {
+                self.showToast(wasRunning ? "已以 \(safeTZ) 重启 \(app.name)" : "已以 \(safeTZ) 启动 \(app.name)")
+            } else {
+                self.showToast("启动 \(app.name) 失败")
+            }
+        }
+    }
+
+    struct TerminalOption: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let appPath: String
+    }
+
+    var availableTerminals: [TerminalOption] {
+        let candidates: [TerminalOption] = [
+            TerminalOption(id: "cmux", name: "cmux", appPath: "/Applications/cmux.app"),
+            TerminalOption(id: "iterm", name: "iTerm", appPath: "/Applications/iTerm.app"),
+            TerminalOption(id: "ghostty", name: "Ghostty", appPath: "/Applications/Ghostty.app"),
+            TerminalOption(id: "warp", name: "Warp", appPath: "/Applications/Warp.app"),
+            TerminalOption(id: "wezterm", name: "WezTerm", appPath: "/Applications/WezTerm.app"),
+            TerminalOption(id: "terminal", name: "Terminal", appPath: "/System/Applications/Utilities/Terminal.app")
+        ]
+        return candidates.filter { FileManager.default.fileExists(atPath: $0.appPath) }
+    }
+
+    // Zero-invasion isolated Terminal: supports cmux (native new-workspace), iTerm, Terminal, Ghostty, Warp, WezTerm.
+    // Never touches ~/.zshrc or global macOS env.
+    func launchIsolatedTerminal(appID: String? = nil) {
+        let info = currentAITZ
+        let chosenID = appID ?? availableTerminals.first?.id ?? "terminal"
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
+            let safeLoc = info.locale.replacingOccurrences(of: "'", with: "")
+
+            if chosenID == "cmux" {
+                let cmuxBin = FileManager.default.fileExists(atPath: "/opt/homebrew/bin/cmux")
+                    ? "/opt/homebrew/bin/cmux"
+                    : "/Applications/cmux.app/Contents/Resources/bin/cmux"
+                if FileManager.default.isExecutableFile(atPath: cmuxBin) {
+                    let cmd = "export TZ='\(safeTZ)' LC_ALL='\(safeLoc)'; clear; echo '🦅 PulseBar 隔离终端 (cmux) -> TZ='\"$TZ\"' ('\"$(date '+%Z %z')\"')'; echo '提示: 此工作区内 claude / codex 自动对齐出口时区，关闭即彻底清理'; echo ''"
+                    let (code, _) = self.runQuickProcess(
+                        path: cmuxBin,
+                        args: ["new-workspace", "--name", "AI 隔离 (\(safeTZ))", "--focus", "true", "--command", cmd]
+                    )
+                    if code == 0 {
+                        _ = self.runQuickProcess(path: "/usr/bin/open", args: ["-a", "cmux"])
+                        self.showToast("已打开 cmux 隔离终端 (\(safeTZ))")
+                        return
+                    }
+                }
+            }
+
+            let dir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Caches/PulseBar", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let cmdURL = dir.appendingPathComponent("isolated-\(Int(Date().timeIntervalSince1970)).command")
+            let body = """
+            #!/bin/zsh
+            export TZ='\(safeTZ)'
+            export LC_ALL='\(safeLoc)'
+            rm -f "$0"
+            clear
+            echo "🦅 PulseBar 隔离终端已就绪 -> TZ=$TZ ($(date '+%Z %z'))"
+            echo "提示: 此窗口内 claude / codex 等均自动对齐出口时区，关闭窗口即彻底清理"
+            echo ""
+            exec /bin/zsh -i
+            """
+            do {
+                try body.write(to: cmdURL, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cmdURL.path)
+                let appName: String
+                switch chosenID {
+                case "iterm": appName = "iTerm"
+                case "ghostty": appName = "Ghostty"
+                case "warp": appName = "Warp"
+                case "wezterm": appName = "WezTerm"
+                case "cmux": appName = "cmux"
+                default: appName = "Terminal"
+                }
+                let (code, _) = self.runQuickProcess(path: "/usr/bin/open", args: ["-a", appName, cmdURL.path])
+                self.showToast(code == 0 ? "已打开 \(appName) 隔离终端 (\(safeTZ))" : "打开 \(appName) 失败")
+            } catch {
+                self.showToast("创建隔离启动脚本失败")
+            }
+        }
+    }
+
+    // Zero-invasion isolated Chrome: native `open --env TZ=...` + separate profile + WebRTC shield extension if present
+    func launchIsolatedChrome() {
+        let info = currentAITZ
+        let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
+        let safeLoc = info.locale.replacingOccurrences(of: "'", with: "")
+        let lang = safeLoc.components(separatedBy: ".").first?.replacingOccurrences(of: "_", with: "-") ?? "en-US"
+        let profileDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/PulseBar/ai-chrome-profile").path
+        let extDir = Bundle.main.resourceURL?.appendingPathComponent("chrome-ext").path ?? ""
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            var args = [
+                "--env", "TZ=\(safeTZ)",
+                "--env", "LC_ALL=\(safeLoc)",
+                "-na", "Google Chrome",
+                "--args",
+                "--user-data-dir=\(profileDir)",
+                "--lang=\(lang)"
+            ]
+            if FileManager.default.fileExists(atPath: extDir) {
+                args.append("--load-extension=\(extDir)")
+            }
+            let (code, _) = self.runQuickProcess(path: "/usr/bin/open", args: args)
+            self.showToast(code == 0 ? "已启动隔离 Chrome (\(safeTZ))" : "启动隔离 Chrome 失败")
+        }
+    }
+
+    var tooltipText: String {
+        guard let l = live else { return "PulseBar (⌘⇧M)" }
+        return String(format: "PulseBar · 今日 $%.2f · CPU %.0f%% · 磁盘 %.0f%% (⌘⇧M)", l.costToday.todayUSD, l.host.cpuUsedPct, l.host.diskUsedPct)
+    }
+}
+
+// MARK: - Native macOS Liquid Glass Backdrop & Components
+
+struct VisualEffectBackdrop: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .popover
+    var blending: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = blending
+        v.state = .active
+        v.isEmphasized = true
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blending
+    }
+}
+
+struct LiquidGlassCard<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        content
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.08), Color.white.opacity(0.22)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.85
+                    )
+            )
+    }
+}
+
+struct CompactRingGauge: View {
+    let title: String
+    let pct: Double
+    let sub: String
+    let icon: String?
+    let colors: [Color]
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack {
+                Circle()
+                    .stroke(Color.primary.opacity(0.1), lineWidth: 5.5)
+                Circle()
+                    .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
+                    .stroke(
+                        AngularGradient(colors: colors, center: .center),
+                        style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 4)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.82), value: pct)
+
+                VStack(spacing: 0) {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(colors.last ?? .primary)
+                    }
+                    Text(String(format: "%.0f%%", pct))
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+            }
+            .frame(width: 54, height: 54)
+
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(sub)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Main Liquid Glass Dashboard
+
+enum MonitorTab: String, CaseIterable {
+    case overview = "概览"
+    case ai = "AI 算力"
+    case network = "网络"
+
+    var icon: String {
+        switch self {
+        case .overview: return "gauge.with.dots.needle.33percent"
+        case .ai: return "sparkles"
+        case .network: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+enum TokenRange: String, CaseIterable {
+    case today = "今日"
+    case d7 = "7天"
+    case d30 = "30天"
+    case all = "累计"
+}
+
+struct PopoverView: View {
+    @ObservedObject var store: MonitorStore
+    var onClose: (() -> Void)? = nil
+    @State private var tab: MonitorTab = .overview
+    @State private var range: TokenRange = .today
+    @State private var selectedNodeName: String?
+    @State private var hoveredNetID: Int?
+    @State private var hoveredDayDate: String?
+    @State private var hoveredHour: Int?
+    @Namespace private var tabNS
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VisualEffectBackdrop(material: .popover, blending: .behindWindow)
+                .ignoresSafeArea()
+
+            VStack(spacing: 8) {
+                headerBar
+                glassTabBar
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    Group {
+                        switch tab {
+                        case .overview: overviewTab
+                        case .ai: aiTab
+                        case .network: networkTab
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.trailing, 2)
+                }
+                .frame(height: 475)
+
+                footerBar
+            }
+            .padding(12)
+
+            if let toast = store.toastText {
+                Text(toast)
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
+                    .padding(.bottom, 42)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(width: 400)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.12), Color.white.opacity(0.3)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
+        )
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 7) {
+            ZStack {
+                Circle().fill(presenceColor.opacity(0.28)).frame(width: 15, height: 15)
+                Circle().fill(presenceColor).frame(width: 7.5, height: 7.5)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(store.live?.host.deviceLabel ?? "PulseBar")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(presenceText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let live = store.live {
+                Text(shortTime(live.ts))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.1), in: Capsule())
+            }
+            // Keep-awake coffee duration menu (single click picks duration or turns off)
+            Menu {
+                Button("无限期常亮 (∞)") { store.startKeepAwake(seconds: nil, label: "∞") }
+                Divider()
+                Button("30 分钟") { store.startKeepAwake(seconds: 1800, label: "30m") }
+                Button("1 小时") { store.startKeepAwake(seconds: 3600, label: "1h") }
+                Button("2 小时") { store.startKeepAwake(seconds: 7200, label: "2h") }
+                Button("4 小时") { store.startKeepAwake(seconds: 14400, label: "4h") }
+                if store.keepAwake {
+                    Divider()
+                    Button("关闭防休眠") { store.stopKeepAwake() }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
+                        .font(.system(size: 11, weight: .semibold))
+                    if let badge = store.keepAwakeBadge {
+                        Text(badge)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    }
+                }
+                .foregroundStyle(store.keepAwake ? .orange : .primary)
+                .padding(.horizontal, store.keepAwake ? 7 : 0)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(store.keepAwake ? Color.orange.opacity(0.22) : Color.white.opacity(0.12), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                .contentShape(Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(store.keepAwake ? "防休眠已开启 (\(store.keepAwakeBadge ?? "∞"))，点击切换时长或关闭" : "点击选择防休眠时长")
+
+            // Manual refresh
+            Button(action: { store.triggerRefresh() }) {
+                Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("立即刷新 (15s节流)")
+
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("收起浮窗 (⌘⇧M 随时呼出)")
+            }
+        }
+    }
+
+    private var glassTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(MonitorTab.allCases, id: \.self) { t in
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { tab = t }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: t.icon)
+                            .font(.system(size: 11, weight: .medium))
+                        Text(t.rawValue)
+                            .font(.system(size: 12, weight: tab == t ? .semibold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6.5)
+                    .background {
+                        if tab == t {
+                            Capsule()
+                                .fill(Color.white.opacity(0.22))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
+                                .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
+                                .matchedGeometryEffect(id: "activeTab", in: tabNS)
+                        }
+                    }
+                    .foregroundStyle(tab == t ? .primary : .secondary)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3.5)
+        .background(Color.black.opacity(0.12), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+    }
+
+    // MARK: - Tab 1: 概览
+
+    private var overviewTab: some View {
+        VStack(spacing: 10) {
+            if let live = store.live {
+                let h = live.host
+
+                // Overview only shows non-network alerts (host/quota/agent); Surge node errors stay in 网络 tab
+                let hostAlerts = (live.alerts ?? []).filter { $0.category != "network" }
+                if !hostAlerts.isEmpty {
+                    LiquidGlassCard {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(hostAlerts) { a in
+                                HStack(spacing: 6) {
+                                    Image(systemName: a.level == "error" ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .foregroundStyle(a.level == "error" ? .red : .orange)
+                                        .font(.system(size: 11))
+                                    Text(a.message).font(.system(size: 11)).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LiquidGlassCard {
+                    HStack(spacing: 6) {
+                        CompactRingGauge(
+                            title: "CPU",
+                            pct: h.cpuUsedPct,
+                            sub: String(format: "%d核·%.1f", h.cpuCores, h.load1),
+                            icon: nil,
+                            colors: gaugeColors(h.cpuUsedPct, defaultPair: [.cyan, .blue])
+                        )
+                        CompactRingGauge(
+                            title: "内存",
+                            pct: h.memUsedPct,
+                            sub: String(format: "%.0f GB", h.memTotalGB),
+                            icon: nil,
+                            colors: gaugeColors(h.memUsedPct, defaultPair: [.indigo, .purple])
+                        )
+                        CompactRingGauge(
+                            title: "磁盘",
+                            pct: h.diskUsedPct,
+                            sub: String(format: "余%.0fG", h.diskFreeGB),
+                            icon: nil,
+                            colors: gaugeColors(h.diskUsedPct, defaultPair: [.mint, .teal])
+                        )
+                        CompactRingGauge(
+                            title: "电量",
+                            pct: Double(max(h.batteryPct, 0)),
+                            sub: "健康\(h.batteryHealthPct)%",
+                            icon: h.charging ? "bolt.fill" : nil,
+                            colors: h.batteryPct <= 20 ? [.orange, .red] : [.green, .mint]
+                        )
+                    }
+                }
+
+                LiquidGlassCard {
+                    let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
+                    let displayRx = hoveredPt?.rx ?? h.netRxKBps
+                    let displayTx = hoveredPt?.tx ?? h.netTxKBps
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            HStack(spacing: 10) {
+                                Label(fmtSpeed(displayRx), systemImage: "arrow.down")
+                                    .foregroundStyle(.mint)
+                                Label(fmtSpeed(displayTx), systemImage: "arrow.up")
+                                    .foregroundStyle(.cyan)
+                            }
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .contentTransition(.numericText())
+                        }
+
+                        Chart(store.netSeries) { pt in
+                            AreaMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(
+                                    LinearGradient(colors: [Color.mint.opacity(0.35), Color.mint.opacity(0.0)], startPoint: .top, endPoint: .bottom)
+                                )
+                            LineMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(.mint)
+                                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                            LineMark(x: .value("T", pt.id), y: .value("↑", pt.tx))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(.cyan.opacity(0.85))
+                                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 2]))
+
+                            if let hp = hoveredPt, hp.id == pt.id {
+                                RuleMark(x: .value("T", hp.id))
+                                    .foregroundStyle(Color.white.opacity(0.45))
+                                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                PointMark(x: .value("T", hp.id), y: .value("↓", hp.rx))
+                                    .foregroundStyle(.mint)
+                                    .symbolSize(42)
+                                PointMark(x: .value("T", hp.id), y: .value("↑", hp.tx))
+                                    .foregroundStyle(.cyan)
+                                    .symbolSize(30)
+                            }
+                        }
+                        .chartXAxis(.hidden)
+                        .chartYAxis {
+                            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { val in
+                                AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
+                                AxisValueLabel {
+                                    if let v = val.as(Double.self) {
+                                        Text(fmtSpeedShort(v)).font(.system(size: 8.5, design: .monospaced))
+                                    }
+                                }
+                            }
+                        }
+                        .chartOverlay { proxy in
+                            GeometryReader { geo in
+                                Rectangle().fill(.clear).contentShape(Rectangle())
+                                    .onContinuousHover { phase in
+                                        switch phase {
+                                        case .active(let loc):
+                                            let origin = geo[proxy.plotAreaFrame].origin
+                                            if let rawID: Int = proxy.value(atX: loc.x - origin.x),
+                                               let nearest = store.netSeries.min(by: { abs($0.id - rawID) < abs($1.id - rawID) }),
+                                               hoveredNetID != nearest.id {
+                                                withAnimation(.easeOut(duration: 0.1)) { hoveredNetID = nearest.id }
+                                            }
+                                        case .ended:
+                                            withAnimation(.easeOut(duration: 0.15)) { hoveredNetID = nil }
+                                        }
+                                    }
+                            }
+                        }
+                        .frame(height: 62)
+                    }
+                }
+
+                // Quick Surge active exit latency strip (clickable -> 网络 tab)
+                if let net = store.summary?.network, let nodes = net.nodes, !nodes.isEmpty {
+                    let activeNames = [net.groups?["TW自动"], net.groups?["US自动"]].compactMap { $0 }
+                    let picked = activeNames.compactMap { name in nodes.first(where: { $0.name == name }) }
+                    let shown = picked.isEmpty ? Array(nodes.prefix(2)) : picked
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { tab = .network }
+                    } label: {
+                        LiquidGlassCard {
+                            HStack(spacing: 8) {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.cyan)
+                                ForEach(shown) { n in
+                                    HStack(spacing: 4) {
+                                        Circle().fill(levelColor(n.level)).frame(width: 6, height: 6)
+                                        Text(n.name)
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .lineLimit(1)
+                                        Text(n.ok ? "\(n.rttMs ?? 0)ms" : "ERR")
+                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(levelColor(n.level))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Front-and-center Quick Actions & Smart Egress-TZ Isolation (visible immediately, no scrolling!)
+                quickActionsCard
+
+                LiquidGlassCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let agents = h.activeAgents, !agents.isEmpty {
+                            HStack(spacing: 6) {
+                                Text("Agent")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 5) {
+                                        ForEach(agents, id: \.self) { ag in
+                                            HStack(spacing: 3.5) {
+                                                Circle().fill(.green).frame(width: 5, height: 5)
+                                                Text(ag)
+                                                    .font(.system(size: 10, weight: .medium))
+                                                    .lineLimit(1)
+                                            }
+                                            .fixedSize(horizontal: true, vertical: true)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(Color.white.opacity(0.1), in: Capsule())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let procs = h.topProcs, !procs.isEmpty {
+                            Divider().opacity(0.2)
+                            ForEach(procs) { p in
+                                HStack {
+                                    Text(p.name).font(.system(size: 11)).lineLimit(1)
+                                    Spacer()
+                                    Text(String(format: "%.1f%%", p.cpuPct))
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .frame(width: 46, alignment: .trailing)
+                                    Text(String(format: "%.0fM", p.memMB))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 44, alignment: .trailing)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: AI 算力
+
+    private var aiTab: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach(TokenRange.allCases, id: \.self) { r in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { range = r }
+                    } label: {
+                        Text(r.rawValue)
+                            .font(.system(size: 11, weight: range == r ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4.5)
+                            .background(range == r ? Color.white.opacity(0.2) : Color.clear, in: Capsule())
+                            .foregroundStyle(range == r ? .primary : .secondary)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Color.black.opacity(0.12), in: Capsule())
+
+            aiHeroCard
+            isolatedLauncherCard
+
+            if range == .d7 || range == .d30 {
+                tokenTrendChartCard
+            }
+
+            modelBreakdownCard
+            quotasCard
+        }
+    }
+
+    private var quickActionsCard: some View {
+        let info = store.currentAITZ
+        return LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
+                    Label("时区隔离与快捷操作", systemImage: "bolt.shield.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                    Spacer()
+                    Text(info.label)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    isolatedTerminalMenu(label: "AI 隔离启动")
+
+                    Button(action: { store.launchIsolatedChrome() }) {
+                        Label("隔离 Chrome", systemImage: "safari")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
+                            .foregroundStyle(.cyan)
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                HStack(spacing: 6) {
+                    quickMiniBtn("清DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
+                    quickMiniBtn("自检", icon: "checkmark.shield") { store.runDoctorCheck() }
+                    quickMiniBtn("周报", icon: "doc.on.doc") { store.copyWeeklyReport() }
+                    quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }
+                }
+            }
+        }
+    }
+
+    private func isolatedTerminalMenu(label: String) -> some View {
+        let apps = store.availableAIApps
+        let terms = store.availableTerminals
+        return Menu {
+            if !apps.isEmpty {
+                Section("桌面 AI 应用 (对齐出口时区)") {
+                    ForEach(apps) { app in
+                        let running = store.isAppRunning(app)
+                        Button(running ? "\(app.name) (运行中 · 重启对齐)" : app.name) {
+                            store.launchIsolatedApp(app)
+                        }
+                    }
+                }
+            }
+            if !terms.isEmpty {
+                Section("终端工具") {
+                    ForEach(terms) { t in
+                        Button(t.id == "cmux" ? "\(t.name) (推荐)" : t.name) {
+                            store.launchIsolatedTerminal(appID: t.id)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "bolt.shield")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5.5)
+            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+    }
+
+    private func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+                Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4.5)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var isolatedLauncherCard: some View {
+        let info = store.currentAITZ
+        return LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("智能时区隔离启动", systemImage: "globe.americas.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                    Spacer()
+                    Text(info.label)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    isolatedTerminalMenu(label: "AI 隔离启动")
+
+                    Button(action: { store.launchIsolatedChrome() }) {
+                        Label("隔离 Chrome", systemImage: "safari")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
+                            .foregroundStyle(.cyan)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var aiHeroCard: some View {
+        let stats = currentRangeStats
+        return LiquidGlassCard {
+            VStack(spacing: 10) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(range.rawValue)总 Token")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Text(fmtTok(stats.total))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(String(format: "等效 $%.2f", stats.usd))
+                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                        Text(String(format: "缓存省 $%.2f", stats.savedUSD))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Color.green.opacity(0.22), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+                }
+                HStack(spacing: 0) {
+                    miniStat(label: "Input", value: fmtTok(stats.input), color: .cyan)
+                    Divider().frame(height: 20).opacity(0.25)
+                    miniStat(label: "Output", value: fmtTok(stats.output), color: .purple)
+                    Divider().frame(height: 20).opacity(0.25)
+                    miniStat(label: "Cache", value: fmtTok(stats.cacheRead), color: .mint)
+                    Divider().frame(height: 20).opacity(0.25)
+                    miniStat(label: "命中率", value: String(format: "%.1f%%", stats.hitPct), color: .green)
+                }
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private var tokenTrendChartCard: some View {
+        let days = (range == .d7 ? store.summary?.last7Days : store.summary?.last30Days) ?? []
+        let hoveredDay = hoveredDayDate.flatMap { dt in days.first(where: { $0.shortDate == dt }) }
+        return LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    if let hd = hoveredDay {
+                        Text("\(hd.shortDate) · \(fmtTok(hd.total.total)) · 命中\(String(format: "%.0f%%", hd.cacheHitRatePct)) · \(hd.total.events)次")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.cyan)
+                    } else {
+                        Text(range == .d7 ? "近 7 天消耗走势" : "近 30 天消耗走势")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                        Text("\(days.filter { $0.total.total > 0 }.count) 活跃天")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Chart(days) { d in
+                    let isHov = hoveredDay?.shortDate == d.shortDate
+                    BarMark(
+                        x: .value("日期", d.shortDate),
+                        y: .value("M", Double(d.total.total) / 1_000_000.0)
+                    )
+                    .foregroundStyle(
+                        isHov
+                        ? LinearGradient(colors: [.white, .cyan], startPoint: .bottom, endPoint: .top)
+                        : LinearGradient(colors: [.mint.opacity(0.85), .cyan, .blue], startPoint: .bottom, endPoint: .top)
+                    )
+                    .opacity(hoveredDay == nil || isHov ? 1.0 : 0.45)
+                    .cornerRadius(range == .d7 ? 6 : 3)
+                }
+                .chartXAxis {
+                    if range == .d7 {
+                        AxisMarks(values: .automatic) { _ in AxisValueLabel().font(.system(size: 9, design: .monospaced)) }
+                    } else {
+                        AxisMarks(values: .stride(by: 6)) { _ in AxisValueLabel().font(.system(size: 9, design: .monospaced)) }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { val in
+                        AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
+                        AxisValueLabel {
+                            if let v = val.as(Double.self) {
+                                Text(String(format: "%.0fM", v)).font(.system(size: 9, design: .monospaced))
+                            }
+                        }
+                    }
+                }
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let loc):
+                                    let origin = geo[proxy.plotAreaFrame].origin
+                                    if let dt: String = proxy.value(atX: loc.x - origin.x), hoveredDayDate != dt {
+                                        withAnimation(.easeOut(duration: 0.1)) { hoveredDayDate = dt }
+                                    }
+                                case .ended:
+                                    withAnimation(.easeOut(duration: 0.15)) { hoveredDayDate = nil }
+                                }
+                            }
+                    }
+                }
+                .frame(height: 120)
+            }
+        }
+    }
+
+    private var modelBreakdownCard: some View {
+        let items: [ModelUsageItem] = range == .today
+            ? (store.live?.todayByModel ?? store.summary?.todayByModel ?? [])
+            : (store.summary?.allByModel ?? [])
+        let maxTok = max(items.map(\.totalTokens).max() ?? 1, 1)
+
+        return LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(range == .today ? "今日模型明细" : "历史模型排行")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Text("\(items.count) 个模型")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(items.prefix(5)) { m in
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        HStack(spacing: 6) {
+                            Text(m.model).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                            Text(m.tool)
+                                .font(.system(size: 9, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.cyan.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.cyan)
+                            Spacer()
+                            Text(fmtTok(m.totalTokens))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            Text(String(format: "$%.2f", m.usd))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.1))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [.mint, .cyan, .blue], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(6, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
+                            }
+                        }
+                        .frame(height: 4.5)
+                        HStack {
+                            Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
+                            Spacer()
+                            Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
+                                .foregroundStyle(.mint)
+                        }
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var quotasCard: some View {
+        let quotas = store.summary?.quotas ?? []
+        return Group {
+            if !quotas.isEmpty {
+                LiquidGlassCard {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("配额与余额").font(.system(size: 11.5, weight: .semibold))
+                        ForEach(quotas) { q in
+                            if let bal = q.balanceCNY {
+                                HStack {
+                                    Text("DeepSeek 余额").font(.system(size: 11, weight: .medium))
+                                    Spacer()
+                                    if let st = q.spentTodayCNY {
+                                        Text(String(format: "今日-¥%.2f", st))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(String(format: "¥%.2f", bal))
+                                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(bal < 5 ? .red : .mint)
+                                }
+                            } else if q.provider == "antigravity" {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(q.account).font(.system(size: 11)).lineLimit(1)
+                                        Spacer()
+                                        Text(String(format: "5h %.0f%% · 7d %.0f%%", q.fiveHourUsed ?? 0, q.weeklyUsed ?? 0))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    ProgressView(value: min((q.fiveHourUsed ?? 0) / 100.0, 1.0))
+                                        .tint((q.fiveHourUsed ?? 0) >= 80 ? .red : .cyan)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: 网络 (一键切出口 + 清 DNS + 悬停 24h 热力条)
+
+    private var networkTab: some View {
+        let net = store.summary?.network
+        let nodes = net?.nodes ?? []
+        let activeTW = net?.groups?["TW自动"]
+        let activeUS = net?.groups?["US自动"]
+        let focusedNode: NodeLatency? = {
+            if let sel = selectedNodeName, let found = nodes.first(where: { $0.name == sel }) {
+                return found
+            }
+            if let tw = activeTW, let found = nodes.first(where: { $0.name == tw }) {
+                return found
+            }
+            return nodes.first
+        }()
+
+        return VStack(spacing: 10) {
+            if let focused = focusedNode {
+                let isActive = focused.name == activeTW || focused.name == activeUS
+                LiquidGlassCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Circle().fill(levelColor(focused.level)).frame(width: 8, height: 8)
+                            Text(focused.name)
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                            Text(focused.group)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                            Spacer()
+                            if isActive {
+                                Text("当前出口")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.green.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(.green)
+                            } else if focused.ok {
+                                Button("设为出口") {
+                                    store.switchSurgeNode(focused)
+                                }
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.cyan.opacity(0.22), in: Capsule())
+                                .foregroundStyle(.cyan)
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        HStack(spacing: 0) {
+                            miniStat(
+                                label: "代理延迟",
+                                value: focused.ok ? "\(focused.rttMs ?? 0) ms" : (focused.error ?? "ERR"),
+                                color: levelColor(focused.level)
+                            )
+                            Divider().frame(height: 22).opacity(0.25)
+                            miniStat(
+                                label: "入口 TCP",
+                                value: (focused.tcpMs ?? 0) > 0 ? "\(focused.tcpMs ?? 0) ms" : "-",
+                                color: .cyan
+                            )
+                            Divider().frame(height: 22).opacity(0.25)
+                            miniStat(
+                                label: "24h 可用率",
+                                value: focused.uptime24hPct != nil ? String(format: "%.1f%%", focused.uptime24hPct!) : "-",
+                                color: .mint
+                            )
+                        }
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        if let slots = focused.slots24h {
+                            let chars = Array(slots)
+                            VStack(spacing: 4) {
+                                HStack(spacing: 2.5) {
+                                    ForEach(Array(chars.enumerated()), id: \.offset) { idx, ch in
+                                        RoundedRectangle(cornerRadius: 2.5)
+                                            .fill(slotColor(ch))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: hoveredHour == idx ? 15 : 12)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2.5)
+                                                    .strokeBorder(hoveredHour == idx ? Color.white.opacity(0.8) : .clear, lineWidth: 1)
+                                            )
+                                            .onHover { inside in
+                                                withAnimation(.easeOut(duration: 0.1)) {
+                                                    hoveredHour = inside ? idx : (hoveredHour == idx ? nil : hoveredHour)
+                                                }
+                                            }
+                                    }
+                                }
+                                .frame(height: 16)
+                                HStack {
+                                    if let hh = hoveredHour, hh < chars.count {
+                                        Text(String(format: "%02d:00 · %@", hh, slotLabel(chars[hh])))
+                                            .foregroundStyle(slotColor(chars[hh]))
+                                        Spacer()
+                                    } else {
+                                        Text("00"); Spacer(); Text("06"); Spacer(); Text("12"); Spacer(); Text("18"); Spacer(); Text("23")
+                                    }
+                                }
+                                .font(.system(size: 8.5, weight: hoveredHour != nil ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !nodes.isEmpty {
+                LiquidGlassCard {
+                    VStack(spacing: 5) {
+                        HStack {
+                            Text("点击线路查看 / 切换出口")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                store.flushDNS()
+                            } label: {
+                                Label("清DNS", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.white.opacity(0.1), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(nodes) { n in
+                            let isSel = focusedNode?.name == n.name
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { selectedNodeName = n.name }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle().fill(levelColor(n.level)).frame(width: 7, height: 7)
+                                    Text(n.name)
+                                        .font(.system(size: 11, weight: isSel ? .bold : .medium, design: .monospaced))
+                                        .frame(width: 82, alignment: .leading)
+                                    if let slots = n.slots24h {
+                                        miniHeatmap(slots: slots)
+                                    }
+                                    Spacer()
+                                    if n.ok, let rtt = n.rttMs {
+                                        Text("\(rtt)ms")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(levelColor(n.level))
+                                            .frame(width: 44, alignment: .trailing)
+                                    } else {
+                                        Text(n.error ?? "ERR")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.red)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 5)
+                                .background(
+                                    isSel ? Color.white.opacity(0.16) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Button(action: { store.copyWeeklyReport() }) {
+                Label("周报", systemImage: "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("一键复制 7 天 Markdown 周报")
+
+            Button(action: { store.runDoctorCheck() }) {
+                Label("自检", systemImage: "checkmark.shield")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("运行 mac-muse-exporter doctor 自检")
+
+            Button(action: { store.sleepDisplay() }) {
+                Label("息屏", systemImage: "lock")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("立即息屏锁屏（后台继续运行）")
+
+            Spacer()
+
+            Text("⌘⇧M")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.secondary.opacity(0.75))
+
+            Button("退出") { NSApplication.shared.terminate(nil) }
+                .font(.system(size: 11))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    // MARK: - Helpers
+
+    private struct RangeStats {
+        let total, input, output, cacheRead: Int64
+        let hitPct, usd, savedUSD: Double
+    }
+
+    private var currentRangeStats: RangeStats {
+        switch range {
+        case .today:
+            let t = store.live?.today.total ?? store.summary?.today.total
+            return RangeStats(
+                total: t?.total ?? 0, input: t?.input ?? 0, output: t?.output ?? 0, cacheRead: t?.cacheRead ?? 0,
+                hitPct: store.live?.today.cacheHitRatePct ?? 0,
+                usd: store.live?.costToday.todayUSD ?? 0,
+                savedUSD: store.live?.costToday.todayCacheSavedUSD ?? 0
+            )
+        case .d7:
+            let days = store.summary?.last7Days ?? []
+            let inp = days.reduce(0) { $0 + $1.total.input }
+            let out = days.reduce(0) { $0 + $1.total.output }
+            let cr = days.reduce(0) { $0 + $1.total.cacheRead }
+            let tot = days.reduce(0) { $0 + $1.total.total }
+            let hit = (inp + cr) > 0 ? Double(cr) * 100.0 / Double(inp + cr) : 0
+            let d30 = store.summary?.last30Days ?? []
+            let tot30 = max(d30.reduce(0) { $0 + $1.total.total }, 1)
+            let ratio = min(Double(tot) / Double(tot30), 1.0)
+            return RangeStats(
+                total: tot, input: inp, output: out, cacheRead: cr, hitPct: hit,
+                usd: (store.summary?.cost?.last30dUSD ?? 0) * ratio,
+                savedUSD: (store.summary?.cost?.last30dCacheSavedUSD ?? 0) * ratio
+            )
+        case .d30:
+            let days = store.summary?.last30Days ?? []
+            let inp = days.reduce(0) { $0 + $1.total.input }
+            let out = days.reduce(0) { $0 + $1.total.output }
+            let cr = days.reduce(0) { $0 + $1.total.cacheRead }
+            let tot = days.reduce(0) { $0 + $1.total.total }
+            let hit = (inp + cr) > 0 ? Double(cr) * 100.0 / Double(inp + cr) : 0
+            return RangeStats(
+                total: tot, input: inp, output: out, cacheRead: cr, hitPct: hit,
+                usd: store.summary?.cost?.last30dUSD ?? 0,
+                savedUSD: store.summary?.cost?.last30dCacheSavedUSD ?? 0
+            )
+        case .all:
+            let g = store.summary?.grandTotal
+            return RangeStats(
+                total: g?.total ?? 0, input: g?.input ?? 0, output: g?.output ?? 0, cacheRead: g?.cacheRead ?? 0,
+                hitPct: g?.cacheHitPct ?? 0,
+                usd: store.summary?.cost?.grandUSD ?? 0,
+                savedUSD: store.summary?.cost?.grandCacheSavedUSD ?? 0
+            )
+        }
+    }
+
+    private func miniStat(label: String, value: String, color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(label).font(.system(size: 9.5)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(color).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func miniHeatmap(slots: String) -> some View {
+        HStack(spacing: 1.5) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, ch in
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(slotColor(ch))
+                    .frame(width: 3, height: 10)
+            }
+        }
+    }
+
+    private func slotLabel(_ ch: Character) -> String {
+        switch ch {
+        case "g": return "稳定"
+        case "o": return "偏慢/抖动"
+        case "r": return "异常/超时"
+        default: return "未采集"
+        }
+    }
+
+    private func slotColor(_ ch: Character) -> Color {
+        switch ch {
+        case "g": return .mint
+        case "o": return .orange
+        case "r": return .red
+        default: return Color.white.opacity(0.14)
+        }
+    }
+
+    private func gaugeColors(_ pct: Double, defaultPair: [Color]) -> [Color] {
+        if pct >= 85 { return [.orange, .red] }
+        if pct >= 70 { return [.yellow, .orange] }
+        return defaultPair
+    }
+
+    private func levelColor(_ level: String) -> Color {
+        level == "green" ? .mint : (level == "orange" ? .orange : .red)
+    }
+
+    private var presenceColor: Color {
+        switch store.live?.host.presence {
+        case "active": return .mint
+        case "working": return .purple
+        case "idle": return .orange
+        default: return .gray
+        }
+    }
+
+    private var presenceText: String {
+        switch store.live?.host.presence {
+        case "active": return "活跃在线"
+        case "working": return "锁屏远程干活中"
+        case "idle": return "短时闲置"
+        default: return "已离开"
+        }
+    }
+
+    private func shortTime(_ iso: String) -> String {
+        if let idx = iso.firstIndex(of: "T") {
+            return String(iso[iso.index(after: idx)...].prefix(8))
+        }
+        return iso
+    }
+
+    private func fmtSpeed(_ kbps: Double) -> String {
+        if kbps >= 1024 { return String(format: "%.1f MB/s", kbps / 1024.0) }
+        return String(format: "%.0f KB/s", kbps)
+    }
+
+    private func fmtSpeedShort(_ kbps: Double) -> String {
+        if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
+        return String(format: "%.0fK", kbps)
+    }
+
+    private func fmtTok(_ n: Int64) -> String {
+        switch n {
+        case 1_000_000_000...: return String(format: "%.2fB", Double(n) / 1e9)
+        case 1_000_000...: return String(format: "%.2fM", Double(n) / 1e6)
+        case 1_000...: return String(format: "%.1fK", Double(n) / 1e3)
+        default: return "\(n)"
+        }
+    }
+}
+
+// MARK: - App Entry + Zero-CPU Global Hotkey (⌘⇧M) + Floating Panel
+
+// Loads the crisp Retina monochrome Eagle template icon from app bundle Resources.
+func makeEagleMenuBarIcon() -> NSImage {
+    if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
+       let img = NSImage(contentsOf: url) {
+        img.size = NSSize(width: 20, height: 20)
+        img.isTemplate = true
+        return img
+    }
+    let fallback = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "PulseBar") ?? NSImage()
+    fallback.isTemplate = true
+    return fallback
+}
+
+@main
+struct PulseBarApp: App {
+    @ObservedObject private var store = MonitorStore.shared
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    private let menuIcon = makeEagleMenuBarIcon()
+
+    var body: some Scene {
+        MenuBarExtra {
+            PopoverView(store: store)
+        } label: {
+            Image(nsImage: menuIcon)
+                .help(store.tooltipText)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class FloatingPanel: NSPanel {
+    var onDismiss: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) {
+        onDismiss?()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var panel: FloatingPanel?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    fileprivate static weak var sharedDelegate: AppDelegate?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDelegate.sharedDelegate = self
+        registerGlobalHotKey()
+        if CommandLine.arguments.contains("--preview") {
+            togglePanel()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if panel == nil || !(panel?.isVisible ?? false) {
+            togglePanel()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        hidePanel()
+        if let hk = hotKeyRef {
+            UnregisterEventHotKey(hk)
+            hotKeyRef = nil
+        }
+        if let hh = hotKeyHandler {
+            RemoveEventHandler(hh)
+            hotKeyHandler = nil
+        }
+        MonitorStore.shared.cleanup()
+    }
+
+    private func registerGlobalHotKey() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let callback: EventHandlerUPP = { _, _, _ in
+            DispatchQueue.main.async {
+                AppDelegate.sharedDelegate?.togglePanel()
+            }
+            return noErr
+        }
+        InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, nil, &hotKeyHandler)
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4D555345), id: 1) // 'MUSE'
+        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
+
+    // Releasing contentViewController + panel on hide frees SwiftUI/Charts Metal caches immediately.
+    func hidePanel() {
+        guard let p = panel else { return }
+        p.orderOut(nil)
+        p.contentViewController = nil
+        self.panel = nil
+    }
+
+    func togglePanel() {
+        if let p = panel, p.isVisible {
+            hidePanel()
+            return
+        }
+        let view = PopoverView(store: MonitorStore.shared) { [weak self] in
+            self?.hidePanel()
+        }
+        let hostingView = FirstMouseHostingView(rootView: view)
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        let vc = NSViewController()
+        vc.view = hostingView
+
+        let p = FloatingPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 600),
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.onDismiss = { [weak self] in self?.hidePanel() }
+        p.contentViewController = vc
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.isMovableByWindowBackground = false
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if let screen = NSScreen.main {
+            let sf = screen.visibleFrame
+            p.setFrameOrigin(NSPoint(x: sf.maxX - 420, y: sf.maxY - 620))
+        }
+        p.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.panel = p
+    }
+}

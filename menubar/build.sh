@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$DIR/.." && pwd)"
+APP="$DIR/build/PulseBar.app"
+BIN="$APP/Contents/MacOS/PulseBar"
+DAEMON="$APP/Contents/MacOS/pulsebar-daemon"
+
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+cat > "$APP/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>PulseBar</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.gaecoli.pulsebar</string>
+  <key>CFBundleName</key>
+  <string>PulseBar</string>
+  <key>CFBundleVersion</key>
+  <string>1.0.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+</dict>
+</plist>
+EOF
+
+# 1. Build bundled pure-Go telemetry daemon (CGO_ENABLED=0, arm64)
+(cd "$ROOT" && CGO_ENABLED=0 GOARCH=arm64 GOOS=darwin go build -trimpath -ldflags="-s -w" -o "$DAEMON" ./cmd/exporter)
+
+# 2. Bundle Chrome AI Shield extension inside app resources
+if [ -d "$ROOT/chrome-ext" ]; then
+  rm -rf "$APP/Contents/Resources/chrome-ext"
+  cp -R "$ROOT/chrome-ext" "$APP/Contents/Resources/chrome-ext"
+fi
+
+# 3. Generate macOS squircle AppIcon.icns + Retina MenuBarIcon@2x.png
+ICONSET="$DIR/build/AppIcon.iconset"
+rm -rf "$ICONSET"
+mkdir -p "$ICONSET"
+swift "$DIR/gen_icon.swift" \
+  "$DIR/assets/app_icon.jpg" \
+  "$DIR/assets/menubar_eagle.jpg" \
+  "$ICONSET" \
+  "$APP/Contents/Resources/MenuBarIcon@2x.png"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
+# 4. Compile native SwiftUI Liquid Glass app
+swiftc -O -whole-module-optimization \
+  -parse-as-library \
+  -target arm64-apple-macos13.0 \
+  -framework Carbon \
+  "$DIR/Sources/MuseMonitorApp.swift" \
+  -o "$BIN"
+
+# 5. Ad-hoc sign bundle cleanly so macOS Gatekeeper/LaunchServices recognize it consistently
+codesign --force --deep --sign - "$APP" 2>/dev/null || true
+
+echo "Built: $APP (UI $(du -sh "$BIN" | awk '{print $1}'), Daemon $(du -sh "$DAEMON" | awk '{print $1}'))"

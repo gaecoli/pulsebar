@@ -1,0 +1,6 @@
+bin/
+menubar/build/
+*.bak
+*.log
+.DS_Store
+dist/
