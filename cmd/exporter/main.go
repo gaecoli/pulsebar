@@ -657,28 +657,24 @@ func main() {
 	}
 	devLabel := strings.TrimSpace(*device)
 	if devLabel == "" {
-		if out, err := exec.Command("/usr/sbin/scutil", "--get", "ComputerName").Output(); err == nil {
-			devLabel = strings.TrimSpace(string(out))
-		}
-		if devLabel == "" {
-			if hn, err := os.Hostname(); err == nil && hn != "" {
-				devLabel = strings.TrimSuffix(hn, ".local")
-			} else {
-				devLabel = "Mac"
+		userName := strings.TrimSpace(os.Getenv("USER"))
+		var modelName string
+		if out, err := exec.Command("/usr/sbin/system_profiler", "SPHardwareDataType").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				trim := strings.TrimSpace(line)
+				if strings.HasPrefix(trim, "Model Name:") {
+					modelName = strings.TrimSpace(strings.TrimPrefix(trim, "Model Name:"))
+					break
+				}
 			}
 		}
-		// Beautify Chinese/Bonjour "xxxdeMac-mini" or "xxx的Mac mini" into clean "xxx's Mac mini"
-		for _, pair := range [][2]string{
-			{"deMac-mini", "'s Mac mini"},
-			{"deMac-Mini", "'s Mac mini"},
-			{"deMacBook-Pro", "'s MacBook Pro"},
-			{"deMacBook-Air", "'s MacBook Air"},
-			{"deMac-Studio", "'s Mac Studio"},
-			{"deiMac", "'s iMac"},
-			{"的Mac", "'s Mac"},
-			{"的 Mac", "'s Mac"},
-		} {
-			devLabel = strings.ReplaceAll(devLabel, pair[0], pair[1])
+		switch {
+		case userName != "" && modelName != "":
+			devLabel = userName + "'s " + modelName
+		case modelName != "":
+			devLabel = modelName
+		default:
+			devLabel = "Mac"
 		}
 	}
 

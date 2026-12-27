@@ -59,7 +59,7 @@ swiftc -O -whole-module-optimization \
   -parse-as-library \
   -target arm64-apple-macos13.0 \
   -framework Carbon \
-  "$DIR/Sources/MuseMonitorApp.swift" \
+  "$DIR"/Sources/*.swift \
   -o "$BIN"
 
 # 5. Ad-hoc sign bundle cleanly so macOS Gatekeeper/LaunchServices recognize it consistently
