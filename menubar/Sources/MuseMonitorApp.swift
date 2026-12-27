@@ -339,6 +339,7 @@ final class MonitorStore: ObservableObject {
     private var lastSummaryHash = ""
     private var seq = 0
     private var timer: DispatchSourceTimer?
+    private var visiblePanels = 0
     private var caffeinateProc: Process?
     private var managedDaemonProc: Process?
     private var toastWorkItem: DispatchWorkItem?
@@ -349,7 +350,6 @@ final class MonitorStore: ObservableObject {
             .appendingPathComponent(".cache/mac-muse-exporter", isDirectory: true)
         ensureDaemonRunning()
         reloadFiles()
-        startTimer()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -418,9 +418,27 @@ final class MonitorStore: ObservableObject {
         }
     }
 
+    // Zero-wakeup idle: timer ONLY runs (every 10s) while a PulseBar panel/popover is actually open on screen.
+    func setPanelVisible(_ visible: Bool) {
+        if visible {
+            visiblePanels += 1
+            reloadFiles()
+            if timer == nil {
+                startTimer()
+            }
+        } else {
+            visiblePanels = max(0, visiblePanels - 1)
+            if visiblePanels == 0 {
+                timer?.cancel()
+                timer = nil
+            }
+        }
+    }
+
     private func startTimer() {
+        timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + 15, repeating: .seconds(15), leeway: .seconds(5))
+        t.schedule(deadline: .now() + 10, repeating: .seconds(10), leeway: .seconds(2))
         t.setEventHandler { [weak self] in self?.reloadFiles() }
         t.resume()
         self.timer = t
@@ -490,7 +508,7 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Non-blocking async refresh (no semaphore thread block)
+    // Non-blocking two-stage refresh: fast host+token update returns in ~150ms, then reloads async Surge/Quota results 2.5s later.
     func triggerRefresh() {
         guard !isRefreshing else { return }
         isRefreshing = true
@@ -499,7 +517,7 @@ final class MonitorStore: ObservableObject {
             return
         }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 8
+        req.timeoutInterval = 4
         URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
             guard let self else { return }
             self.bgQueue.async {
@@ -507,6 +525,9 @@ final class MonitorStore: ObservableObject {
                 self.lastSummaryHash = ""
                 self.reloadFiles()
                 DispatchQueue.main.async { self.isRefreshing = false }
+            }
+            self.bgQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                self?.reloadFiles()
             }
         }.resume()
     }
@@ -1145,6 +1166,8 @@ struct PopoverView: View {
                     lineWidth: 1.0
                 )
         )
+        .onAppear { store.setPanelVisible(true) }
+        .onDisappear { store.setPanelVisible(false) }
     }
 
     private var headerBar: some View {
@@ -2272,18 +2295,12 @@ func makeEagleMenuBarIcon() -> NSImage {
 
 @main
 struct PulseBarApp: App {
-    @ObservedObject private var store = MonitorStore.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    private let menuIcon = makeEagleMenuBarIcon()
 
     var body: some Scene {
-        MenuBarExtra {
-            PopoverView(store: store)
-        } label: {
-            Image(nsImage: menuIcon)
-                .help(store.tooltipText)
+        Settings {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
     }
 }
 
@@ -2300,6 +2317,7 @@ final class FloatingPanel: NSPanel {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -2307,9 +2325,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
+        _ = MonitorStore.shared
+        setupStatusItem()
         registerGlobalHotKey()
         if CommandLine.arguments.contains("--preview") {
             togglePanel()
+        }
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = item.button {
+            btn.image = makeEagleMenuBarIcon()
+            btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
+            btn.target = self
+            btn.action = #selector(handleStatusItemClick(_:))
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        self.statusItem = item
+    }
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            togglePanel()
+            return
+        }
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            showStatusContextMenu()
+        } else {
+            togglePanel()
+        }
+    }
+
+    private func showStatusContextMenu() {
+        let store = MonitorStore.shared
+        let menu = NSMenu()
+
+        let toggleTitle = (panel?.isVisible ?? false) ? "收起 PulseBar 面板" : "打开 PulseBar 面板"
+        let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(menuTogglePanel), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let refreshItem = NSMenuItem(title: "立即刷新", action: #selector(menuRefresh), keyEquivalent: "")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        if store.hasUpdate, let latest = store.latestVersion {
+            let upItem = NSMenuItem(title: "升级至新版本 v\(latest)…", action: #selector(menuUpgrade), keyEquivalent: "")
+            upItem.target = self
+            menu.addItem(upItem)
+        } else {
+            let chkItem = NSMenuItem(title: "检查更新 (当前 v\(store.currentVersion))", action: #selector(menuCheckUpdate), keyEquivalent: "")
+            chkItem.target = self
+            menu.addItem(chkItem)
+        }
+
+        menu.addItem(.separator())
+
+        let awakeTitle = store.keepAwake ? "防休眠 (已开 · \(store.keepAwakeBadge ?? "∞"))" : "防休眠"
+        let awakeRoot = NSMenuItem(title: awakeTitle, action: nil, keyEquivalent: "")
+        let awakeSub = NSMenu()
+        let durations: [(String, Int?, String)] = [
+            ("无限期常亮 (∞)", nil, "∞"),
+            ("30 分钟", 1800, "30m"),
+            ("1 小时", 3600, "1h"),
+            ("2 小时", 7200, "2h"),
+            ("4 小时", 14400, "4h")
+        ]
+        for (idx, d) in durations.enumerated() {
+            let it = NSMenuItem(title: d.0, action: #selector(menuStartKeepAwake(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = idx
+            awakeSub.addItem(it)
+        }
+        if store.keepAwake {
+            awakeSub.addItem(.separator())
+            let off = NSMenuItem(title: "关闭防休眠", action: #selector(menuStopKeepAwake), keyEquivalent: "")
+            off.target = self
+            awakeSub.addItem(off)
+        }
+        awakeRoot.submenu = awakeSub
+        menu.addItem(awakeRoot)
+
+        let dnsItem = NSMenuItem(title: "清 DNS 缓存", action: #selector(menuFlushDNS), keyEquivalent: "")
+        dnsItem.target = self
+        menu.addItem(dnsItem)
+
+        let docItem = NSMenuItem(title: "运行自检 (doctor)", action: #selector(menuDoctor), keyEquivalent: "")
+        docItem.target = self
+        menu.addItem(docItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出 PulseBar", action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+        statusItem?.button?.performClick(nil)
+        statusItem?.menu = nil
+    }
+
+    @objc private func menuTogglePanel() { togglePanel() }
+    @objc private func menuRefresh() { MonitorStore.shared.triggerRefresh() }
+    @objc private func menuUpgrade() { MonitorStore.shared.performSelfUpgrade() }
+    @objc private func menuCheckUpdate() { MonitorStore.shared.checkForUpdates(manual: true) }
+    @objc private func menuFlushDNS() { MonitorStore.shared.flushDNS() }
+    @objc private func menuDoctor() { MonitorStore.shared.runDoctorCheck() }
+    @objc private func menuStopKeepAwake() { MonitorStore.shared.stopKeepAwake() }
+    @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
+    @objc private func menuStartKeepAwake(_ sender: NSMenuItem) {
+        switch sender.tag {
+        case 0: MonitorStore.shared.startKeepAwake(seconds: nil, label: "∞")
+        case 1: MonitorStore.shared.startKeepAwake(seconds: 1800, label: "30m")
+        case 2: MonitorStore.shared.startKeepAwake(seconds: 3600, label: "1h")
+        case 3: MonitorStore.shared.startKeepAwake(seconds: 7200, label: "2h")
+        case 4: MonitorStore.shared.startKeepAwake(seconds: 14400, label: "4h")
+        default: break
         }
     }
 

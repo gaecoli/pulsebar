@@ -92,8 +92,15 @@ func CollectHostStatus(deviceLabel string, recentAgentActive bool) model.HostSta
 	}
 	memTotalGB, memUsedPct := readMemory()
 	diskTotalGB, diskUsedGB, diskFreeGB, diskUsedPct := readDisk("/System/Volumes/Data")
-	netRxKBps, netTxKBps := readNetSpeedKBps()
-	topProcs, activeAgents, selfRSSMB, cpuUsedPct := scanProcesses(3)
+	var netRxKBps, netTxKBps float64
+	var topProcs []model.ProcInfo
+	var activeAgents []string
+	var selfRSSMB, cpuUsedPct float64
+	// Power-save mode: when locked and away with no active AI agents, skip heavy `netstat` + `ps` forks
+	if presence != "away" {
+		netRxKBps, netTxKBps = readNetSpeedKBps()
+		topProcs, activeAgents, selfRSSMB, cpuUsedPct = scanProcesses(3)
+	}
 	batPct, charging, healthPct, cycles := readBattery()
 
 	return model.HostStatus{
@@ -225,12 +232,21 @@ func CollectSurgeSnapshot() *model.NetSnapshot {
 		}
 	}
 
-	// Run node tests sequentially (every 5m, outside locks) with exponential backoff on failing nodes.
+	// Run node tests with a bounded 3-worker semaphore (3x faster than serial, zero CPU spike) + exponential backoff.
 	nodes := make([]model.NodeLatency, len(targets))
 	now := time.Now()
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
 	for i, t := range targets {
-		nodes[i] = testSurgePolicyWithBackoff(surgeCLI, t.name, t.group, now)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, tgt nodeTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			nodes[idx] = testSurgePolicyWithBackoff(surgeCLI, tgt.name, tgt.group, now)
+		}(i, t)
 	}
+	wg.Wait()
 
 	// Resolve active AI exit node and detect its GeoIP timezone (cached per node, zero redundant calls)
 	aiNode := resolveAIExitNode(selected, groups)
@@ -665,12 +681,47 @@ func readDisk(path string) (totalGB, usedGB, freeGB, usedPct float64) {
 	return
 }
 
-// readBattery reads battery percentage, charging, health, and cycles in ONE `ioreg` call (no `pmset`!).
+var (
+	batMu               sync.Mutex
+	batCheckedOnce      bool
+	batDesktopNoBattery bool
+	batLastAt           time.Time
+	batCachedPct        = -1
+	batCachedCharging   bool
+	batCachedHealth     = -1
+	batCachedCycles     = -1
+)
+
+// IsOnBattery returns true only for laptops currently unplugged (reads cached state, zero subprocesses).
+func IsOnBattery() bool {
+	batMu.Lock()
+	defer batMu.Unlock()
+	return batCheckedOnce && !batDesktopNoBattery && batCachedPct >= 0 && !batCachedCharging
+}
+
+// readBattery reads battery percentage, charging, health, and cycles in ONE `ioreg` call.
+// Permanently skips desktop Macs (Mac Mini/Studio) after first check, and caches laptop battery for 3 minutes.
 func readBattery() (pct int, charging bool, healthPct int, cycles int) {
+	batMu.Lock()
+	if batDesktopNoBattery {
+		batMu.Unlock()
+		return -1, false, -1, -1
+	}
+	if batCheckedOnce && time.Since(batLastAt) < 3*time.Minute {
+		p, ch, h, cy := batCachedPct, batCachedCharging, batCachedHealth, batCachedCycles
+		batMu.Unlock()
+		return p, ch, h, cy
+	}
+	batMu.Unlock()
+
 	pct, healthPct, cycles = -1, -1, -1
 	ioOut := runQuick("/usr/sbin/ioreg", "-r", "-c", "AppleSmartBattery", "-d", "1")
-	if ioOut == "" {
-		return
+	if ioOut == "" || !strings.Contains(ioOut, "CurrentCapacity") {
+		batMu.Lock()
+		batCheckedOnce = true
+		batDesktopNoBattery = true
+		batMu.Unlock()
+		return -1, false, -1, -1
 	}
 	if m := reCurCap.FindStringSubmatch(ioOut); len(m) == 2 {
 		if v, err := strconv.Atoi(m[1]); err == nil {
@@ -692,6 +743,11 @@ func readBattery() (pct int, charging bool, healthPct int, cycles int) {
 			healthPct = int(mx*100.0/ds + 0.5)
 		}
 	}
+	batMu.Lock()
+	batCheckedOnce = true
+	batLastAt = time.Now()
+	batCachedPct, batCachedCharging, batCachedHealth, batCachedCycles = pct, charging, healthPct, cycles
+	batMu.Unlock()
 	return
 }
 

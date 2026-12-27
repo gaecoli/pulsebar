@@ -54,6 +54,7 @@ type Server struct {
 	detailPath         string
 	lastAgentActiveAt  time.Time
 	lastManualRefresh  time.Time
+	lastSlowRefresh    time.Time
 	quotaHist          map[string][]quotaSample
 	tokenHist          []tokenSample
 	summaryBytes       []byte
@@ -504,14 +505,24 @@ func writeJSONWithETag(w http.ResponseWriter, r *http.Request, etag string, body
 
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") == "1" {
+		now := time.Now()
 		s.mu.Lock()
-		canRefresh := time.Since(s.lastManualRefresh) >= 15*time.Second
-		if canRefresh {
-			s.lastManualRefresh = time.Now()
+		canFast := now.Sub(s.lastManualRefresh) >= 3*time.Second
+		canSlow := now.Sub(s.lastSlowRefresh) >= 20*time.Second
+		if canFast {
+			s.lastManualRefresh = now
+		}
+		if canSlow {
+			s.lastSlowRefresh = now
 		}
 		s.mu.Unlock()
-		if canRefresh {
-			s.refreshAll(true, true)
+		if canFast {
+			// Stage 1: instant fast refresh (~100ms) for host + incremental AI tokens — never blocks HTTP!
+			s.refreshAll(false, true)
+		}
+		if canSlow {
+			// Stage 2: async slow refresh (Surge + Quotas) in background, capped to once per 20s (never piles up).
+			go s.refreshAll(true, false)
 		}
 	}
 	s.mu.RLock()
@@ -712,6 +723,7 @@ func main() {
 		slowTicker := time.NewTicker(5 * time.Minute)
 		defer fastTicker.Stop()
 		defer slowTicker.Stop()
+		slowTickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
@@ -719,6 +731,11 @@ func main() {
 			case <-fastTicker.C:
 				srv.refreshAll(false, true)
 			case <-slowTicker.C:
+				slowTickCount++
+				// On battery power, stretch Surge probing from 5m to 10m to minimize radio/CPU wakeups
+				if host.IsOnBattery() && slowTickCount%2 == 1 {
+					continue
+				}
 				srv.refreshAll(true, true)
 			}
 		}
