@@ -305,6 +305,28 @@ final class MonitorStore: ObservableObject {
     @Published var keepAwake = false
     @Published var keepAwakeBadge: String?
     @Published var toastText: String?
+    @Published var latestVersion: String?
+    @Published var updateAssetURL: String?
+    @Published var isUpdating = false
+
+    private var lastUpdateCheck: Date = .distantPast
+    var currentVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+    }
+    var hasUpdate: Bool {
+        guard let latest = latestVersion else { return false }
+        return Self.compareSemver(latest, currentVersion) > 0
+    }
+    private static func compareSemver(_ a: String, _ b: String) -> Int {
+        let pa = a.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: ".").compactMap { Int($0) }
+        let pb = b.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: ".").compactMap { Int($0) }
+        for i in 0..<max(pa.count, pb.count) {
+            let va = i < pa.count ? pa[i] : 0
+            let vb = i < pb.count ? pb[i] : 0
+            if va != vb { return va > vb ? 1 : -1 }
+        }
+        return 0
+    }
 
     private static let timeFmt: DateFormatter = {
         let df = DateFormatter()
@@ -328,6 +350,9 @@ final class MonitorStore: ObservableObject {
         ensureDaemonRunning()
         reloadFiles()
         startTimer()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            self?.checkForUpdates(manual: false)
+        }
     }
 
     deinit {
@@ -609,6 +634,109 @@ final class MonitorStore: ObservableObject {
                 }
                 self.showToast("✓ 已复制 7 天周报")
             }
+        }
+    }
+
+    // Lightweight GitHub Releases update check (runs once after launch, throttled to every 6h unless manual)
+    func checkForUpdates(manual: Bool) {
+        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 6 * 3600 { return }
+        lastUpdateCheck = Date()
+        guard let url = URL(string: "https://api.github.com/repos/gaecoli/pulsebar/releases/latest") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("PulseBar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            guard let self else { return }
+            guard err == nil, let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = obj["tag_name"] as? String else {
+                if manual { self.showToast("检查更新失败，请检查网络") }
+                return
+            }
+            let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            var zipURL: String?
+            if let assets = obj["assets"] as? [[String: Any]] {
+                for a in assets {
+                    if let name = a["name"] as? String, name.hasSuffix("-arm64.zip"),
+                       let dl = a["browser_download_url"] as? String {
+                        zipURL = dl
+                        break
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.latestVersion = ver
+                self.updateAssetURL = zipURL
+                if manual {
+                    if self.hasUpdate {
+                        self.showToast("发现新版本 v\(ver)，点击顶部按钮一键升级")
+                    } else {
+                        self.showToast("已是最新版本 v\(self.currentVersion)")
+                    }
+                }
+            }
+        }.resume()
+    }
+
+    // One-click self-upgrade: uses Homebrew Cask if brew-managed, else downloads official release ZIP & atomically swaps /Applications/PulseBar.app
+    func performSelfUpgrade() {
+        guard !isUpdating else { return }
+        isUpdating = true
+        let targetVer = latestVersion ?? "latest"
+        let zipURL = updateAssetURL
+        showToast("正在下载并升级至 v\(targetVer)…")
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            // Check if installed via Homebrew Cask
+            let brewBin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
+                ? "/opt/homebrew/bin/brew" : "/usr/local/bin/brew"
+            if FileManager.default.isExecutableFile(atPath: brewBin) {
+                let (chk, _) = self.runQuickProcess(path: brewBin, args: ["list", "--cask", "pulsebar"])
+                if chk == 0 {
+                    _ = self.runQuickProcess(path: brewBin, args: ["update"])
+                    let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"])
+                    if upCode == 0 {
+                        self.relaunchApp()
+                        return
+                    }
+                }
+            }
+            // Fallback: direct GitHub Release ZIP download + atomic swap
+            guard let dl = zipURL, !dl.isEmpty else {
+                DispatchQueue.main.async { self.isUpdating = false }
+                self.showToast("未找到安装包，请手动前往 GitHub 下载")
+                return
+            }
+            let script = """
+            set -e
+            TMP=$(mktemp -d)
+            curl -fsSL "\(dl)" -o "$TMP/PulseBar.zip"
+            ditto -xk "$TMP/PulseBar.zip" "$TMP/out"
+            test -x "$TMP/out/PulseBar.app/Contents/MacOS/PulseBar"
+            rm -rf /Applications/PulseBar.app
+            mv "$TMP/out/PulseBar.app" /Applications/PulseBar.app
+            xattr -dr com.apple.quarantine /Applications/PulseBar.app 2>/dev/null || true
+            rm -rf "$TMP"
+            """
+            let (code, _) = self.runQuickProcess(path: "/bin/bash", args: ["-c", script])
+            if code == 0 {
+                self.relaunchApp()
+            } else {
+                DispatchQueue.main.async { self.isUpdating = false }
+                self.showToast("自动升级失败，可尝试 brew upgrade --cask pulsebar")
+            }
+        }
+    }
+
+    private func relaunchApp() {
+        showToast("✓ 升级完成，正在重启 PulseBar…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-n", "/Applications/PulseBar.app"]
+            try? proc.run()
+            NSApplication.shared.terminate(nil)
         }
     }
 
@@ -940,6 +1068,28 @@ struct PopoverView: View {
 
             VStack(spacing: 8) {
                 headerBar
+                if store.hasUpdate, let latest = store.latestVersion {
+                    Button(action: { store.performSelfUpgrade() }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.isUpdating ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text(store.isUpdating ? "正在升级至 v\(latest)…" : "发现新版本 v\(latest) · 点击一键升级")
+                                .font(.system(size: 11, weight: .semibold))
+                            Spacer()
+                            Text("v\(store.currentVersion) → v\(latest)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .opacity(0.85)
+                        }
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.cyan.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.cyan.opacity(0.4), lineWidth: 0.8))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isUpdating)
+                }
                 glassTabBar
 
                 ScrollView(.vertical, showsIndicators: true) {
@@ -1900,9 +2050,17 @@ struct PopoverView: View {
             .foregroundStyle(.secondary)
             .help("立即息屏锁屏（后台继续运行）")
 
+            Button(action: { store.checkForUpdates(manual: true) }) {
+                Label("更新", systemImage: "arrow.down.circle")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(store.hasUpdate ? .cyan : .secondary)
+            .help("检查 PulseBar 新版本 (当前 v\(store.currentVersion))")
+
             Spacer()
 
-            Text("⌘⇧M")
+            Text("v\(store.currentVersion)")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary.opacity(0.75))
 

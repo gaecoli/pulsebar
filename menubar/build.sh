@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
+VERSION="${PULSEBAR_VERSION:-1.0.2}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 APP="$DIR/build/PulseBar.app"
@@ -9,7 +10,7 @@ DAEMON="$APP/Contents/MacOS/pulsebar-daemon"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cat > "$APP/Contents/Info.plist" <<'EOF'
+cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -21,9 +22,9 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundleName</key>
   <string>PulseBar</string>
   <key>CFBundleVersion</key>
-  <string>1.0.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>

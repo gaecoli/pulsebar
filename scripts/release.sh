@@ -12,8 +12,8 @@ mkdir -p "$DIST"
 echo "==> Running Go vet & race tests..."
 (cd "$ROOT" && go vet ./... && go test -race -count=1 ./...)
 
-echo "==> Building PulseBar.app (UI + bundled Go daemon + Chrome AI Shield)..."
-"$ROOT/menubar/build.sh"
+echo "==> Building PulseBar.app v${VERSION} (UI + bundled Go daemon + Chrome AI Shield)..."
+PULSEBAR_VERSION="${VERSION}" "$ROOT/menubar/build.sh"
 
 # 1. Create clean drag-to-Applications DMG
 STAGE="$DIST/dmg-stage"
