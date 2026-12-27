@@ -864,6 +864,13 @@ final class MonitorStore: ObservableObject {
     private func relaunchApp() {
         showToast("✓ 升级完成，正在重启 PulseBar…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            // Restart bundled daemon cleanly so the new version's daemon binary takes over immediately
+            let killDaemon = Process()
+            killDaemon.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killDaemon.arguments = ["-x", "pulsebar-daemon"]
+            try? killDaemon.run()
+            killDaemon.waitUntilExit()
+
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             proc.arguments = ["-n", "/Applications/PulseBar.app"]
@@ -1276,6 +1283,10 @@ struct PopoverView: View {
                 }
                 glassTabBar
 
+                if tab == .ai {
+                    aiRangeBar
+                }
+
                 ScrollView(.vertical, showsIndicators: true) {
                     Group {
                         switch tab {
@@ -1287,7 +1298,7 @@ struct PopoverView: View {
                     .padding(.vertical, 2)
                     .padding(.trailing, 2)
                 }
-                .frame(height: 475)
+                .frame(height: tab == .ai ? 441 : 475)
 
                 footerBar
             }
@@ -1597,7 +1608,7 @@ struct PopoverView: View {
                                 icon: nil,
                                 colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
                             )
-                            if h.batteryPct >= 0 {
+                            if h.batteryPct > 0 || h.batteryHealthPct > 0 {
                                 CompactRingGauge(
                                     title: "电量",
                                     pct: Double(h.batteryPct),
@@ -1847,27 +1858,29 @@ struct PopoverView: View {
 
     // MARK: - Tab 2: AI 算力
 
+    private var aiRangeBar: some View {
+        HStack(spacing: 4) {
+            ForEach(TokenRange.allCases, id: \.self) { r in
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { range = r }
+                } label: {
+                    Text(r.rawValue)
+                        .font(.system(size: 11, weight: range == r ? .semibold : .regular))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(range == r ? Color.white.opacity(0.2) : Color.clear, in: Capsule())
+                        .foregroundStyle(range == r ? .primary : .secondary)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.black.opacity(0.12), in: Capsule())
+    }
+
     private var aiTab: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(TokenRange.allCases, id: \.self) { r in
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { range = r }
-                    } label: {
-                        Text(r.rawValue)
-                            .font(.system(size: 11, weight: range == r ? .semibold : .regular))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4.5)
-                            .background(range == r ? Color.white.opacity(0.2) : Color.clear, in: Capsule())
-                            .foregroundStyle(range == r ? .primary : .secondary)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(Color.black.opacity(0.12), in: Capsule())
-
             aiHeroCard
             isolatedLauncherCard
 
@@ -2793,40 +2806,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if anyBarMetricEnabled, let h = store.live?.host {
             let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
             if barTwoLine {
-                var topParts: [String] = []
-                var botParts: [String] = []
-                var sysItems: [String] = []
-                if showBarCPU { sysItems.append(String(format: "C %.0f%%", h.cpuUsedPct)) }
-                if showBarMem { sysItems.append(String(format: "M %.0f%%", h.memUsedPct)) }
-                if showBarDisk { sysItems.append(String(format: "D %.0f%%", diskPct)) }
-                for (i, s) in sysItems.enumerated() {
-                    if i % 2 == 0 { topParts.append(s) } else { botParts.append(s) }
+                let smallFont = NSFont.monospacedSystemFont(ofSize: 8.6, weight: .semibold)
+                let midFont = NSFont.monospacedSystemFont(ofSize: 9.4, weight: .bold)
+                let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+
+                var sysShort: [String] = []
+                var sysFull: [String] = []
+                if showBarCPU {
+                    sysShort.append(String(format: "C %2.0f%%", h.cpuUsedPct))
+                    sysFull.append(String(format: "CPU %.0f%%", h.cpuUsedPct))
                 }
-                if showBarNet {
-                    topParts.append("↓\(fmtBarSpeed(h.netRxKBps))")
-                    botParts.append("↑\(fmtBarSpeed(h.netTxKBps))")
+                if showBarMem {
+                    sysShort.append(String(format: "M %2.0f%%", h.memUsedPct))
+                    sysFull.append(String(format: "MEM %.0f%%", h.memUsedPct))
                 }
-                if botParts.isEmpty {
-                    let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-                    out.append(NSAttributedString(string: " " + topParts.joined(separator: " "), attributes: [
-                        .font: singleFont,
-                        .foregroundColor: NSColor.labelColor
-                    ]))
-                } else {
-                    let topStr = topParts.joined(separator: " ")
-                    let botStr = botParts.joined(separator: " ")
+                if showBarDisk {
+                    sysShort.append(String(format: "D %2.0f%%", diskPct))
+                    sysFull.append(String(format: "SSD %.0f%%", diskPct))
+                }
+
+                let rxStr = "↓\(fmtBarSpeed(h.netRxKBps))"
+                let txStr = "↑\(fmtBarSpeed(h.netTxKBps))"
+
+                func appendTwoLines(top: String, topFont: NSFont, bot: String, botFont: NSFont, align: NSTextAlignment = .center) {
                     let pStyle = NSMutableParagraphStyle()
                     pStyle.lineSpacing = 0
                     pStyle.maximumLineHeight = 9.5
                     pStyle.minimumLineHeight = 9.5
-                    pStyle.alignment = .left
-                    let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 8.8, weight: .semibold)
-                    out.append(NSAttributedString(string: " \(topStr)\n \(botStr)", attributes: [
-                        .font: smallFont,
+                    pStyle.alignment = align
+                    out.append(NSAttributedString(string: " \(top)\n", attributes: [
+                        .font: topFont,
                         .foregroundColor: NSColor.labelColor,
                         .paragraphStyle: pStyle,
                         .baselineOffset: -1.5
                     ]))
+                    out.append(NSAttributedString(string: " \(bot)", attributes: [
+                        .font: botFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: pStyle,
+                        .baselineOffset: -1.5
+                    ]))
+                }
+
+                if !showBarNet {
+                    switch sysFull.count {
+                    case 1:
+                        out.append(NSAttributedString(string: " " + sysFull[0], attributes: [
+                            .font: singleFont,
+                            .foregroundColor: NSColor.labelColor
+                        ]))
+                    case 2:
+                        // Clean 2 equal stacked rows
+                        appendTwoLines(top: sysFull[0], topFont: smallFont, bot: sysFull[1], botFont: smallFont, align: .left)
+                    default:
+                        // 3 items: top 2 compact + bottom 1 slightly larger & centered for a balanced rectangular block!
+                        appendTwoLines(
+                            top: "\(sysShort[0])  \(sysShort[1])",
+                            topFont: smallFont,
+                            bot: sysFull[2],
+                            botFont: midFont,
+                            align: .center
+                        )
+                    }
+                } else {
+                    switch sysShort.count {
+                    case 0:
+                        appendTwoLines(top: rxStr, topFont: smallFont, bot: txStr, botFont: smallFont, align: .right)
+                    case 1:
+                        // Top: net ↓/↑ compact, Bottom: single sys metric centered & slightly larger
+                        appendTwoLines(top: "\(rxStr) \(txStr)", topFont: smallFont, bot: sysFull[0], botFont: midFont, align: .center)
+                    case 2:
+                        // Perfect 2x2 aligned grid
+                        appendTwoLines(top: "\(sysShort[0])  \(rxStr)", topFont: smallFont, bot: "\(sysShort[1])  \(txStr)", botFont: smallFont, align: .left)
+                    default:
+                        // All 4: top 2 sys + ↓, bottom 1 sys + ↑ centered cleanly
+                        appendTwoLines(top: "\(sysShort[0]) \(sysShort[1]) \(rxStr)", topFont: smallFont, bot: "\(sysFull[2])  \(txStr)", botFont: smallFont, align: .center)
+                    }
                 }
             } else {
                 var parts: [String] = []
