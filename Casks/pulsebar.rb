@@ -1,6 +1,6 @@
 cask "pulsebar" do
-  version "1.0.0"
-  sha256 "f6867e03bb7b3be4edded766346a7ec1b4f16c8b7109d43d64835053dfe291fd"
+  version "1.0.1"
+  sha256 "1b4b95a27e31382e6d0350bc80b99a6fb2dd1fa010c443f5aaa5ac6ee63a564b"
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
@@ -12,12 +12,6 @@ cask "pulsebar" do
 
   app "PulseBar.app"
   binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"
-
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/PulseBar.app"],
-                   sudo: false
-  end
 
   zap trash: [
     "~/.cache/mac-muse-exporter",

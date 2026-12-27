@@ -49,12 +49,6 @@ cask "pulsebar" do
   app "PulseBar.app"
   binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"
 
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/PulseBar.app"],
-                   sudo: false
-  end
-
   zap trash: [
     "~/.cache/mac-muse-exporter",
     "~/Library/Caches/PulseBar",
