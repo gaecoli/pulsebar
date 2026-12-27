@@ -3,6 +3,7 @@ import AppKit
 import CoreGraphics
 import CoreAudio
 import IOKit
+import IOKit.ps
 import Darwin
 
 // MARK: - On-Demand Hardware Controller (Zero Background Polling: 0% CPU when panel is closed)
@@ -21,12 +22,23 @@ final class HardwareController: ObservableObject {
         case softwareGamma = "软件调光"
     }
 
+    struct VCPChoice: Identifiable, Equatable {
+        let code: UInt16
+        let label: String
+        var id: UInt16 { code }
+    }
+
     struct DisplayItem: Identifiable, Equatable {
         let id: CGDirectDisplayID
         let name: String
         let isBuiltIn: Bool
         var brightness: Double // 0.0 ... 1.0
         var mode: BrightnessMode
+        var inputSources: [VCPChoice] = []
+        var currentInput: UInt16? = nil
+        var displayModes: [VCPChoice] = []
+        var displayModeVCP: UInt8 = 0xDC
+        var currentDisplayMode: UInt16? = nil
     }
 
     struct AudioOutputItem: Identifiable, Equatable {
@@ -52,8 +64,15 @@ final class HardwareController: ObservableObject {
         displays.contains { !$0.isBuiltIn }
     }
 
+    private struct CachedDDCCaps {
+        let inputs: [VCPChoice]
+        let modes: [VCPChoice]
+        let modeVCP: UInt8
+    }
+
     private let hwQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.hw", qos: .userInitiated)
     private var ddcServices: [CGDirectDisplayID: UnsafeMutableRawPointer] = [:]
+    private var ddcCapsCache: [CGDirectDisplayID: CachedDDCCaps] = [:]
     private var ddcWorkItems: [CGDirectDisplayID: DispatchWorkItem] = [:]
     private var softwareGammaValues: [CGDirectDisplayID: Double] = [:]
 
@@ -90,11 +109,14 @@ final class HardwareController: ObservableObject {
     }
 
     // Called ONLY when popover opens or user taps refresh — never on a background timer.
-    func refreshOnOpen() {
+    func refreshOnOpen(forceCapabilities: Bool = false) {
         let thermal = ProcessInfo.processInfo.thermalState
         let screenNames = Self.collectScreenNamesOnMain()
         hwQueue.async { [weak self] in
             guard let self else { return }
+            if forceCapabilities {
+                self.ddcCapsCache.removeAll()
+            }
             let disps = self.probeDisplays(screenNames: screenNames)
             let audios = self.probeAudioOutputs()
             let bts = self.probeBluetoothBatteries()
@@ -142,14 +164,35 @@ final class HardwareController: ObservableObject {
                 continue
             }
 
-            // 2. External display: try Apple Silicon IOAVService DDC/CI (VCP 0x10 Luminance)
+            // 2. External display: try Apple Silicon IOAVService DDC/CI (VCP 0x10 Luminance + dynamic 0xF3 Capabilities)
             if !builtIn, extIndex < externalAVServices.count {
                 let svc = externalAVServices[extIndex]
                 extIndex += 1
-                if let (cur, maxVal) = readDDCBrightness(service: svc), maxVal > 0 {
+                if let (cur, maxVal) = readDDCVCP(service: svc, vcp: 0x10), maxVal > 0 {
                     newDDCMap[did] = svc
                     let pct = min(max(Double(cur) / Double(maxVal), 0), 1)
-                    result.append(DisplayItem(id: did, name: name, isBuiltIn: false, brightness: pct, mode: .ddcHardware))
+                    // Dynamically query monitor's own VESA DDC/CI Capabilities (0xF3) once per monitor (never hardcoded!)
+                    let caps: CachedDDCCaps
+                    if let cached = ddcCapsCache[did] {
+                        caps = cached
+                    } else {
+                        caps = probeDDCCapabilities(service: svc)
+                        ddcCapsCache[did] = caps
+                    }
+                    let curInput: UInt16? = caps.inputs.isEmpty ? nil : readDDCVCP(service: svc, vcp: 0x60)?.0
+                    let curMode: UInt16? = caps.modes.isEmpty ? nil : readDDCVCP(service: svc, vcp: caps.modeVCP)?.0
+                    result.append(DisplayItem(
+                        id: did,
+                        name: name,
+                        isBuiltIn: false,
+                        brightness: pct,
+                        mode: .ddcHardware,
+                        inputSources: caps.inputs,
+                        currentInput: curInput,
+                        displayModes: caps.modes,
+                        displayModeVCP: caps.modeVCP,
+                        currentDisplayMode: curMode
+                    ))
                     continue
                 }
             }
@@ -194,13 +237,33 @@ final class HardwareController: ObservableObject {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, let svc = self.ddcServices[displayID] else { return }
                 let target = UInt16(round(clamped * 100.0))
-                self.writeDDCBrightness(service: svc, value: target)
+                self.writeDDCVCP(service: svc, vcp: 0x10, value: target)
             }
             ddcWorkItems[displayID] = item
             hwQueue.asyncAfter(deadline: .now() + 0.035, execute: item)
         case .softwareGamma:
             softwareGammaValues[displayID] = clamped
             applySoftwareGamma(displayID: displayID, brightness: clamped)
+        }
+    }
+
+    func setInputSource(displayID: CGDirectDisplayID, code: UInt16) {
+        if let idx = displays.firstIndex(where: { $0.id == displayID }) {
+            displays[idx].currentInput = code
+        }
+        hwQueue.async { [weak self] in
+            guard let self, let svc = self.ddcServices[displayID] else { return }
+            self.writeDDCVCP(service: svc, vcp: 0x60, value: code)
+        }
+    }
+
+    func setDisplayMode(displayID: CGDirectDisplayID, vcp: UInt8, code: UInt16) {
+        if let idx = displays.firstIndex(where: { $0.id == displayID }) {
+            displays[idx].currentDisplayMode = code
+        }
+        hwQueue.async { [weak self] in
+            guard let self, let svc = self.ddcServices[displayID] else { return }
+            self.writeDDCVCP(service: svc, vcp: vcp, value: code)
         }
     }
 
@@ -247,11 +310,10 @@ final class HardwareController: ObservableObject {
         return services
     }
 
-    private func readDDCBrightness(service: UnsafeMutableRawPointer) -> (UInt16, UInt16)? {
+    private func readDDCVCP(service: UnsafeMutableRawPointer, vcp: UInt8) -> (UInt16, UInt16)? {
         guard let writeFn = ioavWriteI2C, let readFn = ioavReadI2C else { return nil }
-        // DDC/CI Get VCP Feature 0x10 (Luminance): [0x82, 0x01, 0x10, checksum]
-        // Checksum = (0x6E ^ 0x51 ^ 0x82 ^ 0x01 ^ 0x10)
-        var sendBuf: [UInt8] = [0x82, 0x01, 0x10, 0x00]
+        // DDC/CI Get VCP Feature: [0x82, 0x01, vcp, checksum]
+        var sendBuf: [UInt8] = [0x82, 0x01, vcp, 0x00]
         sendBuf[3] = 0x6E ^ 0x51 ^ sendBuf[0] ^ sendBuf[1] ^ sendBuf[2]
 
         for _ in 0..<2 {
@@ -269,7 +331,7 @@ final class HardwareController: ObservableObject {
                 guard let base = ptr.baseAddress else { return kIOReturnError }
                 return readFn(service, 0x37, 0x00, base, UInt32(ptr.count))
             }
-            if rd == kIOReturnSuccess, reply[2] == 0x02, reply[3] == 0x00, reply[4] == 0x10 {
+            if rd == kIOReturnSuccess, reply[2] == 0x02, reply[3] == 0x00, reply[4] == vcp {
                 let maxVal = (UInt16(reply[6]) << 8) | UInt16(reply[7])
                 let curVal = (UInt16(reply[8]) << 8) | UInt16(reply[9])
                 return (curVal, maxVal == 0 ? 100 : maxVal)
@@ -279,12 +341,12 @@ final class HardwareController: ObservableObject {
         return nil
     }
 
-    private func writeDDCBrightness(service: UnsafeMutableRawPointer, value: UInt16) {
+    private func writeDDCVCP(service: UnsafeMutableRawPointer, vcp: UInt8, value: UInt16) {
         guard let writeFn = ioavWriteI2C else { return }
         let hi = UInt8((value >> 8) & 0xFF)
         let lo = UInt8(value & 0xFF)
-        // DDC/CI Set VCP Feature 0x10: [0x84, 0x03, 0x10, hi, lo, checksum]
-        var sendBuf: [UInt8] = [0x84, 0x03, 0x10, hi, lo, 0x00]
+        // DDC/CI Set VCP Feature: [0x84, 0x03, vcp, hi, lo, checksum]
+        var sendBuf: [UInt8] = [0x84, 0x03, vcp, hi, lo, 0x00]
         sendBuf[5] = 0x6E ^ 0x51 ^ sendBuf[0] ^ sendBuf[1] ^ sendBuf[2] ^ sendBuf[3] ^ sendBuf[4]
 
         for _ in 0..<2 {
@@ -294,6 +356,165 @@ final class HardwareController: ObservableObject {
             }
             if wr == kIOReturnSuccess { break }
             usleep(15_000)
+        }
+    }
+
+    // Dynamic VESA DDC/CI Capabilities Request (0xF3): reads exact VCP 0x60 (inputs) & 0xDC/0x14 (display modes) supported by the monitor.
+    private func probeDDCCapabilities(service: UnsafeMutableRawPointer) -> CachedDDCCaps {
+        guard let capStr = readDDCCapabilitiesString(service: service), !capStr.isEmpty else {
+            return CachedDDCCaps(inputs: [], modes: [], modeVCP: 0xDC)
+        }
+        let vcpMap = Self.parseVCPCapabilities(capStr)
+
+        let inputs: [VCPChoice] = (vcpMap[0x60] ?? []).map { code in
+            VCPChoice(code: code, label: Self.inputSourceLabel(code))
+        }
+        if let dcCodes = vcpMap[0xDC], !dcCodes.isEmpty {
+            let modes = dcCodes.map { VCPChoice(code: $0, label: Self.displayModeLabel($0)) }
+            return CachedDDCCaps(inputs: inputs, modes: modes, modeVCP: 0xDC)
+        }
+        if let colorCodes = vcpMap[0x14], !colorCodes.isEmpty {
+            let modes = colorCodes.map { VCPChoice(code: $0, label: Self.colorPresetLabel($0)) }
+            return CachedDDCCaps(inputs: inputs, modes: modes, modeVCP: 0x14)
+        }
+        return CachedDDCCaps(inputs: inputs, modes: [], modeVCP: 0xDC)
+    }
+
+    private func readDDCCapabilitiesString(service: UnsafeMutableRawPointer) -> String? {
+        guard let writeFn = ioavWriteI2C, let readFn = ioavReadI2C else { return nil }
+        var bytes: [UInt8] = []
+        var offset: UInt16 = 0
+
+        for _ in 0..<24 {
+            let hi = UInt8((offset >> 8) & 0xFF)
+            let lo = UInt8(offset & 0xFF)
+            // DDC/CI Capabilities Request: [0x83, 0xF3, offset_hi, offset_lo, checksum]
+            var req: [UInt8] = [0x83, 0xF3, hi, lo, 0x00]
+            req[4] = 0x6E ^ 0x51 ^ req[0] ^ req[1] ^ req[2] ^ req[3]
+
+            let wr = req.withUnsafeMutableBytes { ptr -> IOReturn in
+                guard let base = ptr.baseAddress else { return kIOReturnError }
+                return writeFn(service, 0x37, 0x51, base, UInt32(ptr.count))
+            }
+            if wr != kIOReturnSuccess { break }
+            usleep(40_000)
+
+            var reply = [UInt8](repeating: 0, count: 38)
+            let rd = reply.withUnsafeMutableBytes { ptr -> IOReturn in
+                guard let base = ptr.baseAddress else { return kIOReturnError }
+                return readFn(service, 0x37, 0x00, base, UInt32(ptr.count))
+            }
+            if rd != kIOReturnSuccess { break }
+            // Reply format: [0x6E, 0x80|len, 0xE3, off_hi, off_lo, payload..., checksum]
+            guard reply[2] == 0xE3 else { break }
+            let totalLen = Int(reply[1] & 0x7F)
+            let payloadLen = totalLen - 3
+            if payloadLen <= 0 || 5 + payloadLen > reply.count { break }
+            bytes.append(contentsOf: reply[5..<(5 + payloadLen)])
+            offset &+= UInt16(payloadLen)
+            if payloadLen < 32 { break }
+        }
+        guard !bytes.isEmpty else { return nil }
+        return String(bytes: bytes, encoding: .ascii)
+    }
+
+    // Parses "vcp(10 12 14(05 06 08) 60(0F 11 12 1B) DC(00 02 03 05))" into [VCPCode: [ValueCodes]]
+    private static func parseVCPCapabilities(_ cap: String) -> [UInt8: [UInt16]] {
+        let lower = cap.lowercased()
+        guard let vcpRange = lower.range(of: "vcp(") else { return [:] }
+        var depth = 1
+        var idx = vcpRange.upperBound
+        var body = ""
+        while idx < cap.endIndex && depth > 0 {
+            let ch = cap[idx]
+            if ch == "(" { depth += 1 }
+            else if ch == ")" {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            body.append(ch)
+            idx = cap.index(after: idx)
+        }
+
+        var map: [UInt8: [UInt16]] = [:]
+        var i = body.startIndex
+        while i < body.endIndex {
+            while i < body.endIndex && body[i].isWhitespace { i = body.index(after: i) }
+            guard i < body.endIndex else { break }
+            var tok = ""
+            while i < body.endIndex && !body[i].isWhitespace && body[i] != "(" && body[i] != ")" {
+                tok.append(body[i])
+                i = body.index(after: i)
+            }
+            guard let vcpCode = UInt8(tok, radix: 16) else { continue }
+            while i < body.endIndex && body[i].isWhitespace { i = body.index(after: i) }
+            if i < body.endIndex && body[i] == "(" {
+                i = body.index(after: i)
+                var valsStr = ""
+                var d = 1
+                while i < body.endIndex && d > 0 {
+                    let ch = body[i]
+                    if ch == "(" { d += 1 }
+                    else if ch == ")" {
+                        d -= 1
+                        if d == 0 { i = body.index(after: i); break }
+                    }
+                    valsStr.append(ch)
+                    i = body.index(after: i)
+                }
+                let vals = valsStr.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt16($0, radix: 16) }
+                if !vals.isEmpty { map[vcpCode] = vals }
+            }
+        }
+        return map
+    }
+
+    private static func inputSourceLabel(_ code: UInt16) -> String {
+        switch code {
+        case 0x01: return "VGA 1"
+        case 0x02: return "VGA 2"
+        case 0x03: return "DVI 1"
+        case 0x04: return "DVI 2"
+        case 0x0F: return "DP 1"
+        case 0x10: return "DP 2"
+        case 0x11: return "HDMI 1"
+        case 0x12: return "HDMI 2"
+        case 0x13: return "HDMI 3"
+        case 0x14: return "HDMI 4"
+        case 0x1A: return "USB-C 2"
+        case 0x1B: return "USB-C"
+        default: return String(format: "信号 0x%02X", code)
+        }
+    }
+
+    private static func displayModeLabel(_ code: UInt16) -> String {
+        switch code {
+        case 0x00: return "标准"
+        case 0x01: return "办公"
+        case 0x02: return "混合"
+        case 0x03: return "电影"
+        case 0x04: return "自定义"
+        case 0x05: return "游戏"
+        case 0x06: return "运动"
+        case 0x07: return "专业"
+        case 0x08: return "风景"
+        case 0x09: return "夜间"
+        case 0x0A: return "节能"
+        case 0x0B: return "护眼"
+        default: return String(format: "模式 0x%02X", code)
+        }
+    }
+
+    private static func colorPresetLabel(_ code: UInt16) -> String {
+        switch code {
+        case 0x01: return "sRGB"
+        case 0x02: return "原生"
+        case 0x04: return "5000K 暖色"
+        case 0x05: return "6500K 标准"
+        case 0x06: return "7500K"
+        case 0x08: return "9300K 冷色"
+        case 0x0B: return "自定义"
+        default: return String(format: "色温 0x%02X", code)
         }
     }
 
@@ -382,14 +603,31 @@ final class HardwareController: ObservableObject {
         }
     }
 
-    // MARK: - Bluetooth Connected Devices & Batteries (IOKit HID + SPBluetoothDataType, zero TCC prompts)
+    // MARK: - Bluetooth Connected Devices & Batteries (IOKit.ps PowerSources + IOKit HID + SPBluetoothDataType)
 
     private func probeBluetoothBatteries() -> [BTPeripheralItem] {
         var batteryByName: [String: Int] = [:]
         var hidDevices: [(name: String, kind: String, pct: Int?)] = []
 
-        // 1. Fast in-process IOKit scan for AppleDeviceManagementHIDEventService + Bluetooth IOHIDDevice
-        for className in ["AppleDeviceManagementHIDEventService", "IOHIDDevice"] {
+        // 0. Apple official Battery Widget API (IOPSCopyPowerSourcesInfo): catches BLE mice (Logitech M240/MX), AirPods, Magic peripherals, etc.
+        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
+            for ps in list {
+                guard let d = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
+                let psType = (d[kIOPSTypeKey as String] as? String) ?? ""
+                if psType == (kIOPSInternalBatteryType as String) { continue }
+                guard let name = d[kIOPSNameKey as String] as? String, !name.isEmpty else { continue }
+                if let cap = d[kIOPSCurrentCapacityKey as String] as? Int, cap >= 0, cap <= 100 {
+                    let norm = Self.normBTKey(name)
+                    batteryByName[norm] = cap
+                    hidDevices.append((name, Self.inferBTKind(name: name, minorType: psType, usage: 0), cap))
+                }
+            }
+        }
+
+        // 1. Fast in-process IOKit scan for AppleDeviceManagementHIDEventService + IOHIDDevice + IOBluetoothHIDDriver
+        let batteryKeys = ["BatteryPercent", "BatteryPercentSingle", "BatteryPercentCombined"]
+        for className in ["AppleDeviceManagementHIDEventService", "IOHIDDevice", "IOBluetoothHIDDriver"] {
             guard let matching = IOServiceMatching(className) else { continue }
             var iter: io_iterator_t = 0
             guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { continue }
@@ -402,17 +640,22 @@ final class HardwareController: ObservableObject {
                     obj = IOIteratorNext(iter)
                 }
                 let transport = (IORegistryEntryCreateCFProperty(obj, "Transport" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
-                let pctNum = IORegistryEntryCreateCFProperty(obj, "BatteryPercent" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+                var foundPct: Int?
+                for bk in batteryKeys {
+                    if let n = IORegistryEntrySearchCFProperty(obj, kIOServicePlane, bk as CFString, kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively)) as? NSNumber {
+                        let v = n.intValue
+                        if v >= 0 && v <= 100 { foundPct = v; break }
+                    }
+                }
                 let isBT = transport.lowercased().contains("bluetooth")
-                if !isBT && pctNum == nil { continue }
+                if !isBT && foundPct == nil { continue }
 
                 guard let prod = IORegistryEntryCreateCFProperty(obj, "Product" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
                       !prod.isEmpty else { continue }
                 let usage = (IORegistryEntryCreateCFProperty(obj, "PrimaryUsage" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
                 let kind = Self.inferBTKind(name: prod, minorType: "", usage: usage)
-                let pct: Int? = (pctNum != nil && pctNum!.intValue >= 0 && pctNum!.intValue <= 100) ? pctNum!.intValue : nil
-                if let p = pct { batteryByName[prod.lowercased()] = p }
-                hidDevices.append((prod, kind, pct))
+                if let p = foundPct { batteryByName[Self.normBTKey(prod)] = p }
+                hidDevices.append((prod, kind, foundPct))
             }
         }
 
@@ -426,8 +669,15 @@ final class HardwareController: ObservableObject {
                         guard let info = rawInfo as? [String: Any] else { continue }
                         let minor = (info["device_minorType"] as? String) ?? ""
                         let kind = Self.inferBTKind(name: name, minorType: minor, usage: 0)
-                        let mainPct = Self.parsePct(info["device_batteryLevelMain"] as? String)
-                            ?? batteryByName[name.lowercased()]
+                        let norm = Self.normBTKey(name)
+                        var spMain = Self.parsePct(info["device_batteryLevelMain"] as? String)
+                            ?? Self.parsePct(info["device_batteryLevelSingle"] as? String)
+                        if spMain == nil {
+                            for (k, v) in info where k.lowercased().contains("battery") && !k.lowercased().contains("left") && !k.lowercased().contains("right") && !k.lowercased().contains("case") {
+                                if let p = Self.parsePct(v as? String) { spMain = p; break }
+                            }
+                        }
+                        let mainPct = spMain ?? batteryByName[norm] ?? batteryByName.first(where: { $0.key.contains(norm) || norm.contains($0.key) })?.value
                         let leftPct = Self.parsePct(info["device_batteryLevelLeft"] as? String)
                         let rightPct = Self.parsePct(info["device_batteryLevelRight"] as? String)
                         let casePct = Self.parsePct(info["device_batteryLevelCase"] as? String)
@@ -437,22 +687,29 @@ final class HardwareController: ObservableObject {
                         if let c = casePct { parts.append("盒 \(c)%") }
                         let detail = parts.isEmpty ? nil : parts.joined(separator: " · ")
                         let effectivePct = mainPct ?? ([leftPct, rightPct].compactMap { $0 }.min())
-                        let key = name.lowercased()
-                        byKey[key] = BTPeripheralItem(id: name, name: name, kind: kind, percent: effectivePct, detail: detail)
+                        byKey[norm] = BTPeripheralItem(id: name, name: name, kind: kind, percent: effectivePct, detail: detail)
                     }
                 }
             }
         }
 
-        // 3. Merge any Bluetooth HID devices discovered in IOKit that weren't in SPBluetoothDataType
+        // 3. Merge any Bluetooth HID / PowerSource devices discovered in IOKit that weren't in SPBluetoothDataType
         for h in hidDevices {
-            let key = h.name.lowercased()
-            if byKey[key] == nil {
-                byKey[key] = BTPeripheralItem(id: h.name, name: h.name, kind: h.kind, percent: h.pct ?? batteryByName[key], detail: nil)
+            let norm = Self.normBTKey(h.name)
+            if let existing = byKey[norm] {
+                if existing.percent == nil, let p = h.pct ?? batteryByName[norm] {
+                    byKey[norm] = BTPeripheralItem(id: existing.id, name: existing.name, kind: existing.kind, percent: p, detail: existing.detail)
+                }
+            } else {
+                byKey[norm] = BTPeripheralItem(id: h.name, name: h.name, kind: h.kind, percent: h.pct ?? batteryByName[norm], detail: nil)
             }
         }
 
         return byKey.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func normBTKey(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private static func parsePct(_ raw: String?) -> Int? {

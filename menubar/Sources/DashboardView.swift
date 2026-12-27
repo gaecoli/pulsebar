@@ -736,7 +736,7 @@ struct PopoverView: View {
                         }
                         Spacer()
                         Button {
-                            hw.refreshOnOpen()
+                            hw.refreshOnOpen(forceCapabilities: true)
                             store.showToast("已重新检测显示器与外设")
                         } label: {
                             Label("重检", systemImage: "arrow.clockwise")
@@ -794,6 +794,66 @@ struct PopoverView: View {
                                     in: 0.05...1.0
                                 )
                                 .controlSize(.small)
+
+                                // Dynamically discovered DDC/CI Input Sources (VCP 0x60) — never hardcoded!
+                                if !disp.inputSources.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text("信号源")
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 34, alignment: .leading)
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 4) {
+                                                ForEach(disp.inputSources) { src in
+                                                    let active = disp.currentInput == src.code
+                                                    Button {
+                                                        hw.setInputSource(displayID: disp.id, code: src.code)
+                                                        store.showToast("已切换 \(disp.name) 至 \(src.label)")
+                                                    } label: {
+                                                        Text(src.label)
+                                                            .font(.system(size: 9.5, weight: active ? .bold : .medium))
+                                                            .foregroundStyle(active ? Color.white : Color.primary)
+                                                            .padding(.horizontal, 7)
+                                                            .padding(.vertical, 2.5)
+                                                            .background(active ? Color.blue : Color.primary.opacity(0.08), in: Capsule())
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+
+                                // Dynamically discovered DDC/CI Display Modes (VCP 0xDC / 0x14) — never hardcoded!
+                                if !disp.displayModes.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text("模式")
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 34, alignment: .leading)
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 4) {
+                                                ForEach(disp.displayModes) { m in
+                                                    let active = disp.currentDisplayMode == m.code
+                                                    Button {
+                                                        hw.setDisplayMode(displayID: disp.id, vcp: disp.displayModeVCP, code: m.code)
+                                                        store.showToast("\(disp.name) 已切至 \(m.label)模式")
+                                                    } label: {
+                                                        Text(m.label)
+                                                            .font(.system(size: 9.5, weight: active ? .bold : .medium))
+                                                            .foregroundStyle(active ? Color.white : Color.primary)
+                                                            .padding(.horizontal, 7)
+                                                            .padding(.vertical, 2.5)
+                                                            .background(active ? Color.purple : Color.primary.opacity(0.08), in: Capsule())
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 1)
+                                }
                             }
                             .padding(.vertical, 2)
                         }
