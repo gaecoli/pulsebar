@@ -23,19 +23,23 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 }
 
 struct LiquidGlassCard<Content: View>: View {
+    let pad: CGFloat
     let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    init(padding: CGFloat = 9, @ViewBuilder content: () -> Content) {
+        self.pad = padding
+        self.content = content()
+    }
 
     var body: some View {
         content
-            .padding(10)
+            .padding(pad)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.36))
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.50))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [Color.white.opacity(0.42), Color.white.opacity(0.10), Color.white.opacity(0.22)],
@@ -59,37 +63,37 @@ struct CompactRingGauge: View {
     var isACPower: Bool = false
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 3) {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.1), lineWidth: 5.5)
+                    .stroke(Color.primary.opacity(0.1), lineWidth: 4.5)
                 Circle()
                     .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
                     .stroke(
                         AngularGradient(colors: colors, center: .center),
-                        style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
+                        style: StrokeStyle(lineWidth: 4.5, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 4)
+                    .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 3)
                     .animation(.spring(response: 0.45, dampingFraction: 0.82), value: pct)
 
                 if isACPower {
-                    HStack(spacing: 1.5) {
+                    HStack(spacing: 1) {
                         Image(systemName: "powerplug.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(.mint)
                         Image(systemName: "bolt.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(.yellow)
-                            .shadow(color: Color.yellow.opacity(0.45), radius: 3)
+                            .shadow(color: Color.yellow.opacity(0.45), radius: 2.5)
                         Image(systemName: "powerplug.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 8.5, weight: .semibold))
                             .scaleEffect(x: -1, y: 1)
                             .foregroundStyle(.cyan)
                     }
                 } else if let bigIcon = centerIconOnly {
                     Image(systemName: bigIcon)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(
                             LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
                         )
@@ -97,22 +101,22 @@ struct CompactRingGauge: View {
                     VStack(spacing: 0) {
                         if let icon {
                             Image(systemName: icon)
-                                .font(.system(size: 8.5, weight: .bold))
+                                .font(.system(size: 7.5, weight: .bold))
                                 .foregroundStyle(colors.last ?? .primary)
                         }
                         Text(centerText ?? String(format: "%.0f%%", pct))
-                            .font(.system(size: centerText != nil ? 11.5 : 13, weight: .bold, design: .rounded))
+                            .font(.system(size: centerText != nil ? 10.5 : 11.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                     }
                 }
             }
-            .frame(width: 54, height: 54)
+            .frame(width: 44, height: 44)
 
-            VStack(spacing: 1) {
+            VStack(spacing: 0.5) {
                 Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                 Text(sub)
-                    .font(.system(size: 9, design: .monospaced))
+                    .font(.system(size: 8.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)

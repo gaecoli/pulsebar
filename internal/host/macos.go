@@ -664,7 +664,7 @@ func readMemory() (totalGB, usedPct float64) {
 			pageSize = ps
 		}
 	}
-	var active, wired, compressed float64
+	var anonymous, purgeable, active, wired, compressed float64
 	for _, line := range strings.Split(vm, "\n") {
 		parseVal := func(s string) float64 {
 			parts := strings.SplitN(s, ":", 2)
@@ -675,6 +675,10 @@ func readMemory() (totalGB, usedPct float64) {
 			return v
 		}
 		switch {
+		case strings.HasPrefix(line, "Anonymous pages:"):
+			anonymous = parseVal(line)
+		case strings.HasPrefix(line, "Pages purgeable:"):
+			purgeable = parseVal(line)
 		case strings.HasPrefix(line, "Pages active:"):
 			active = parseVal(line)
 		case strings.HasPrefix(line, "Pages wired down:"):
@@ -683,7 +687,16 @@ func readMemory() (totalGB, usedPct float64) {
 			compressed = parseVal(line)
 		}
 	}
-	usedBytes := (active + wired + compressed) * pageSize
+	// Exact macOS Activity Monitor "Memory Used" = App Memory (Anonymous - Purgeable) + Wired + Compressed.
+	// Falls back to active if Anonymous pages is unavailable.
+	appPages := anonymous - purgeable
+	if anonymous == 0 {
+		appPages = active
+	}
+	if appPages < 0 {
+		appPages = 0
+	}
+	usedBytes := (appPages + wired + compressed) * pageSize
 	usedPct = (usedBytes / totalBytes) * 100.0
 	return
 }

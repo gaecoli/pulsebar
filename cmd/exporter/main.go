@@ -56,6 +56,7 @@ type Server struct {
 	lastAgentActiveAt  time.Time
 	lastManualRefresh  time.Time
 	lastSlowRefresh    time.Time
+	lastDiskFlush      time.Time
 	quotaHist          map[string][]quotaSample
 	tokenHist          []tokenSample
 	summaryBytes       []byte
@@ -403,19 +404,25 @@ func (s *Server) refreshAll(includeSlow bool, refreshHost bool, changedPaths ...
 	compactPath := s.compactPath
 	livePath := s.livePath
 	detailPath := s.detailPath
+	shouldFlushDisk := s.lastDiskFlush.IsZero() || time.Since(s.lastDiskFlush) >= 60*time.Second
+	if shouldFlushDisk {
+		s.lastDiskFlush = now
+	}
 	s.mu.Unlock()
 
-	if outPath != "" && len(b) > 0 {
-		writeAtomic(outPath, b)
-	}
-	if compactPath != "" && len(cb) > 0 {
-		writeAtomic(compactPath, cb)
-	}
-	if livePath != "" && len(liveBytes) > 0 {
-		writeAtomic(livePath, liveBytes)
-	}
-	if detailPath != "" && len(detailBytes) > 0 && (detailHash != prevDetailHash || prevDetailHash == "") {
-		writeAtomic(detailPath, detailBytes)
+	if shouldFlushDisk {
+		if outPath != "" && len(b) > 0 {
+			writeAtomic(outPath, b)
+		}
+		if compactPath != "" && len(cb) > 0 {
+			writeAtomic(compactPath, cb)
+		}
+		if livePath != "" && len(liveBytes) > 0 {
+			writeAtomic(livePath, liveBytes)
+		}
+		if detailPath != "" && len(detailBytes) > 0 && (detailHash != prevDetailHash || prevDetailHash == "") {
+			writeAtomic(detailPath, detailBytes)
+		}
 	}
 }
 

@@ -8,12 +8,14 @@ enum MonitorTab: String, CaseIterable {
     case overview = "概览"
     case ai = "AI 算力"
     case network = "网络"
+    case devices = "设备"
 
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .ai: return "sparkles"
         case .network: return "dot.radiowaves.left.and.right"
+        case .devices: return "display.2"
         }
     }
 }
@@ -32,6 +34,8 @@ enum ProcSort {
 
 struct PopoverView: View {
     @ObservedObject var store: MonitorStore
+    @ObservedObject private var hw = HardwareController.shared
+    @ObservedObject private var speed = SpeedTestController.shared
     var onClose: (() -> Void)? = nil
     @State private var tab: MonitorTab = .overview
     @State private var range: TokenRange = .today
@@ -47,7 +51,7 @@ struct PopoverView: View {
             VisualEffectBackdrop(material: .hudWindow, blending: .behindWindow)
                 .ignoresSafeArea()
             Color(nsColor: .windowBackgroundColor)
-                .opacity(0.42)
+                .opacity(0.50)
                 .ignoresSafeArea()
 
             VStack(spacing: 8) {
@@ -64,11 +68,11 @@ struct PopoverView: View {
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .opacity(0.85)
                         }
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.blue)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Color.cyan.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.cyan.opacity(0.4), lineWidth: 0.8))
+                        .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.blue.opacity(0.38), lineWidth: 0.8))
                         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -86,6 +90,7 @@ struct PopoverView: View {
                         case .overview: overviewTab
                         case .ai: aiTab
                         case .network: networkTab
+                        case .devices: devicesTab
                         }
                     }
                     .padding(.vertical, 2)
@@ -127,7 +132,15 @@ struct PopoverView: View {
                     lineWidth: 1.0
                 )
         )
-        .onAppear { store.setPanelVisible(true) }
+        .onAppear {
+            store.setPanelVisible(true)
+            hw.refreshOnOpen()
+        }
+        .onChange(of: tab) { newTab in
+            if newTab == .devices {
+                hw.refreshOnOpen()
+            }
+        }
         .onDisappear { store.setPanelVisible(false) }
     }
 
@@ -346,51 +359,70 @@ struct PopoverView: View {
     // MARK: - Tab 1: 概览
 
     private var overviewTab: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 7) {
             if let live = store.live {
                 let h = live.host
 
                 // Overview only shows non-network alerts (host/quota/agent); Surge node errors stay in 网络 tab
                 let hostAlerts = (live.alerts ?? []).filter { $0.category != "network" }
                 if !hostAlerts.isEmpty {
-                    LiquidGlassCard {
-                        VStack(alignment: .leading, spacing: 5) {
+                    LiquidGlassCard(padding: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
                             ForEach(hostAlerts) { a in
                                 HStack(spacing: 6) {
                                     Image(systemName: a.level == "error" ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
                                         .foregroundStyle(a.level == "error" ? .red : .orange)
-                                        .font(.system(size: 11))
-                                    Text(a.message).font(.system(size: 11)).lineLimit(2)
+                                        .font(.system(size: 10.5))
+                                    Text(a.message).font(.system(size: 10.5)).lineLimit(2)
                                 }
                             }
                         }
                     }
                 }
 
-                LiquidGlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+                LiquidGlassCard(padding: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
                             Text("系统资源")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
+                            if hw.thermalState != .nominal {
+                                let (tLbl, tCol): (String, Color) = {
+                                    switch hw.thermalState {
+                                    case .fair: return ("温热", .yellow)
+                                    case .serious: return ("偏热", .orange)
+                                    case .critical: return ("过热降频", .red)
+                                    default: return ("正常", .green)
+                                    }
+                                }()
+                                Label(tLbl, systemImage: "thermometer.medium")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(tCol)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(tCol.opacity(0.14), in: Capsule())
+                            }
                             Spacer()
                             Text(String(format: "%d核 · 负载 %.2f", h.cpuCores, h.load1))
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
-                        HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            let cpuPct = store.nativeCPUUsedPct ?? h.cpuUsedPct
+                            let memPct = store.nativeMemUsedPct ?? h.memUsedPct
+                            let memSub = store.nativeMemUsedGB.map { String(format: "%.1f/%.0fG", $0, h.memTotalGB) } ?? String(format: "%.0f GB", h.memTotalGB)
                             CompactRingGauge(
                                 title: "CPU",
-                                pct: h.cpuUsedPct,
+                                pct: cpuPct,
                                 sub: String(format: "%d核·%.1f", h.cpuCores, h.load1),
                                 icon: nil,
-                                colors: gaugeColors(h.cpuUsedPct, defaultPair: [.cyan, .blue])
+                                colors: gaugeColors(cpuPct, defaultPair: [.cyan, .blue])
                             )
                             CompactRingGauge(
                                 title: "内存",
-                                pct: h.memUsedPct,
-                                sub: String(format: "%.0f GB", h.memTotalGB),
+                                pct: memPct,
+                                sub: memSub,
                                 icon: nil,
-                                colors: gaugeColors(h.memUsedPct, defaultPair: [.indigo, .purple])
+                                colors: gaugeColors(memPct, defaultPair: [.indigo, .purple])
                             )
                             let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
                             let diskFree = store.finderDiskFreeGB ?? h.diskFreeGB
@@ -423,22 +455,22 @@ struct PopoverView: View {
                     }
                 }
 
-                LiquidGlassCard {
+                LiquidGlassCard(padding: 8) {
                     let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
                     let displayRx = hoveredPt?.rx ?? h.netRxKBps
                     let displayTx = hoveredPt?.tx ?? h.netTxKBps
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                             Spacer()
                             HStack(spacing: 10) {
                                 Label(fmtSpeed(displayRx), systemImage: "arrow.down")
-                                    .foregroundStyle(.mint)
+                                    .foregroundStyle(.green)
                                 Label(fmtSpeed(displayTx), systemImage: "arrow.up")
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.blue)
                             }
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .contentTransition(.numericText())
                         }
 
@@ -446,26 +478,26 @@ struct PopoverView: View {
                             AreaMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
                                 .interpolationMethod(.catmullRom)
                                 .foregroundStyle(
-                                    LinearGradient(colors: [Color.mint.opacity(0.35), Color.mint.opacity(0.0)], startPoint: .top, endPoint: .bottom)
+                                    LinearGradient(colors: [Color.green.opacity(0.32), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom)
                                 )
                             LineMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
                                 .interpolationMethod(.catmullRom)
-                                .foregroundStyle(.mint)
+                                .foregroundStyle(.green)
                                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
                             LineMark(x: .value("T", pt.id), y: .value("↑", pt.tx))
                                 .interpolationMethod(.catmullRom)
-                                .foregroundStyle(.cyan.opacity(0.85))
+                                .foregroundStyle(.blue.opacity(0.85))
                                 .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 2]))
 
                             if let hp = hoveredPt, hp.id == pt.id {
                                 RuleMark(x: .value("T", hp.id))
-                                    .foregroundStyle(Color.white.opacity(0.45))
+                                    .foregroundStyle(Color.primary.opacity(0.4))
                                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
                                 PointMark(x: .value("T", hp.id), y: .value("↓", hp.rx))
-                                    .foregroundStyle(.mint)
+                                    .foregroundStyle(.green)
                                     .symbolSize(42)
                                 PointMark(x: .value("T", hp.id), y: .value("↑", hp.tx))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.blue)
                                     .symbolSize(30)
                             }
                         }
@@ -502,7 +534,7 @@ struct PopoverView: View {
                                     }
                             }
                         }
-                        .frame(height: 62)
+                        .frame(height: 42)
                     }
                 }
 
@@ -514,24 +546,24 @@ struct PopoverView: View {
                     Button {
                         withAnimation(.easeOut(duration: 0.14)) { tab = .network }
                     } label: {
-                        LiquidGlassCard {
-                            HStack(spacing: 8) {
+                        LiquidGlassCard(padding: 7) {
+                            HStack(spacing: 7) {
                                 Image(systemName: "dot.radiowaves.left.and.right")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.cyan)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.blue)
                                 ForEach(shown) { n in
                                     HStack(spacing: 4) {
-                                        Circle().fill(levelColor(n.level)).frame(width: 6, height: 6)
+                                        Circle().fill(levelColor(n.level)).frame(width: 5.5, height: 5.5)
                                         Text(n.name)
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .lineLimit(1)
                                         Text(n.ok ? "\(n.rttMs ?? 0)ms" : "ERR")
-                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
                                             .foregroundStyle(levelColor(n.level))
                                             .lineLimit(1)
                                     }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
                                     .background(Color.white.opacity(0.08), in: Capsule())
                                 }
                                 Spacer(minLength: 0)
@@ -686,14 +718,428 @@ struct PopoverView: View {
         }
     }
 
+    // MARK: - Tab 4: 设备（显示器亮度 / 音频输出 / 蓝牙外设 / 热状态）
+
+    private var devicesTab: some View {
+        VStack(spacing: 10) {
+            // 1. Displays & Brightness (External DDC/CI + Built-in DisplayServices + Software fallback)
+            LiquidGlassCard {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: hw.hasExternalDisplay ? "display.2" : "sun.max.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text("显示器亮度")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        Spacer()
+                        Button {
+                            hw.refreshOnOpen()
+                            store.showToast("已重新检测显示器与外设")
+                        } label: {
+                            Label("重检", systemImage: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if hw.displays.isEmpty {
+                        Text("未检测到可控显示器")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(hw.displays) { disp in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: disp.isBuiltIn ? "laptopcomputer" : "display")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(disp.isBuiltIn ? Color.secondary : Color.blue)
+                                    Text(disp.name)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(disp.mode.rawValue)
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(disp.mode == .ddcHardware ? Color.green : Color.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.primary.opacity(0.08), in: Capsule())
+                                    Spacer()
+                                    Button {
+                                        onClose?()
+                                        hw.startDeadPixelTest(displayID: disp.id)
+                                    } label: {
+                                        Label("测坏点", systemImage: "checkerboard.rectangle")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("在「\(disp.name)」全屏启动坏点与均匀度检测（左键/空格切换，ESC/右键退出）")
+                                    Text("\(Int(round(disp.brightness * 100)))%")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .frame(width: 34, alignment: .trailing)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { disp.brightness },
+                                        set: { hw.setBrightness(displayID: disp.id, value: $0) }
+                                    ),
+                                    in: 0.05...1.0
+                                )
+                                .controlSize(.small)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        let curBri = hw.displays.first?.brightness ?? 0.5
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(hw.displays.count > 1 ? "全屏同步快设" : "亮度快设")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 5) {
+                                ForEach([("深夜", 0.15), ("微光", 0.35), ("舒适", 0.55), ("办公", 0.75), ("全亮", 1.0)], id: \.0) { label, val in
+                                    let isActive = abs(curBri - val) <= 0.06
+                                    Button {
+                                        hw.syncAllDisplays(to: val)
+                                    } label: {
+                                        VStack(spacing: 1) {
+                                            Text("\(Int(round(val * 100)))%")
+                                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            Text(label)
+                                                .font(.system(size: 8.5, weight: .medium))
+                                                .foregroundStyle(isActive ? Color.blue : Color.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(isActive ? Color.blue.opacity(0.16) : Color.primary.opacity(0.07))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(isActive ? Color.blue.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+            }
+
+            // 2. Audio Output Switcher (CoreAudio, one-click switch)
+            LiquidGlassCard {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.blue)
+                            Text("音频输出")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        Spacer()
+                        Text("\(hw.audioOutputs.count) 台设备")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if hw.audioOutputs.isEmpty {
+                        Text("未检测到音频输出设备")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(spacing: 4) {
+                            ForEach(hw.audioOutputs) { dev in
+                                Button {
+                                    hw.setDefaultAudioOutput(dev.id)
+                                    store.showToast("音频已切至 \(dev.name)")
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: dev.isDefault ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(dev.isDefault ? Color.blue : Color.secondary)
+                                        Text(dev.name)
+                                            .font(.system(size: 11, weight: dev.isDefault ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if dev.isDefault {
+                                            Text("当前输出")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(.blue)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(dev.isDefault ? Color.blue.opacity(0.14) : Color.primary.opacity(0.05))
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Bluetooth Connected Devices & Batteries
+            LiquidGlassCard {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: "dot.radiowaves.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.green)
+                            Text("蓝牙外设")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        Spacer()
+                        let (tLbl, tCol): (String, Color) = {
+                            switch hw.thermalState {
+                            case .fair: return ("机身温热", .orange)
+                            case .serious: return ("机身偏热", .orange)
+                            case .critical: return ("过热降频", .red)
+                            default: return ("机身凉爽", .green)
+                            }
+                        }()
+                        Label(tLbl, systemImage: "thermometer.medium")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(tCol)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(tCol.opacity(0.14), in: Capsule())
+                    }
+
+                    if hw.btBatteries.isEmpty {
+                        Text("当前未连接蓝牙外设")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(hw.btBatteries) { bt in
+                                let iconName: String = {
+                                    switch bt.kind {
+                                    case "keyboard": return "keyboard.fill"
+                                    case "mouse": return "computermouse.fill"
+                                    case "headphones": return "airpodspro"
+                                    case "speaker": return "hifispeaker.fill"
+                                    default: return "wave.3.right.circle.fill"
+                                    }
+                                }()
+                                HStack(spacing: 8) {
+                                    Image(systemName: iconName)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle((bt.percent ?? 100) <= 20 ? Color.orange : Color.green)
+                                        .frame(width: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(bt.name)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .lineLimit(1)
+                                        if let detail = bt.detail {
+                                            Text(detail)
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if let pct = bt.percent {
+                                        ProgressView(value: Double(pct), total: 100)
+                                            .tint(pct <= 20 ? .orange : .green)
+                                            .frame(width: 68)
+                                        Text("\(pct)%")
+                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .frame(width: 34, alignment: .trailing)
+                                    } else {
+                                        Text("已连接")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Real-Time Network Speed Test (Cloudflare Multi-Stream, Zero Disk Footprint)
+            speedTestCard
+        }
+    }
+
+    private var speedTestCard: some View {
+        LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    HStack(spacing: 5) {
+                        Image(systemName: "speedometer")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.purple)
+                        Text("网络测速")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    if speed.phase != .idle {
+                        Text(speed.phase.rawValue)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(speed.phase == .failed ? Color.red : (speed.phase == .done ? Color.green : Color.blue))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background((speed.phase == .failed ? Color.red : (speed.phase == .done ? Color.green : Color.blue)).opacity(0.14), in: Capsule())
+                    }
+                    Spacer()
+                    Button {
+                        if speed.isRunning {
+                            speed.stop()
+                        } else {
+                            speed.start()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: speed.isRunning ? "stop.fill" : (speed.phase == .done ? "arrow.clockwise" : "play.fill"))
+                                .font(.system(size: 9, weight: .bold))
+                            Text(speed.isRunning ? "停止" : (speed.phase == .done ? "重测" : "开始测速"))
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(speed.isRunning ? Color.red : Color.blue, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if speed.isRunning {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(String(format: "%.1f", speed.liveMbps))
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                        Text("Mbps")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "≈ %.1f MB/s", speed.liveMbps / 8.0))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ProgressView(value: speed.progress, total: 1.0)
+                        .tint(speed.phase == .upload ? .blue : .green)
+
+                    if speed.samples.count >= 2 {
+                        let lineColor: Color = speed.phase == .upload ? .blue : .green
+                        Chart(speed.samples) { s in
+                            AreaMark(x: .value("T", s.id), y: .value("Mbps", s.mbps))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(LinearGradient(colors: [lineColor.opacity(0.32), lineColor.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+                            LineMark(x: .value("T", s.id), y: .value("Mbps", s.mbps))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(lineColor)
+                                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                        }
+                        .chartXAxis(.hidden)
+                        .chartYAxis(.hidden)
+                        .frame(height: 36)
+                    }
+                } else if let err = speed.errorMessage, speed.phase == .failed {
+                    Text(err)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                }
+
+                if speed.pingMs != nil || speed.downloadMbps != nil || speed.uploadMbps != nil {
+                    HStack(spacing: 6) {
+                        speedMetricBox(
+                            title: "下载",
+                            icon: "arrow.down.circle.fill",
+                            color: .green,
+                            value: speed.downloadMbps.map { String(format: "%.1f", $0) } ?? "--",
+                            unit: "Mbps",
+                            sub: speed.downloadMbps.map { String(format: "%.1f MB/s", $0 / 8.0) } ?? "测试中"
+                        )
+                        speedMetricBox(
+                            title: "上传",
+                            icon: "arrow.up.circle.fill",
+                            color: .blue,
+                            value: speed.uploadMbps.map { String(format: "%.1f", $0) } ?? "--",
+                            unit: "Mbps",
+                            sub: speed.uploadMbps.map { String(format: "%.1f MB/s", $0 / 8.0) } ?? "等待中"
+                        )
+                        speedMetricBox(
+                            title: "延迟",
+                            icon: "timer",
+                            color: .orange,
+                            value: speed.pingMs.map { String(format: "%.0f", $0) } ?? "--",
+                            unit: "ms",
+                            sub: speed.jitterMs.map { String(format: "抖动 %.1fms", $0) } ?? "--"
+                        )
+                    }
+                } else if !speed.isRunning && speed.phase != .failed {
+                    Text("通过当前活跃出口多线程实测下载 / 上传带宽与延迟抖动（零磁盘缓存）")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func speedMetricBox(title: String, icon: String, color: Color, value: String, unit: String, sub: String) -> some View {
+        VStack(alignment: .leading, spacing: 2.5) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text(unit)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(sub)
+                .font(.system(size: 8.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
     private var quickActionsCard: some View {
         let info = store.currentAITZ
-        return LiquidGlassCard {
-            VStack(alignment: .leading, spacing: 7) {
+        return LiquidGlassCard(padding: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
-                    Label("时区隔离与快捷操作", systemImage: "bolt.shield.fill")
+                    Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.blue)
+                    Text("时区隔离与快捷操作")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
                     Spacer()
                     Text(info.label)
                         .font(.system(size: 9.5, design: .monospaced))
@@ -710,7 +1156,7 @@ struct PopoverView: View {
                             .padding(.vertical, 5.5)
                             .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.blue)
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -797,7 +1243,7 @@ struct PopoverView: View {
                 HStack {
                     Label("智能时区隔离启动", systemImage: "globe.americas.fill")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.blue)
                     Spacer()
                     Text(info.label)
                         .font(.system(size: 9.5, design: .monospaced))
@@ -814,7 +1260,7 @@ struct PopoverView: View {
                             .padding(.vertical, 6)
                             .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.blue)
                     }
                     .buttonStyle(.plain)
                 }
@@ -871,7 +1317,7 @@ struct PopoverView: View {
                     if let hd = hoveredDay {
                         Text("\(hd.shortDate) · \(fmtTok(hd.total.total)) · 命中\(String(format: "%.0f%%", hd.cacheHitRatePct)) · \(hd.total.events)次")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.blue)
                     } else {
                         Text(range == .d7 ? "近 7 天消耗走势" : "近 30 天消耗走势")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -958,7 +1404,7 @@ struct PopoverView: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.cyan.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.blue)
                             Spacer()
                             Text(fmtTok(m.totalTokens))
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -979,7 +1425,7 @@ struct PopoverView: View {
                             Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
                             Spacer()
                             Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
-                                .foregroundStyle(.mint)
+                                .foregroundStyle(.green)
                         }
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -1077,7 +1523,7 @@ struct PopoverView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(Color.cyan.opacity(0.22), in: Capsule())
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.blue)
                                 .buttonStyle(.plain)
                             }
                         }
@@ -1160,7 +1606,7 @@ struct PopoverView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(Color.cyan.opacity(0.2), in: Capsule())
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.blue)
                         .buttonStyle(.plain)
                     }
                     .frame(maxWidth: .infinity)
@@ -1351,12 +1797,12 @@ struct PopoverView: View {
     }
 
     private func levelColor(_ level: String) -> Color {
-        level == "green" ? .mint : (level == "orange" ? .orange : .red)
+        level == "green" ? .green : (level == "orange" ? .orange : .red)
     }
 
     private var presenceColor: Color {
         switch store.live?.host.presence {
-        case "active": return .mint
+        case "active": return .green
         case "working": return .purple
         case "idle": return .orange
         default: return .gray

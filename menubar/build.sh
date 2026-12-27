@@ -59,6 +59,8 @@ swiftc -O -whole-module-optimization \
   -parse-as-library \
   -target arm64-apple-macos13.0 \
   -framework Carbon \
+  -framework IOKit \
+  -framework CoreAudio \
   "$DIR"/Sources/*.swift \
   -o "$BIN"
 

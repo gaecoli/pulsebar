@@ -203,9 +203,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Collect selected metric pairs (shortTag, fullTag, value)
+        let cpuVal = MonitorStore.shared.nativeCPUUsedPct ?? h.cpuUsedPct
+        let memVal = MonitorStore.shared.nativeMemUsedPct ?? h.memUsedPct
         var sys: [(short: String, full: String, val: String)] = []
-        if showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", h.cpuUsedPct))) }
-        if showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", h.memUsedPct))) }
+        if showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", cpuVal))) }
+        if showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memVal))) }
         if showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
         let rxVal = fmtBarSpeed(h.netRxKBps)
         let txVal = fmtBarSpeed(h.netTxKBps)

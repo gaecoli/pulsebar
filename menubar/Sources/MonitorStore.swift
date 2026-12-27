@@ -21,8 +21,22 @@ final class MonitorStore: ObservableObject {
     @Published var showDoctorSheet = false
     @Published var finderDiskFreeGB: Double?
     @Published var finderDiskUsedPct: Double?
+    @Published var nativeCPUUsedPct: Double?
+    @Published var nativeMemUsedPct: Double?
+    @Published var nativeMemUsedGB: Double?
+
+    // Previous Mach CPU tick counters for exact Activity Monitor CPU% delta (zero subprocesses)
+    private var prevCPUTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
 
     private var lastUpdateCheck: Date = .distantPast
+    // Zero-disk-footprint ephemeral URLSession: prevents URLSession.shared from growing Cache.db-wal / httpstorages.sqlite-wal on disk.
+    private let httpSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg)
+    }()
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
     }
@@ -68,6 +82,13 @@ final class MonitorStore: ObservableObject {
         ensureDaemonRunning()
         reloadFiles()
         startUpdateScheduler()
+        bgQueue.async {
+            // Reclaim any legacy URLSession.shared SQLite cache directories
+            let home = NSHomeDirectory()
+            for dir in ["\(home)/Library/Caches/dev.gaecoli.pulsebar", "\(home)/Library/HTTPStorages/dev.gaecoli.pulsebar"] {
+                try? FileManager.default.removeItem(atPath: dir)
+            }
+        }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -123,7 +144,7 @@ final class MonitorStore: ObservableObject {
             var healthy = false
             var req = URLRequest(url: url)
             req.timeoutInterval = 0.5
-            URLSession.shared.dataTask(with: req) { _, resp, _ in
+            httpSession.dataTask(with: req) { _, resp, _ in
                 if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                     healthy = true
                 }
@@ -184,7 +205,7 @@ final class MonitorStore: ObservableObject {
         self.timer = t
     }
 
-    private func showToast(_ msg: String) {
+    func showToast(_ msg: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.toastWorkItem?.cancel()
@@ -232,21 +253,86 @@ final class MonitorStore: ObservableObject {
                 fPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
             }
 
-            if newLive != nil || newSum != nil || fFree != nil {
+            // Read exact macOS Activity Monitor CPU% & Memory% via native Mach kernel calls (~0.01ms, zero forks)
+            let machCPU = self.sampleMachCPUPercent()
+            let machMem = self.sampleMachMemory()
+
+            if newLive != nil || newSum != nil || fFree != nil || machCPU != nil || machMem != nil {
                 DispatchQueue.main.async {
                     if let ff = fFree, let fp = fPct {
                         self.finderDiskFreeGB = ff
                         self.finderDiskUsedPct = fp
                     }
+                    if let c = machCPU { self.nativeCPUUsedPct = c }
+                    if let m = machMem {
+                        self.nativeMemUsedPct = m.pct
+                        self.nativeMemUsedGB = m.usedGB
+                    }
                     if let l = newLive {
                         self.live = l
                         self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
-                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                     }
                     if let s = newSum { self.summary = s }
+                    if newLive != nil || machCPU != nil || machMem != nil {
+                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
+                    }
                 }
             }
         }
+    }
+
+    // Native Mach host_processor_info delta: matches macOS Activity Monitor CPU% (user + sys + nice)
+    private func sampleMachCPUPercent() -> Double? {
+        var cpuCount: natural_t = 0
+        var cpuInfo: processor_info_array_t?
+        var numCPUInfo: mach_msg_type_number_t = 0
+        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &numCPUInfo)
+        guard kr == KERN_SUCCESS, let info = cpuInfo else { return nil }
+        defer {
+            let size = vm_size_t(numCPUInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+        }
+        var u: UInt64 = 0, s: UInt64 = 0, i: UInt64 = 0, n: UInt64 = 0
+        let stride = Int(CPU_STATE_MAX)
+        for core in 0..<Int(cpuCount) {
+            let base = core * stride
+            u += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_USER)]))
+            s += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_SYSTEM)]))
+            i += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_IDLE)]))
+            n += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_NICE)]))
+        }
+        defer { prevCPUTicks = (u, s, i, n) }
+        guard let prev = prevCPUTicks else { return nil }
+        let du = u >= prev.user ? u - prev.user : 0
+        let ds = s >= prev.sys ? s - prev.sys : 0
+        let di = i >= prev.idle ? i - prev.idle : 0
+        let dn = n >= prev.nice ? n - prev.nice : 0
+        let total = du + ds + di + dn
+        guard total > 0 else { return nil }
+        return min(100, max(0, Double(du + ds + dn) * 100.0 / Double(total)))
+    }
+
+    // Native Mach host_statistics64: matches macOS Activity Monitor "Memory Used"
+    // = App Memory (internal - purgeable) + Wired + Compressed
+    private func sampleMachMemory() -> (usedGB: Double, pct: Double)? {
+        var vm = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &vm) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { iptr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, iptr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let pageSize = UInt64(vm_kernel_page_size)
+        let totalBytes = ProcessInfo.processInfo.physicalMemory
+        guard totalBytes > 0 else { return nil }
+        let internalPages = UInt64(vm.internal_page_count)
+        let purgeablePages = UInt64(vm.purgeable_count)
+        let appPages = internalPages >= purgeablePages ? (internalPages - purgeablePages) : 0
+        let usedBytes = (appPages + UInt64(vm.wire_count) + UInt64(vm.compressor_page_count)) * pageSize
+        let usedGB = Double(usedBytes) / (1024.0 * 1024.0 * 1024.0)
+        let pct = min(100, max(0, Double(usedBytes) * 100.0 / Double(totalBytes)))
+        return (usedGB, pct)
     }
 
     private func appendNetPoint(rx: Double, tx: Double) {
@@ -275,7 +361,7 @@ final class MonitorStore: ObservableObject {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 4
-        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+        httpSession.dataTask(with: req) { [weak self] _, _, _ in
             guard let self else { return }
             self.bgQueue.async {
                 self.lastLiveHash = ""
@@ -481,7 +567,7 @@ final class MonitorStore: ObservableObject {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
         req.httpMethod = "HEAD"
         req.setValue("PulseBar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+        httpSession.dataTask(with: req) { [weak self] _, resp, err in
             guard let self else { return }
             guard err == nil,
                   let finalURL = resp?.url?.absoluteString,
