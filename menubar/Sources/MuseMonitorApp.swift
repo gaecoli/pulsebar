@@ -583,9 +583,20 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 2: Switch Surge policy group exit node
+    // Quick Action 2: Switch Surge policy group exit node (supports both custom & generic Surge profiles)
     func switchSurgeNode(_ node: NodeLatency) {
-        let targetGroup = node.group.contains("US") ? "US家宽" : "TW家宽"
+        let targetGroup: String
+        if node.group == "US自动" {
+            targetGroup = "US家宽"
+        } else if node.group == "TW自动" {
+            targetGroup = "TW家宽"
+        } else if let sel = summary?.network?.selected, sel["Proxies"] != nil {
+            targetGroup = "Proxies"
+        } else if let sel = summary?.network?.selected, sel["Proxy"] != nil {
+            targetGroup = "Proxy"
+        } else {
+            targetGroup = node.group
+        }
         bgQueue.async { [weak self] in
             guard let self else { return }
             let (code, _) = self.runQuickProcess(
@@ -1960,6 +1971,32 @@ struct PopoverView: View {
                             }
                         }
                     }
+                }
+            }
+
+            if nodes.isEmpty {
+                LiquidGlassCard {
+                    VStack(spacing: 8) {
+                        Image(systemName: (net?.surgeRunning ?? false) ? "antenna.radiowaves.left.and.right" : "wifi.slash")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.secondary)
+                        Text((net?.surgeRunning ?? false) ? "Surge 已连接 · 正在探测节点延迟…" : "未检测到活跃的 Surge 节点")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("若刚启动 Surge 或切换了配置，点击下方按钮立即刷新")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Button("立即探测刷新") {
+                            store.triggerRefresh()
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.cyan.opacity(0.2), in: Capsule())
+                        .foregroundStyle(.cyan)
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
                 }
             }
 

@@ -149,30 +149,63 @@ func CollectSurgeSnapshot() *model.NetSnapshot {
 		}
 	}
 
-	// Read key policy group selections (read-only)
+	// Read key policy group selections (read-only, supports both custom & generic Surge profiles)
 	selected := make(map[string]string)
-	for _, g := range []string{"Proxies", "家宽自动", "TW家宽", "US家宽", "AI", "Google"} {
+	for _, g := range []string{"Proxies", "Proxy", "PROXY", "节点选择", "家宽自动", "TW家宽", "US家宽", "AI", "OpenAI", "Google"} {
 		sel, _ := parsePolicyGroup(surgeCLI, g)
 		if sel != "" {
 			selected[g] = sel
 		}
 	}
 
-	// Discover nodes in TW自动 and US自动 dynamically, then test latencies concurrently
+	// Discover nodes dynamically: prefer TW自动/US自动 when present, otherwise auto-discover from
+	// Surge's active auto-test groups & primary selection groups (works on ANY Surge profile!).
 	type nodeTarget struct {
 		name  string
 		group string
 	}
 	var targets []nodeTarget
 	seen := make(map[string]struct{})
-	for _, grp := range []string{"TW自动", "US自动"} {
+	addFromGroup := func(grp string, maxTotal int) {
 		_, opts := parsePolicyGroup(surgeCLI, grp)
 		for _, n := range opts {
+			if len(targets) >= maxTotal {
+				return
+			}
+			upper := strings.ToUpper(n)
+			if upper == "DIRECT" || upper == "REJECT" || upper == "REJECT-TINYGIF" || strings.HasPrefix(n, "Traffic:") || strings.HasPrefix(n, "Expire:") {
+				continue
+			}
 			if _, ok := seen[n]; ok {
+				continue
+			}
+			// Skip nested policy groups that appear in groups/selected maps
+			if _, isGrp := groups[n]; isGrp {
+				continue
+			}
+			if _, isSel := selected[n]; isSel {
 				continue
 			}
 			seen[n] = struct{}{}
 			targets = append(targets, nodeTarget{name: n, group: grp})
+		}
+	}
+
+	for _, grp := range []string{"TW自动", "US自动"} {
+		addFromGroup(grp, 16)
+	}
+	if len(targets) == 0 {
+		// Fallback for generic Surge profiles: discover from auto-test groups first, then primary groups
+		var autoKeys []string
+		for k := range groups {
+			autoKeys = append(autoKeys, k)
+		}
+		sort.Strings(autoKeys)
+		for _, grp := range autoKeys {
+			addFromGroup(grp, 12)
+		}
+		for _, grp := range []string{"AI", "OpenAI", "Proxies", "Proxy", "PROXY", "节点选择"} {
+			addFromGroup(grp, 12)
 		}
 	}
 
@@ -198,7 +231,21 @@ func CollectSurgeSnapshot() *model.NetSnapshot {
 }
 
 func resolveAIExitNode(selected, groups map[string]string) string {
-	cur := selected["AI"]
+	var cur string
+	for _, k := range []string{"AI", "OpenAI", "US家宽", "Proxies", "Proxy", "PROXY", "节点选择"} {
+		if v := selected[k]; v != "" {
+			cur = v
+			break
+		}
+	}
+	if cur == "" {
+		for _, v := range groups {
+			if v != "" {
+				cur = v
+				break
+			}
+		}
+	}
 	for i := 0; i < 4 && cur != ""; i++ {
 		if next, ok := groups[cur]; ok && next != "" {
 			cur = next
