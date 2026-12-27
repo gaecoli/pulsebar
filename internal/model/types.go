@@ -61,6 +61,7 @@ type HostStatus struct {
 	NetRxKBps        float64    `json:"net_rx_kbps"`
 	NetTxKBps        float64    `json:"net_tx_kbps"`
 	TopProcs         []ProcInfo `json:"top_procs,omitempty"`
+	TopMemProcs      []ProcInfo `json:"top_mem_procs,omitempty"`
 	BatteryPct       int        `json:"battery_pct"` // -1 if desktop (Mac mini)
 	Charging         bool     `json:"charging"`
 	BatteryHealthPct int      `json:"battery_health_pct"` // -1 if N/A

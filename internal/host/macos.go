@@ -93,13 +93,13 @@ func CollectHostStatus(deviceLabel string, recentAgentActive bool) model.HostSta
 	memTotalGB, memUsedPct := readMemory()
 	diskTotalGB, diskUsedGB, diskFreeGB, diskUsedPct := readDisk("/System/Volumes/Data")
 	var netRxKBps, netTxKBps float64
-	var topProcs []model.ProcInfo
+	var topProcs, topMemProcs []model.ProcInfo
 	var activeAgents []string
 	var selfRSSMB, cpuUsedPct float64
 	// Power-save mode: when locked and away with no active AI agents, skip heavy `netstat` + `ps` forks
 	if presence != "away" {
 		netRxKBps, netTxKBps = readNetSpeedKBps()
-		topProcs, activeAgents, selfRSSMB, cpuUsedPct = scanProcesses(3)
+		topProcs, topMemProcs, activeAgents, selfRSSMB, cpuUsedPct = scanProcesses(3)
 	}
 	batPct, charging, healthPct, cycles := readBattery()
 
@@ -123,6 +123,7 @@ func CollectHostStatus(deviceLabel string, recentAgentActive bool) model.HostSta
 		NetRxKBps:        round2(netRxKBps),
 		NetTxKBps:        round2(netTxKBps),
 		TopProcs:         topProcs,
+		TopMemProcs:      topMemProcs,
 		BatteryPct:       batPct,
 		Charging:         charging,
 		BatteryHealthPct: healthPct,
@@ -800,8 +801,9 @@ func readNetSpeedKBps() (rxKBps, txKBps float64) {
 	return rxKBps, txKBps
 }
 
-// scanProcesses collects Top-N processes, active AI agents, self RSS, and total CPU% in ONE `ps` call (no `top` sleep!).
-func scanProcesses(limit int) (topProcs []model.ProcInfo, activeAgents []string, selfRSSMB float64, cpuUsedPct float64) {
+// scanProcesses collects Top-N CPU processes, Top-N Memory processes, active AI agents,
+// self RSS, and total CPU% in ONE `ps` call (zero extra subprocesses!).
+func scanProcesses(limit int) (topProcs []model.ProcInfo, topMemProcs []model.ProcInfo, activeAgents []string, selfRSSMB float64, cpuUsedPct float64) {
 	out := runQuick("/bin/ps", "-Aceo", "pid=,pcpu=,rss=,comm=")
 	selfPID := os.Getpid()
 	candidates := []struct {
@@ -873,6 +875,8 @@ func scanProcesses(limit int) (topProcs []model.ProcInfo, activeAgents []string,
 			activeAgents = append(activeAgents, c.name)
 		}
 	}
+	memProcs := make([]model.ProcInfo, len(procs))
+	copy(memProcs, procs)
 	sort.Slice(procs, func(i, j int) bool {
 		if procs[i].CPUPct != procs[j].CPUPct {
 			return procs[i].CPUPct > procs[j].CPUPct
@@ -882,7 +886,16 @@ func scanProcesses(limit int) (topProcs []model.ProcInfo, activeAgents []string,
 	if len(procs) > limit {
 		procs = procs[:limit]
 	}
-	return procs, activeAgents, selfRSSMB, cpuUsedPct
+	sort.Slice(memProcs, func(i, j int) bool {
+		if memProcs[i].MemMB != memProcs[j].MemMB {
+			return memProcs[i].MemMB > memProcs[j].MemMB
+		}
+		return memProcs[i].CPUPct > memProcs[j].CPUPct
+	})
+	if len(memProcs) > limit {
+		memProcs = memProcs[:limit]
+	}
+	return procs, memProcs, activeAgents, selfRSSMB, cpuUsedPct
 }
 
 func round2(v float64) float64 {

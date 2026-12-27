@@ -87,6 +87,7 @@ struct HostStatus: Decodable {
     let netRxKBps: Double
     let netTxKBps: Double
     let topProcs: [ProcInfo]?
+    let topMemProcs: [ProcInfo]?
     let batteryPct: Int
     let charging: Bool
     let batteryHealthPct: Int
@@ -111,6 +112,7 @@ struct HostStatus: Decodable {
         case netRxKBps = "net_rx_kbps"
         case netTxKBps = "net_tx_kbps"
         case topProcs = "top_procs"
+        case topMemProcs = "top_mem_procs"
         case batteryPct = "battery_pct"
         case charging
         case batteryHealthPct = "battery_health_pct"
@@ -1017,7 +1019,7 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Zero-invasion isolated Chrome: native `open --env TZ=...` + separate profile + WebRTC shield extension if present
+    // Zero-invasion isolated Chrome: native `open --env TZ=...` + cache-capped profile + WebRTC shield extension
     func launchIsolatedChrome() {
         let info = currentAITZ
         let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
@@ -1028,15 +1030,22 @@ final class MonitorStore: ObservableObject {
         let extDir = Bundle.main.resourceURL?.appendingPathComponent("chrome-ext").path ?? ""
         bgQueue.async { [weak self] in
             guard let self else { return }
+            // Prune heavy Chrome cache subdirs (keeps login cookies, caps disk bloat)
+            let fm = FileManager.default
+            for rel in ["Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage", "GrShaderCache", "GraphiteDawnCache", "ShaderCache"] {
+                try? fm.removeItem(atPath: (profileDir as NSString).appendingPathComponent(rel))
+            }
             var args = [
                 "--env", "TZ=\(safeTZ)",
                 "--env", "LC_ALL=\(safeLoc)",
                 "-na", "Google Chrome",
                 "--args",
                 "--user-data-dir=\(profileDir)",
-                "--lang=\(lang)"
+                "--lang=\(lang)",
+                "--disk-cache-size=10485760",
+                "--media-cache-size=1048576"
             ]
-            if FileManager.default.fileExists(atPath: extDir) {
+            if !extDir.isEmpty && fm.fileExists(atPath: extDir) {
                 args.append("--load-extension=\(extDir)")
             }
             let (code, _) = self.runQuickProcess(path: "/usr/bin/open", args: args)
@@ -1104,6 +1113,7 @@ struct CompactRingGauge: View {
     let icon: String?
     let colors: [Color]
     var centerText: String? = nil
+    var centerIconOnly: String? = nil
 
     var body: some View {
         VStack(spacing: 5) {
@@ -1120,15 +1130,23 @@ struct CompactRingGauge: View {
                     .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 4)
                     .animation(.spring(response: 0.45, dampingFraction: 0.82), value: pct)
 
-                VStack(spacing: 0) {
-                    if let icon {
-                        Image(systemName: icon)
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(colors.last ?? .primary)
+                if let bigIcon = centerIconOnly {
+                    Image(systemName: bigIcon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(
+                            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                        )
+                } else {
+                    VStack(spacing: 0) {
+                        if let icon {
+                            Image(systemName: icon)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(colors.last ?? .primary)
+                        }
+                        Text(centerText ?? String(format: "%.0f%%", pct))
+                            .font(.system(size: centerText != nil ? 11.5 : 13, weight: .bold, design: .rounded))
+                            .monospacedDigit()
                     }
-                    Text(centerText ?? String(format: "%.0f%%", pct))
-                        .font(.system(size: centerText != nil ? 11.5 : 13, weight: .bold, design: .rounded))
-                        .monospacedDigit()
                 }
             }
             .frame(width: 54, height: 54)
@@ -1140,6 +1158,7 @@ struct CompactRingGauge: View {
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity)
@@ -1169,11 +1188,17 @@ enum TokenRange: String, CaseIterable {
     case all = "累计"
 }
 
+enum ProcSort {
+    case cpu
+    case mem
+}
+
 struct PopoverView: View {
     @ObservedObject var store: MonitorStore
     var onClose: (() -> Void)? = nil
     @State private var tab: MonitorTab = .overview
     @State private var range: TokenRange = .today
+    @State private var procSort: ProcSort = .cpu
     @State private var selectedNodeName: String?
     @State private var hoveredNetID: Int?
     @State private var hoveredDayDate: String?
@@ -1531,7 +1556,7 @@ struct PopoverView: View {
                             CompactRingGauge(
                                 title: "磁盘",
                                 pct: diskPct,
-                                sub: String(format: "余%.0fG", diskFree),
+                                sub: String(format: "%.2f GB", diskFree),
                                 icon: nil,
                                 colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
                             )
@@ -1547,10 +1572,10 @@ struct PopoverView: View {
                                 CompactRingGauge(
                                     title: "电源",
                                     pct: 100,
-                                    sub: "交流直供",
-                                    icon: "powerplug.fill",
+                                    sub: "交流电",
+                                    icon: nil,
                                     colors: [.mint, .cyan],
-                                    centerText: "AC"
+                                    centerIconOnly: "powerplug.fill"
                                 )
                             }
                         }
@@ -1708,33 +1733,72 @@ struct PopoverView: View {
                                 }
                             }
                         }
-                        if let procs = h.topProcs, !procs.isEmpty {
+                        let displayProcs: [ProcInfo] = {
+                            if procSort == .mem {
+                                if let mp = h.topMemProcs, !mp.isEmpty { return mp }
+                                return (h.topProcs ?? []).sorted { $0.memMB > $1.memMB }
+                            }
+                            return h.topProcs ?? []
+                        }()
+                        if !displayProcs.isEmpty {
                             Divider().opacity(0.2)
-                            HStack {
+                            HStack(spacing: 4) {
                                 Text("Top 进程")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Text("CPU")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 46, alignment: .trailing)
-                                Text("内存")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .trailing)
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.14)) { procSort = .cpu }
+                                } label: {
+                                    HStack(spacing: 2.5) {
+                                        Text("CPU")
+                                        if procSort == .cpu {
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                        }
+                                    }
+                                    .font(.system(size: 9.5, weight: procSort == .cpu ? .bold : .medium))
+                                    .foregroundStyle(procSort == .cpu ? Color.cyan : Color.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(procSort == .cpu ? Color.cyan.opacity(0.16) : Color.clear, in: Capsule())
+                                    .frame(width: 52, alignment: .trailing)
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.14)) { procSort = .mem }
+                                } label: {
+                                    HStack(spacing: 2.5) {
+                                        Text("内存")
+                                        if procSort == .mem {
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                        }
+                                    }
+                                    .font(.system(size: 9.5, weight: procSort == .mem ? .bold : .medium))
+                                    .foregroundStyle(procSort == .mem ? Color.cyan : Color.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(procSort == .mem ? Color.cyan.opacity(0.16) : Color.clear, in: Capsule())
+                                    .frame(width: 52, alignment: .trailing)
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            ForEach(procs) { p in
-                                HStack {
+                            ForEach(displayProcs) { p in
+                                HStack(spacing: 4) {
                                     Text(p.name).font(.system(size: 11)).lineLimit(1)
                                     Spacer()
                                     Text(String(format: "%.1f%%", p.cpuPct))
-                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                        .frame(width: 46, alignment: .trailing)
-                                    Text(String(format: "%.0fM", p.memMB))
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 44, alignment: .trailing)
+                                        .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
+                                        .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
+                                        .frame(width: 52, alignment: .trailing)
+                                    Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
+                                        .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
+                                        .frame(width: 52, alignment: .trailing)
                                 }
                             }
                         }
