@@ -13,20 +13,23 @@ function render(cfg) {
   }
 }
 
-chrome.runtime.sendMessage({ type: "SYNC", force: true }, (cfg) => {
-  if (cfg) render(cfg);
-});
+function safeSend(msg, cb) {
+  chrome.runtime.sendMessage(msg, (cfg) => {
+    if (chrome.runtime.lastError || !cfg) return;
+    if (cb) cb(cfg);
+  });
+}
+
+safeSend({ type: "SYNC", force: true }, render);
 
 document.getElementById("enabled").addEventListener("change", (e) => {
-  chrome.runtime.sendMessage({ type: "SET_CONFIG", patch: { enabled: e.target.checked } }, render);
+  safeSend({ type: "SET_CONFIG", patch: { enabled: e.target.checked } }, render);
 });
 
 document.getElementById("webrtc").addEventListener("change", (e) => {
-  chrome.runtime.sendMessage({ type: "SET_CONFIG", patch: { webrtcProtect: e.target.checked } }, render);
+  safeSend({ type: "SET_CONFIG", patch: { webrtcProtect: e.target.checked } }, render);
 });
 
 document.getElementById("syncBtn").addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "SYNC", force: true }, (cfg) => {
-    if (cfg) render(cfg);
-  });
+  safeSend({ type: "SYNC", force: true }, render);
 });

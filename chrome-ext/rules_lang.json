@@ -32,7 +32,6 @@
         "main_frame",
         "sub_frame",
         "xmlhttprequest",
-        "fetch",
         "script",
         "other"
       ]
