@@ -207,6 +207,22 @@ func CollectSurgeSnapshot() *model.NetSnapshot {
 		for _, grp := range []string{"AI", "OpenAI", "Proxies", "Proxy", "PROXY", "节点选择"} {
 			addFromGroup(grp, 12)
 		}
+		if len(targets) == 0 {
+			// Final fallback: enumerate all Surge policy groups via `surge-cli policy-group list`
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel2()
+			if listOut, err := exec.CommandContext(ctx2, surgeCLI, "policy-group", "list").Output(); err == nil {
+				for _, line := range strings.Split(string(listOut), "\n") {
+					gName := strings.TrimSpace(line)
+					if idx := strings.Index(gName, " ("); idx > 0 {
+						gName = strings.TrimSpace(gName[:idx])
+					}
+					if gName != "" && !strings.HasPrefix(gName, "Policy") {
+						addFromGroup(gName, 12)
+					}
+				}
+			}
+		}
 	}
 
 	// Run node tests sequentially (every 5m, outside locks) with exponential backoff on failing nodes.

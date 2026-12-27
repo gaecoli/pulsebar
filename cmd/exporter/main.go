@@ -618,7 +618,7 @@ func main() {
 	tlsListen := flag.String("tls-listen", "", "Optional HTTPS listen address (e.g. 127.0.0.1:9443)")
 	tlsCert := flag.String("tls-cert", "", "Path to TLS certificate PEM")
 	tlsKey := flag.String("tls-key", "", "Path to TLS private key PEM")
-	device := flag.String("device", "MacBook Pro M1 Pro", "Human-readable device label")
+	device := flag.String("device", "", "Human-readable device label (auto-detected if empty)")
 	interval := flag.Duration("interval", 60*time.Second, "Incremental token scan interval")
 	once := flag.Bool("once", false, "Run one scan, print JSON summary and exit")
 	stateFile := flag.String("state", "", "Path to incremental cursor state file")
@@ -639,6 +639,18 @@ func main() {
 		stPath = filepath.Join(home, ".cache", "mac-muse-exporter", "state.json")
 	}
 	cacheDir := filepath.Dir(stPath)
+	outPath := *outFile
+	if outPath == "" {
+		outPath = filepath.Join(cacheDir, "latest-summary.json")
+	}
+	devLabel := strings.TrimSpace(*device)
+	if devLabel == "" {
+		if hn, err := os.Hostname(); err == nil && hn != "" {
+			devLabel = strings.TrimSuffix(hn, ".local")
+		} else {
+			devLabel = "Mac"
+		}
+	}
 
 	var instLock *cursor.InstanceLock
 	if !*once {
@@ -669,11 +681,11 @@ func main() {
 	srv := &Server{
 		engine:        eng,
 		kw:            kw,
-		deviceLabel:   *device,
+		deviceLabel:   devLabel,
 		authToken:     *token,
 		corsOrigin:    *corsOrigin,
 		strictPrivacy: strings.EqualFold(*privacyMode, "strict"),
-		outPath:       *outFile,
+		outPath:       outPath,
 		compactPath:   *compactFile,
 		livePath:      filepath.Join(cacheDir, "live.json"),
 		detailPath:    filepath.Join(cacheDir, "detail.json"),
