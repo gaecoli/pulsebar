@@ -13,6 +13,10 @@ struct VisualEffectBackdrop: NSViewRepresentable {
         v.blendingMode = blending
         v.state = .active
         v.isEmphasized = true
+        v.wantsLayer = true
+        v.layer?.cornerRadius = DS.Radius.panel
+        v.layer?.cornerCurve = .continuous
+        v.layer?.masksToBounds = true
         return v
     }
 
@@ -40,14 +44,7 @@ struct LiquidGlassCard<Content: View>: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.10), Color.white.opacity(0.22)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.85
-                    )
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
             )
     }
 }
@@ -70,11 +67,10 @@ struct CompactRingGauge: View {
                 Circle()
                     .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
                     .stroke(
-                        AngularGradient(colors: colors, center: .center),
+                        colors.last ?? DS.Palette.accent,
                         style: StrokeStyle(lineWidth: DS.Size.ringStroke, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.25), value: pct)
 
                 if isACPower {
                     HStack(spacing: 1) {

@@ -565,6 +565,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hostingView = FirstMouseHostingView(rootView: view)
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostingView.layer?.cornerRadius = DS.Radius.panel
+        hostingView.layer?.cornerCurve = .continuous
+        hostingView.layer?.masksToBounds = true
         let vc = NSViewController()
         vc.view = hostingView
 

@@ -67,6 +67,7 @@ func scanProcesses(limit int) (topProcs []model.ProcInfo, topMemProcs []model.Pr
 			}
 		}
 		procs = append(procs, model.ProcInfo{
+			PID:    pid,
 			Name:   name,
 			CPUPct: round2(cpu),
 			MemMB:  round2(rssKB / 1024.0),
@@ -107,8 +108,9 @@ func scanProcesses(limit int) (topProcs []model.ProcInfo, topMemProcs []model.Pr
 		}
 		return memProcs[i].CPUPct > memProcs[j].CPUPct
 	})
-	if len(memProcs) > limit {
-		memProcs = memProcs[:limit]
+	memLimit := limit * 3
+	if len(memProcs) > memLimit {
+		memProcs = memProcs[:memLimit]
 	}
 
 	return procs, memProcs, activeAgents, selfRSSMB, cpuUsedPct

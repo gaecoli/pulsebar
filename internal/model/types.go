@@ -35,6 +35,7 @@ func (b TokenBucket) CacheHitRate() float64 {
 
 // ProcInfo represents a top resource-consuming process on the host.
 type ProcInfo struct {
+	PID    int     `json:"pid,omitempty"`
 	Name   string  `json:"name"`
 	CPUPct float64 `json:"cpu_pct"`
 	MemMB  float64 `json:"mem_mb"`

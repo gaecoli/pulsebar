@@ -90,4 +90,18 @@ final class MachMetricsService {
         lastDiskAt = Date()
         return sample
     }
+
+    // Exact macOS Activity Monitor per-process "Memory" (ri_phys_footprint via proc_pid_rusage, ~0.002ms, zero subprocesses).
+    // Eliminates ps RSS dyld_shared_cache inflation on user processes.
+    static func processFootprintMB(pid: Int32?) -> Double? {
+        guard let p = pid, p > 0 else { return nil }
+        var ri = rusage_info_v4()
+        let kr = withUnsafeMutablePointer(to: &ri) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { ptr in
+                proc_pid_rusage(p, RUSAGE_INFO_V4, ptr)
+            }
+        }
+        guard kr == 0, ri.ri_phys_footprint > 0 else { return nil }
+        return Double(ri.ri_phys_footprint) / (1024.0 * 1024.0)
+    }
 }

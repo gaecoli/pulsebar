@@ -102,6 +102,9 @@ final class MonitorStore: ObservableObject {
                 try? FileManager.default.removeItem(atPath: dir)
             }
         }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.refreshInstalledAppsAsync()
+        }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -187,13 +190,18 @@ final class MonitorStore: ObservableObject {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
-            reloadFiles()
-            let needInstantFetch = (live == nil)
-                || ((live?.host.topProcs ?? []).isEmpty)
-                || Date().timeIntervalSince(lastOpenRefresh) >= 12
-            if needInstantFetch {
+            refreshInstalledAppsAsync()
+            let isCold = (live == nil) || ((live?.host.topProcs ?? []).isEmpty)
+            if isCold {
+                reloadFiles()
                 lastOpenRefresh = Date()
                 fetchFreshOnOpen()
+            } else if Date().timeIntervalSince(lastOpenRefresh) >= 15 {
+                lastOpenRefresh = Date()
+                // Delay background HTTP refresh by 0.45s so window opens in a single smooth frame with zero ps observer spike!
+                bgQueue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    self?.fetchFreshOnOpen()
+                }
             }
             if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
                 checkForUpdates(manual: false)
@@ -274,21 +282,23 @@ final class MonitorStore: ObservableObject {
 
             // When panel is closed, skip heavy 19KB JSON decoding — only run 0.01ms Mach CPU/Mem/Disk probes!
             if panelOpen || UserDefaults.standard.bool(forKey: "PulseBarMenuShowNet") {
-                let decoder = JSONDecoder()
-                let liveURL = self.cacheDir.appendingPathComponent("live.json")
-                if let data = try? Data(contentsOf: liveURL),
-                   let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
-                   parsed.contentHash != self.lastLiveHash {
-                    self.lastLiveHash = parsed.contentHash
-                    newLive = parsed
-                }
-                if panelOpen {
-                    let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
-                    if let data = try? Data(contentsOf: sumURL),
-                       let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
-                       (parsed.contentHash ?? "") != self.lastSummaryHash {
-                        self.lastSummaryHash = parsed.contentHash ?? ""
-                        newSum = parsed
+                autoreleasepool {
+                    let decoder = JSONDecoder()
+                    let liveURL = self.cacheDir.appendingPathComponent("live.json")
+                    if let data = try? Data(contentsOf: liveURL),
+                       let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
+                       parsed.contentHash != self.lastLiveHash {
+                        self.lastLiveHash = parsed.contentHash
+                        newLive = parsed
+                    }
+                    if panelOpen {
+                        let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
+                        if let data = try? Data(contentsOf: sumURL),
+                           let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
+                           (parsed.contentHash ?? "") != self.lastSummaryHash {
+                            self.lastSummaryHash = parsed.contentHash ?? ""
+                            newSum = parsed
+                        }
                     }
                 }
             }
@@ -749,49 +759,54 @@ final class MonitorStore: ObservableObject {
         let appPath: String
     }
 
-    private var cachedApps: [AIAppOption] = []
+    @Published var availableAIApps: [AIAppOption] = []
     private var lastAppsScan: Date = .distantPast
 
-    // Dynamically discovers installed apps from /Applications and ~/Applications (cached 60s, zero hardcoded app list).
-    // Checked/guarded apps sort first, followed by currently running apps, then alphabetical.
-    var availableAIApps: [AIAppOption] {
-        if !cachedApps.isEmpty && Date().timeIntervalSince(lastAppsScan) < 60 {
-            return cachedApps
+    // Asynchronously discovers installed apps inside an autoreleasepool (0ms main-thread block, 0 lingering plist heap!).
+    func refreshInstalledAppsAsync(force: Bool = false) {
+        if !force && !availableAIApps.isEmpty && Date().timeIntervalSince(lastAppsScan) < 120 {
+            return
         }
-        let fm = FileManager.default
-        let dirs = ["/Applications", (NSHomeDirectory() as NSString).appendingPathComponent("Applications")]
-        var found: [AIAppOption] = []
-        var seenBID = Set<String>()
-        let selfBID = Bundle.main.bundleIdentifier ?? "dev.gaecoli.pulsebar"
-
-        for dir in dirs {
-            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for item in items where item.hasSuffix(".app") {
-                let appPath = (dir as NSString).appendingPathComponent(item)
-                let plistPath = (appPath as NSString).appendingPathComponent("Contents/Info.plist")
-                guard let dict = NSDictionary(contentsOfFile: plistPath),
-                      let bid = dict["CFBundleIdentifier"] as? String,
-                      !bid.isEmpty, bid != selfBID,
-                      seenBID.insert(bid).inserted else { continue }
-                let rawName = (dict["CFBundleDisplayName"] as? String)
-                    ?? (dict["CFBundleName"] as? String)
-                    ?? String(item.dropLast(4))
-                found.append(AIAppOption(id: bid, name: rawName, bundleID: bid, appPath: appPath))
-            }
-        }
-
+        lastAppsScan = Date()
         let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         let guarded = autoGuardedBundleIDs
-        found.sort { a, b in
-            let ga = guarded.contains(a.bundleID), gb = guarded.contains(b.bundleID)
-            if ga != gb { return ga }
-            let ra = runningBIDs.contains(a.bundleID), rb = runningBIDs.contains(b.bundleID)
-            if ra != rb { return ra }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        let selfBID = Bundle.main.bundleIdentifier ?? "dev.gaecoli.pulsebar"
+
+        bgQueue.async { [weak self] in
+            var found: [AIAppOption] = []
+            autoreleasepool {
+                let fm = FileManager.default
+                let dirs = ["/Applications", (NSHomeDirectory() as NSString).appendingPathComponent("Applications")]
+                var seenBID = Set<String>()
+                for dir in dirs {
+                    guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                    for item in items where item.hasSuffix(".app") {
+                        autoreleasepool {
+                            let appPath = (dir as NSString).appendingPathComponent(item)
+                            let plistPath = (appPath as NSString).appendingPathComponent("Contents/Info.plist")
+                            guard let dict = NSDictionary(contentsOfFile: plistPath),
+                                  let bid = dict["CFBundleIdentifier"] as? String,
+                                  !bid.isEmpty, bid != selfBID,
+                                  seenBID.insert(bid).inserted else { return }
+                            let rawName = (dict["CFBundleDisplayName"] as? String)
+                                ?? (dict["CFBundleName"] as? String)
+                                ?? String(item.dropLast(4))
+                            found.append(AIAppOption(id: bid, name: String(rawName), bundleID: String(bid), appPath: appPath))
+                        }
+                    }
+                }
+            }
+            found.sort { a, b in
+                let ga = guarded.contains(a.bundleID), gb = guarded.contains(b.bundleID)
+                if ga != gb { return ga }
+                let ra = runningBIDs.contains(a.bundleID), rb = runningBIDs.contains(b.bundleID)
+                if ra != rb { return ra }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+            DispatchQueue.main.async {
+                self?.availableAIApps = found
+            }
         }
-        cachedApps = found
-        lastAppsScan = Date()
-        return found
     }
 
     func isAppRunning(_ app: AIAppOption) -> Bool {

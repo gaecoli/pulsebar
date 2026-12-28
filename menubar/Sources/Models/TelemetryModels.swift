@@ -54,13 +54,14 @@ struct SummarySnapshot: Decodable {
 }
 
 struct ProcInfo: Decodable, Identifiable {
-    var id: String { name }
+    var id: String { "\(pid ?? 0):\(name)" }
+    let pid: Int32?
     let name: String
     let cpuPct: Double
     let memMB: Double
 
     enum CodingKeys: String, CodingKey {
-        case name
+        case pid, name
         case cpuPct = "cpu_pct"
         case memMB = "mem_mb"
     }

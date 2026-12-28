@@ -235,12 +235,20 @@ extension PopoverView {
                                 }
                             }
                         }
-                        let displayProcs: [ProcInfo] = {
+                        let displayProcs: [(proc: ProcInfo, memMB: Double)] = {
                             if procSort == .mem {
-                                if let mp = h.topMemProcs, !mp.isEmpty { return mp }
-                                return (h.topProcs ?? []).sorted { $0.memMB > $1.memMB }
+                                let src = (h.topMemProcs?.isEmpty == false) ? h.topMemProcs! : (h.topProcs ?? [])
+                                return Array(
+                                    src.map { ($0, MachMetricsService.processFootprintMB(pid: $0.pid) ?? $0.memMB) }
+                                        .sorted { $0.memMB > $1.memMB }
+                                        .prefix(3)
+                                )
                             }
-                            return h.topProcs ?? []
+                            return Array(
+                                (h.topProcs ?? []).prefix(3).map {
+                                    ($0, MachMetricsService.processFootprintMB(pid: $0.pid) ?? $0.memMB)
+                                }
+                            )
                         }()
                         if !(h.activeAgents ?? []).isEmpty {
                             Divider().opacity(0.2)
@@ -296,7 +304,9 @@ extension PopoverView {
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 2)
                         } else {
-                            ForEach(displayProcs) { p in
+                            ForEach(displayProcs, id: \.proc.id) { item in
+                                let p = item.proc
+                                let realMemMB = item.memMB
                                 HStack(spacing: 4) {
                                     Text(p.name).font(.system(size: 11)).lineLimit(1)
                                     Spacer()
@@ -304,7 +314,7 @@ extension PopoverView {
                                         .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
                                         .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
                                         .frame(width: 52, alignment: .trailing)
-                                    Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                    Text(realMemMB >= 1024 ? String(format: "%.1fG", realMemMB / 1024.0) : String(format: "%.0fM", realMemMB))
                                         .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
                                         .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
                                         .frame(width: 52, alignment: .trailing)
