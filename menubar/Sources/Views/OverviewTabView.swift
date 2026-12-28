@@ -259,7 +259,7 @@ extension PopoverView {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
-                                withAnimation(.easeOut(duration: 0.14)) { procSort = .cpu }
+                                procSort = .cpu
                             } label: {
                                 HStack(spacing: 2.5) {
                                     Text("CPU")
@@ -279,7 +279,7 @@ extension PopoverView {
                             .buttonStyle(.plain)
 
                             Button {
-                                withAnimation(.easeOut(duration: 0.14)) { procSort = .mem }
+                                procSort = .mem
                             } label: {
                                 HStack(spacing: 2.5) {
                                     Text("内存")

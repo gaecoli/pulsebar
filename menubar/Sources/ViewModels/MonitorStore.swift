@@ -190,17 +190,16 @@ final class MonitorStore: ObservableObject {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
+            // 1. Load warm cached live.json/summary immediately (~0.3ms) so panel opens in 1 frame with zero blank state.
+            reloadFiles()
             refreshInstalledAppsAsync()
-            let isCold = (live == nil) || ((live?.host.topProcs ?? []).isEmpty)
-            if isCold {
-                reloadFiles()
+            // 2. Wait 1.4s for window-open Metal/SwiftUI frame burst to decay completely before running ps via HTTP refresh,
+            //    eliminating self-observer CPU spike in Top Processes.
+            if Date().timeIntervalSince(lastOpenRefresh) >= 8 {
                 lastOpenRefresh = Date()
-                fetchFreshOnOpen()
-            } else if Date().timeIntervalSince(lastOpenRefresh) >= 15 {
-                lastOpenRefresh = Date()
-                // Delay background HTTP refresh by 0.45s so window opens in a single smooth frame with zero ps observer spike!
-                bgQueue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                    self?.fetchFreshOnOpen()
+                bgQueue.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+                    guard let self, self.visiblePanels > 0 else { return }
+                    self.fetchFreshOnOpen()
                 }
             }
             if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
@@ -255,7 +254,13 @@ final class MonitorStore: ObservableObject {
         timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + 10, repeating: .seconds(10), leeway: .seconds(2))
-        t.setEventHandler { [weak self] in self?.reloadFiles() }
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            if self.visiblePanels > 0 {
+                self.fetchFreshOnOpen()
+            }
+            self.reloadFiles()
+        }
         t.resume()
         self.timer = t
     }
