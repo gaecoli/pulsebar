@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/model"
 )
 
 func TestBackupRecoveryOnCorruptState(t *testing.T) {

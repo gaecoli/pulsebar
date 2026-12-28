@@ -50,7 +50,7 @@ cask "pulsebar" do
   binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"
 
   zap trash: [
-    "~/.cache/mac-muse-exporter",
+    "~/.cache/pulsebar",
     "~/Library/Caches/PulseBar",
   ]
 end

@@ -1,6 +1,6 @@
 cask "pulsebar" do
-  version "1.2.2"
-  sha256 "d15faabd974d0d5a8b14d87e835c2fa1ec567d46036307136a8adf32bf5e2b10"
+  version "1.2.3"
+  sha256 "70125666c9b8354df3ec503376aeefcc00d5c0f91157bf4f659f8c6f22c18ffb"
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
@@ -14,7 +14,7 @@ cask "pulsebar" do
   binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"
 
   zap trash: [
-    "~/.cache/mac-muse-exporter",
+    "~/.cache/pulsebar",
     "~/Library/Caches/PulseBar",
   ]
 end

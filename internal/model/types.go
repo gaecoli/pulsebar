@@ -108,6 +108,7 @@ type NodeHourStat struct {
 type NodeLatency struct {
 	Name         string   `json:"name"`
 	Group        string   `json:"group"`
+	SwitchGroup  string   `json:"switch_group,omitempty"` // Real manual-selection group containing this node (never hardcoded)
 	OK           bool     `json:"ok"`
 	Level        string   `json:"level"` // green | orange | red
 	RTTMs        int      `json:"rtt_ms,omitempty"`

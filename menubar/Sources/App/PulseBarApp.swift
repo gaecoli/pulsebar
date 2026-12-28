@@ -392,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(docItem)
 
         let guardItem = NSMenuItem(
-            title: "自动守护 Claude/ChatGPT 时区",
+            title: "自动守护已勾选应用时区",
             action: #selector(menuToggleAutoGuard),
             keyEquivalent: ""
         )

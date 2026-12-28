@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"mac-muse-exporter/internal/cursor"
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/cursor"
+	"pulsebar/internal/model"
 )
 
 var readerPool = sync.Pool{
@@ -25,12 +25,23 @@ var readerPool = sync.Pool{
 	},
 }
 
+const maxWalkDepth = 5
+
 func shouldSkipDir(name string) bool {
 	switch name {
-	case "builtin", "scratch", "mcp", "tasks", ".git", "node_modules", "Cache", "Code Cache":
+	case "builtin", "scratch", "mcp", "tasks", "steps", ".git", "node_modules",
+		"Cache", "Code Cache", "GPUCache", ".user_uploaded", "artifacts", "media", "attachments", "tmp":
 		return true
 	}
 	return false
+}
+
+func exceedDepth(root, path string) bool {
+	if path == root {
+		return false
+	}
+	rel := strings.TrimPrefix(path, root)
+	return strings.Count(rel, string(os.PathSeparator)) > maxWalkDepth
 }
 
 type Engine struct {
@@ -77,7 +88,7 @@ func (e *Engine) WatchTargets(maxFiles int) []string {
 					return nil
 				}
 				if d.IsDir() {
-					if path != tgt.Root && shouldSkipDir(d.Name()) {
+					if path != tgt.Root && (shouldSkipDir(d.Name()) || exceedDepth(tgt.Root, path)) {
 						return filepath.SkipDir
 					}
 					return nil
@@ -213,7 +224,7 @@ func (e *Engine) scanDir(root, suffix string, fn lineHandler) bool {
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && shouldSkipDir(d.Name()) {
+			if path != root && (shouldSkipDir(d.Name()) || exceedDepth(root, path)) {
 				return filepath.SkipDir
 			}
 			return nil

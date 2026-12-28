@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"mac-muse-exporter/internal/collector"
-	_ "mac-muse-exporter/internal/collector/providers"
+	"pulsebar/internal/collector"
+	_ "pulsebar/internal/collector/providers"
 )
 
 // TestDifferentialStreamingAndRotation proves that arbitrary partial byte-chunk streaming writes,

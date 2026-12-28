@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/model"
 )
 
 var (

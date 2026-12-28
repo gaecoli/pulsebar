@@ -29,7 +29,7 @@ func AcquireInstanceLock(lockPath string) (*InstanceLock, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("another mac-muse-exporter instance is already running (%s): %w", lockPath, err)
+		return nil, fmt.Errorf("another pulsebar instance is already running (%s): %w", lockPath, err)
 	}
 	_ = f.Truncate(0)
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())

@@ -20,13 +20,13 @@ import (
 	"syscall"
 	"time"
 
-	"mac-muse-exporter/internal/collector"
-	_ "mac-muse-exporter/internal/collector/providers"
-	"mac-muse-exporter/internal/cursor"
-	"mac-muse-exporter/internal/host"
-	"mac-muse-exporter/internal/model"
-	"mac-muse-exporter/internal/sanitize"
-	"mac-muse-exporter/internal/watcher"
+	"pulsebar/internal/collector"
+	_ "pulsebar/internal/collector/providers"
+	"pulsebar/internal/cursor"
+	"pulsebar/internal/host"
+	"pulsebar/internal/model"
+	"pulsebar/internal/sanitize"
+	"pulsebar/internal/watcher"
 )
 
 type quotaSample struct {
@@ -655,7 +655,15 @@ func main() {
 	}
 	stPath := *stateFile
 	if stPath == "" {
-		stPath = filepath.Join(home, ".cache", "mac-muse-exporter", "state.json")
+		stPath = filepath.Join(home, ".cache", "pulsebar", "state.json")
+		// One-time seamless migration from legacy ~/.cache/mac-muse-exporter/state.json (zero token history lost)
+		if _, err := os.Stat(stPath); os.IsNotExist(err) {
+			legacy := filepath.Join(home, ".cache", "mac-muse-exporter", "state.json")
+			if data, err := os.ReadFile(legacy); err == nil {
+				_ = os.MkdirAll(filepath.Dir(stPath), 0o700)
+				_ = os.WriteFile(stPath, data, 0o600)
+			}
+		}
 	}
 	cacheDir := filepath.Dir(stPath)
 	outPath := *outFile
@@ -789,7 +797,7 @@ func main() {
 			IdleTimeout:       30 * time.Second,
 		}
 		go func() {
-			log.Printf("mac-muse-exporter HTTPS listening on https://%s", *tlsListen)
+			log.Printf("pulsebar HTTPS listening on https://%s", *tlsListen)
 			if err := httpsSrv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
 				log.Printf("https server error: %v", err)
 			}
@@ -811,7 +819,7 @@ func main() {
 		}
 	}()
 
-	log.Printf("mac-muse-exporter listening on http://%s (device=%s, state=%s)", *listen, *device, stPath)
+	log.Printf("pulsebar listening on http://%s (device=%s, state=%s)", *listen, *device, stPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http server: %v", err)
 	}

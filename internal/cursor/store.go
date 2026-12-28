@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/model"
 )
 
 // FileCursor tracks incremental read position, file entity identity, and bounded per-file dedupe state.

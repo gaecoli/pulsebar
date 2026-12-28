@@ -56,7 +56,12 @@ swift "$DIR/gen_icon.swift" \
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-# 4. Compile native SwiftUI Liquid Glass app
+# 4. Compile native SwiftUI Liquid Glass app (layered Sources/**/*.swift)
+SWIFT_SOURCES=()
+while IFS= read -r f; do
+  SWIFT_SOURCES+=("$f")
+done < <(find "$DIR/Sources" -name '*.swift' | sort)
+
 swiftc -O -whole-module-optimization \
   -parse-as-library \
   -target arm64-apple-macos13.0 \
@@ -64,7 +69,7 @@ swiftc -O -whole-module-optimization \
   -framework IOKit \
   -framework CoreAudio \
   -framework IOBluetooth \
-  "$DIR"/Sources/*.swift \
+  "${SWIFT_SOURCES[@]}" \
   -o "$BIN"
 
 # 5. Ad-hoc sign bundle cleanly so macOS Gatekeeper/LaunchServices recognize it consistently

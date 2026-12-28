@@ -25,7 +25,7 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 struct LiquidGlassCard<Content: View>: View {
     let pad: CGFloat
     let content: Content
-    init(padding: CGFloat = 9, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = DS.Padding.card, @ViewBuilder content: () -> Content) {
         self.pad = padding
         self.content = content()
     }
@@ -35,11 +35,11 @@ struct LiquidGlassCard<Content: View>: View {
             .padding(pad)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.50))
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    .fill(DS.Palette.cardFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [Color.white.opacity(0.42), Color.white.opacity(0.10), Color.white.opacity(0.22)],
@@ -66,12 +66,12 @@ struct CompactRingGauge: View {
         VStack(spacing: 3) {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.1), lineWidth: 4.5)
+                    .stroke(Color.primary.opacity(0.1), lineWidth: DS.Size.ringStroke)
                 Circle()
                     .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
                     .stroke(
                         AngularGradient(colors: colors, center: .center),
-                        style: StrokeStyle(lineWidth: 4.5, lineCap: .round)
+                        style: StrokeStyle(lineWidth: DS.Size.ringStroke, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
                     .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 3)
@@ -110,7 +110,7 @@ struct CompactRingGauge: View {
                     }
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: DS.Size.ringGauge, height: DS.Size.ringGauge)
 
             VStack(spacing: 0.5) {
                 Text(title)

@@ -3,8 +3,8 @@ package providers
 import (
 	"testing"
 
-	"mac-muse-exporter/internal/collector"
-	"mac-muse-exporter/internal/cursor"
+	"pulsebar/internal/collector"
+	"pulsebar/internal/cursor"
 )
 
 func TestProvidersRegistered(t *testing.T) {

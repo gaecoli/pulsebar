@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"mac-muse-exporter/internal/collector"
-	"mac-muse-exporter/internal/cursor"
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/collector"
+	"pulsebar/internal/cursor"
+	"pulsebar/internal/model"
 )
 
 func init() {

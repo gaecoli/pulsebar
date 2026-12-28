@@ -25,10 +25,10 @@ final class MonitorStore: ObservableObject {
     @Published var nativeMemUsedPct: Double?
     @Published var nativeMemUsedGB: Double?
 
-    // Previous Mach CPU tick counters for exact Activity Monitor CPU% delta (zero subprocesses)
-    private var prevCPUTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
+    private let machService = MachMetricsService()
 
     private var lastUpdateCheck: Date = .distantPast
+    private var lastOpenRefresh: Date = .distantPast
     // Zero-disk-footprint ephemeral URLSession: prevents URLSession.shared from growing Cache.db-wal / httpstorages.sqlite-wal on disk.
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -78,7 +78,7 @@ final class MonitorStore: ObservableObject {
 
     private init() {
         self.cacheDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/mac-muse-exporter", isDirectory: true)
+            .appendingPathComponent(".cache/pulsebar", isDirectory: true)
         ensureDaemonRunning()
         reloadFiles()
         startUpdateScheduler()
@@ -128,7 +128,7 @@ final class MonitorStore: ObservableObject {
             let bundled = execURL.deletingLastPathComponent().appendingPathComponent("pulsebar-daemon").path
             if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
         }
-        for p in ["/opt/homebrew/bin/pulsebar", "/opt/homebrew/bin/mac-muse-exporter", "/usr/local/bin/pulsebar"] {
+        for p in ["/opt/homebrew/bin/pulsebar", "/usr/local/bin/pulsebar"] {
             if FileManager.default.isExecutableFile(atPath: p) { return p }
         }
         return "/opt/homebrew/bin/pulsebar"
@@ -175,6 +175,13 @@ final class MonitorStore: ObservableObject {
         if visible {
             visiblePanels += 1
             reloadFiles()
+            let needInstantFetch = (live == nil)
+                || ((live?.host.topProcs ?? []).isEmpty)
+                || Date().timeIntervalSince(lastOpenRefresh) >= 12
+            if needInstantFetch {
+                lastOpenRefresh = Date()
+                fetchFreshOnOpen()
+            }
             if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
                 checkForUpdates(manual: false)
             }
@@ -182,6 +189,33 @@ final class MonitorStore: ObservableObject {
             visiblePanels = max(0, visiblePanels - 1)
         }
         updateTimerLifecycle()
+    }
+
+    // Immediate non-blocking HTTP refresh on panel open so net speed, active agents & top processes appear instantly (< 200ms).
+    private func fetchFreshOnOpen() {
+        guard let sumURL = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1"),
+              let liveURL = URL(string: "http://127.0.0.1:9199/api/v1/live") else { return }
+        var sReq = URLRequest(url: sumURL, timeoutInterval: 4)
+        sReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        httpSession.dataTask(with: sReq) { [weak self] data, _, _ in
+            guard let self else { return }
+            let decoder = JSONDecoder()
+            if let d = data, let parsedSum = try? decoder.decode(SummarySnapshot.self, from: d) {
+                DispatchQueue.main.async {
+                    self.summary = parsedSum
+                }
+            }
+            var lReq = URLRequest(url: liveURL, timeoutInterval: 3)
+            lReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            self.httpSession.dataTask(with: lReq) { [weak self] lData, _, _ in
+                guard let self, let ld = lData, let parsedLive = try? decoder.decode(LiveSnapshot.self, from: ld) else { return }
+                DispatchQueue.main.async {
+                    self.live = parsedLive
+                    self.appendNetPoint(rx: parsedLive.host.netRxKBps, tx: parsedLive.host.netTxKBps)
+                    AppDelegate.sharedDelegate?.refreshStatusItemBadge()
+                }
+            }.resume()
+        }.resume()
     }
 
     private func updateTimerLifecycle() {
@@ -241,31 +275,20 @@ final class MonitorStore: ObservableObject {
                 newSum = parsed
             }
 
-            // Read macOS Finder/System Settings exact available disk (includes APFS purgeable space)
-            var fFree: Double?
-            var fPct: Double?
-            if let rv = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
-               let tot = rv.volumeTotalCapacity, tot > 0,
-               let avail = rv.volumeAvailableCapacityForImportantUsage, avail >= 0 {
-                let totGB = Double(tot) / 1_000_000_000.0
-                let avGB = Double(avail) / 1_000_000_000.0
-                fFree = avGB
-                fPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
-            }
+            // Read exact macOS Activity Monitor CPU%, Memory% & Finder APFS disk via MachMetricsService (~0.01ms, zero forks)
+            let disk = self.machService.sampleFinderDisk()
+            let machCPU = self.machService.sampleCPUPercent()
+            let machMem = self.machService.sampleMemory()
 
-            // Read exact macOS Activity Monitor CPU% & Memory% via native Mach kernel calls (~0.01ms, zero forks)
-            let machCPU = self.sampleMachCPUPercent()
-            let machMem = self.sampleMachMemory()
-
-            if newLive != nil || newSum != nil || fFree != nil || machCPU != nil || machMem != nil {
+            if newLive != nil || newSum != nil || disk != nil || machCPU != nil || machMem != nil {
                 DispatchQueue.main.async {
-                    if let ff = fFree, let fp = fPct {
-                        self.finderDiskFreeGB = ff
-                        self.finderDiskUsedPct = fp
+                    if let d = disk {
+                        self.finderDiskFreeGB = d.freeGB
+                        self.finderDiskUsedPct = d.usedPct
                     }
                     if let c = machCPU { self.nativeCPUUsedPct = c }
                     if let m = machMem {
-                        self.nativeMemUsedPct = m.pct
+                        self.nativeMemUsedPct = m.usedPct
                         self.nativeMemUsedGB = m.usedGB
                     }
                     if let l = newLive {
@@ -279,60 +302,6 @@ final class MonitorStore: ObservableObject {
                 }
             }
         }
-    }
-
-    // Native Mach host_processor_info delta: matches macOS Activity Monitor CPU% (user + sys + nice)
-    private func sampleMachCPUPercent() -> Double? {
-        var cpuCount: natural_t = 0
-        var cpuInfo: processor_info_array_t?
-        var numCPUInfo: mach_msg_type_number_t = 0
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &numCPUInfo)
-        guard kr == KERN_SUCCESS, let info = cpuInfo else { return nil }
-        defer {
-            let size = vm_size_t(numCPUInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
-            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
-        }
-        var u: UInt64 = 0, s: UInt64 = 0, i: UInt64 = 0, n: UInt64 = 0
-        let stride = Int(CPU_STATE_MAX)
-        for core in 0..<Int(cpuCount) {
-            let base = core * stride
-            u += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_USER)]))
-            s += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_SYSTEM)]))
-            i += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_IDLE)]))
-            n += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_NICE)]))
-        }
-        defer { prevCPUTicks = (u, s, i, n) }
-        guard let prev = prevCPUTicks else { return nil }
-        let du = u >= prev.user ? u - prev.user : 0
-        let ds = s >= prev.sys ? s - prev.sys : 0
-        let di = i >= prev.idle ? i - prev.idle : 0
-        let dn = n >= prev.nice ? n - prev.nice : 0
-        let total = du + ds + di + dn
-        guard total > 0 else { return nil }
-        return min(100, max(0, Double(du + ds + dn) * 100.0 / Double(total)))
-    }
-
-    // Native Mach host_statistics64: matches macOS Activity Monitor "Memory Used"
-    // = App Memory (internal - purgeable) + Wired + Compressed
-    private func sampleMachMemory() -> (usedGB: Double, pct: Double)? {
-        var vm = vm_statistics64()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
-        let kr = withUnsafeMutablePointer(to: &vm) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { iptr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, iptr, &count)
-            }
-        }
-        guard kr == KERN_SUCCESS else { return nil }
-        let pageSize = UInt64(vm_kernel_page_size)
-        let totalBytes = ProcessInfo.processInfo.physicalMemory
-        guard totalBytes > 0 else { return nil }
-        let internalPages = UInt64(vm.internal_page_count)
-        let purgeablePages = UInt64(vm.purgeable_count)
-        let appPages = internalPages >= purgeablePages ? (internalPages - purgeablePages) : 0
-        let usedBytes = (appPages + UInt64(vm.wire_count) + UInt64(vm.compressor_page_count)) * pageSize
-        let usedGB = Double(usedBytes) / (1024.0 * 1024.0 * 1024.0)
-        let pct = min(100, max(0, Double(usedBytes) * 100.0 / Double(totalBytes)))
-        return (usedGB, pct)
     }
 
     private func appendNetPoint(rx: Double, tx: Double) {
@@ -355,22 +324,40 @@ final class MonitorStore: ObservableObject {
     func triggerRefresh() {
         guard !isRefreshing else { return }
         isRefreshing = true
-        guard let url = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1") else {
+        lastOpenRefresh = Date()
+        guard let url = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1"),
+              let liveURL = URL(string: "http://127.0.0.1:9199/api/v1/live") else {
             isRefreshing = false
             return
         }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 4
-        httpSession.dataTask(with: req) { [weak self] _, _, _ in
+        var req = URLRequest(url: url, timeoutInterval: 4)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        httpSession.dataTask(with: req) { [weak self] data, _, _ in
             guard let self else { return }
-            self.bgQueue.async {
-                self.lastLiveHash = ""
-                self.lastSummaryHash = ""
-                self.reloadFiles()
-                DispatchQueue.main.async { self.isRefreshing = false }
+            let decoder = JSONDecoder()
+            if let d = data, let parsed = try? decoder.decode(SummarySnapshot.self, from: d) {
+                DispatchQueue.main.async { self.summary = parsed }
             }
-            self.bgQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                self?.reloadFiles()
+            self.httpSession.dataTask(with: URLRequest(url: liveURL, timeoutInterval: 3)) { [weak self] lData, _, _ in
+                guard let self else { return }
+                if let ld = lData, let parsedLive = try? decoder.decode(LiveSnapshot.self, from: ld) {
+                    DispatchQueue.main.async {
+                        self.live = parsedLive
+                        self.appendNetPoint(rx: parsedLive.host.netRxKBps, tx: parsedLive.host.netTxKBps)
+                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
+                        self.isRefreshing = false
+                    }
+                } else {
+                    DispatchQueue.main.async { self.isRefreshing = false }
+                }
+            }.resume()
+            // Stage 2: reload async Surge/Quota results once background probes finish
+            self.bgQueue.asyncAfter(deadline: .now() + 2.8) { [weak self] in
+                guard let self, let sURL = URL(string: "http://127.0.0.1:9199/api/v1/summary") else { return }
+                self.httpSession.dataTask(with: URLRequest(url: sURL, timeoutInterval: 3)) { [weak self] d2, _, _ in
+                    guard let self, let d2, let parsed2 = try? JSONDecoder().decode(SummarySnapshot.self, from: d2) else { return }
+                    DispatchQueue.main.async { self.summary = parsed2 }
+                }.resume()
             }
         }.resume()
     }
@@ -447,20 +434,13 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 2: Switch Surge policy group exit node (supports both custom & generic Surge profiles)
+    // Quick Action 2: Dynamically switch Surge exit node using the real manual-selection group discovered from Surge's policy graph.
     func switchSurgeNode(_ node: NodeLatency) {
-        let targetGroup: String
-        if node.group == "US自动" {
-            targetGroup = "US家宽"
-        } else if node.group == "TW自动" {
-            targetGroup = "TW家宽"
-        } else if let sel = summary?.network?.selected, sel["Proxies"] != nil {
-            targetGroup = "Proxies"
-        } else if let sel = summary?.network?.selected, sel["Proxy"] != nil {
-            targetGroup = "Proxy"
-        } else {
-            targetGroup = node.group
-        }
+        let targetGroup: String = {
+            if let sw = node.switchGroup, !sw.isEmpty { return sw }
+            if let firstSel = summary?.network?.selected?.keys.sorted().first { return firstSel }
+            return node.group
+        }()
         bgQueue.async { [weak self] in
             guard let self else { return }
             let (code, _) = self.runQuickProcess(
@@ -720,19 +700,49 @@ final class MonitorStore: ObservableObject {
         let appPath: String
     }
 
+    private var cachedApps: [AIAppOption] = []
+    private var lastAppsScan: Date = .distantPast
+
+    // Dynamically discovers installed apps from /Applications and ~/Applications (cached 60s, zero hardcoded app list).
+    // Checked/guarded apps sort first, followed by currently running apps, then alphabetical.
     var availableAIApps: [AIAppOption] {
-        let candidates: [AIAppOption] = [
-            AIAppOption(id: "orca", name: "Orca", bundleID: "com.stablyai.orca", appPath: "/Applications/Orca.app"),
-            AIAppOption(id: "cindy", name: "Cindy", bundleID: "com.xd.cindy", appPath: "/Applications/Cindy.app"),
-            AIAppOption(id: "claude", name: "Claude", bundleID: "com.anthropic.claudefordesktop", appPath: "/Applications/Claude.app"),
-            AIAppOption(id: "chatgpt", name: "ChatGPT", bundleID: "com.openai.chat", appPath: "/Applications/ChatGPT.app"),
-            AIAppOption(id: "antigravity", name: "Antigravity", bundleID: "com.google.antigravity", appPath: "/Applications/Antigravity.app"),
-            AIAppOption(id: "cursor", name: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", appPath: "/Applications/Cursor.app"),
-            AIAppOption(id: "windsurf", name: "Windsurf", bundleID: "com.exafunction.windsurf", appPath: "/Applications/Windsurf.app"),
-            AIAppOption(id: "cmux", name: "cmux", bundleID: "com.cmuxterm.app", appPath: "/Applications/cmux.app"),
-            AIAppOption(id: "iterm", name: "iTerm", bundleID: "com.googlecode.iterm2", appPath: "/Applications/iTerm.app")
-        ]
-        return candidates.filter { FileManager.default.fileExists(atPath: $0.appPath) }
+        if !cachedApps.isEmpty && Date().timeIntervalSince(lastAppsScan) < 60 {
+            return cachedApps
+        }
+        let fm = FileManager.default
+        let dirs = ["/Applications", (NSHomeDirectory() as NSString).appendingPathComponent("Applications")]
+        var found: [AIAppOption] = []
+        var seenBID = Set<String>()
+        let selfBID = Bundle.main.bundleIdentifier ?? "dev.gaecoli.pulsebar"
+
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items where item.hasSuffix(".app") {
+                let appPath = (dir as NSString).appendingPathComponent(item)
+                let plistPath = (appPath as NSString).appendingPathComponent("Contents/Info.plist")
+                guard let dict = NSDictionary(contentsOfFile: plistPath),
+                      let bid = dict["CFBundleIdentifier"] as? String,
+                      !bid.isEmpty, bid != selfBID,
+                      seenBID.insert(bid).inserted else { continue }
+                let rawName = (dict["CFBundleDisplayName"] as? String)
+                    ?? (dict["CFBundleName"] as? String)
+                    ?? String(item.dropLast(4))
+                found.append(AIAppOption(id: bid, name: rawName, bundleID: bid, appPath: appPath))
+            }
+        }
+
+        let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let guarded = autoGuardedBundleIDs
+        found.sort { a, b in
+            let ga = guarded.contains(a.bundleID), gb = guarded.contains(b.bundleID)
+            if ga != gb { return ga }
+            let ra = runningBIDs.contains(a.bundleID), rb = runningBIDs.contains(b.bundleID)
+            if ra != rb { return ra }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+        cachedApps = found
+        lastAppsScan = Date()
+        return found
     }
 
     func isAppRunning(_ app: AIAppOption) -> Bool {

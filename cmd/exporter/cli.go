@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"mac-muse-exporter/internal/cursor"
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/cursor"
+	"pulsebar/internal/model"
 )
 
 func runSubcommand(cmd string) bool {
@@ -21,7 +21,7 @@ func runSubcommand(cmd string) bool {
 		fmt.Fprintf(os.Stderr, "cannot determine home dir: %v\n", err)
 		os.Exit(1)
 	}
-	cacheDir := filepath.Join(home, ".cache", "mac-muse-exporter")
+	cacheDir := filepath.Join(home, ".cache", "pulsebar")
 	switch cmd {
 	case "status":
 		runStatus(cacheDir)
@@ -41,13 +41,13 @@ func runSubcommand(cmd string) bool {
 }
 
 func printUsage() {
-	fmt.Print(`mac-muse-exporter - Local-First AI & Host Telemetry Agent
+	fmt.Print(`pulsebar - Local-First AI & Host Telemetry Agent
 
 Usage:
-  mac-muse-exporter [flags]         Run daemon (default: 127.0.0.1:9199)
-  mac-muse-exporter status          Show live host, AI tokens, quotas & Surge summary
-  mac-muse-exporter doctor          Run read-only health, permission & integrity diagnostics
-  mac-muse-exporter report          Generate a 7-day Markdown summary for Muse/notes
+  pulsebar [flags]         Run daemon (default: 127.0.0.1:9199)
+  pulsebar status          Show live host, AI tokens, quotas & Surge summary
+  pulsebar doctor          Run read-only health, permission & integrity diagnostics
+  pulsebar report          Generate a 7-day Markdown summary
 `)
 }
 
@@ -139,8 +139,11 @@ func runStatus(cacheDir string) {
 	}
 
 	if hasDetail && detail.Network != nil && len(detail.Network.Nodes) > 0 {
-		fmt.Printf("\n━━━ Surge Network (active TW=%s, US=%s) ━━━\n",
-			detail.Network.Groups["TW自动"], detail.Network.Groups["US自动"])
+		activeSummary := "active"
+		if detail.Network.AIExitTZ != nil && detail.Network.AIExitTZ.Node != "" {
+			activeSummary = fmt.Sprintf("AI=%s (%s)", detail.Network.AIExitTZ.Node, detail.Network.AIExitTZ.TZ)
+		}
+		fmt.Printf("\n━━━ Surge Network (%s) ━━━\n", activeSummary)
 		for _, n := range detail.Network.Nodes {
 			dot := "🟢"
 			if n.Level == "orange" {

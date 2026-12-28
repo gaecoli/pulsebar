@@ -243,6 +243,7 @@ struct NodeLatency: Decodable, Identifiable {
     var id: String { name }
     let name: String
     let group: String
+    let switchGroup: String?
     let ok: Bool
     let level: String
     let rttMs: Int?
@@ -253,6 +254,7 @@ struct NodeLatency: Decodable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case name, group, ok, level, error
+        case switchGroup = "switch_group"
         case rttMs = "rtt_ms"
         case tcpMs = "tcp_ms"
         case slots24h = "slots_24h"

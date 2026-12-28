@@ -1,8 +1,8 @@
 package collector
 
 import (
-	"mac-muse-exporter/internal/cursor"
-	"mac-muse-exporter/internal/model"
+	"pulsebar/internal/cursor"
+	"pulsebar/internal/model"
 )
 
 // ScanTarget describes a directory root and filename suffix a provider watches.

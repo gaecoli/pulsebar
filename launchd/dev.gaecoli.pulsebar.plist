@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.peter.pulsebar</string>
+  <string>dev.gaecoli.pulsebar</string>
   <key>ProgramArguments</key>
   <array>
     <string>/Applications/PulseBar.app/Contents/MacOS/PulseBar</string>
