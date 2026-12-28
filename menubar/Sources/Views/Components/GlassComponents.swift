@@ -74,8 +74,7 @@ struct CompactRingGauge: View {
                         style: StrokeStyle(lineWidth: DS.Size.ringStroke, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: colors.last?.opacity(0.35) ?? .clear, radius: 3)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.82), value: pct)
+                    .animation(.easeOut(duration: 0.25), value: pct)
 
                 if isACPower {
                     HStack(spacing: 1) {
@@ -85,7 +84,6 @@ struct CompactRingGauge: View {
                         Image(systemName: "bolt.fill")
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(.yellow)
-                            .shadow(color: Color.yellow.opacity(0.45), radius: 2.5)
                         Image(systemName: "powerplug.fill")
                             .font(.system(size: 8.5, weight: .semibold))
                             .scaleEffect(x: -1, y: 1)

@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 extension PopoverView {
     // MARK: - Tab 2: AI 算力
@@ -99,54 +98,47 @@ extension PopoverView {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Chart(days) { d in
-                    let isHov = hoveredDay?.shortDate == d.shortDate
-                    BarMark(
-                        x: .value("日期", d.shortDate),
-                        y: .value("M", Double(d.total.total) / 1_000_000.0)
-                    )
-                    .foregroundStyle(
-                        isHov
-                        ? LinearGradient(colors: [.white, .cyan], startPoint: .bottom, endPoint: .top)
-                        : LinearGradient(colors: [.mint.opacity(0.85), .cyan, .blue], startPoint: .bottom, endPoint: .top)
-                    )
-                    .opacity(hoveredDay == nil || isHov ? 1.0 : 0.45)
-                    .cornerRadius(range == .d7 ? 6 : 3)
-                }
-                .chartXAxis {
-                    if range == .d7 {
-                        AxisMarks(values: .automatic) { _ in AxisValueLabel().font(.system(size: 9, design: .monospaced)) }
-                    } else {
-                        AxisMarks(values: .stride(by: 6)) { _ in AxisValueLabel().font(.system(size: 9, design: .monospaced)) }
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { val in
-                        AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
-                        AxisValueLabel {
-                            if let v = val.as(Double.self) {
-                                Text(String(format: "%.0fM", v)).font(.system(size: 9, design: .monospaced))
+                // Pure SwiftUI bar chart (zero Charts.framework overhead)
+                let maxTot = max(1.0, days.map { Double($0.total.total) }.max() ?? 1.0)
+                VStack(spacing: 4) {
+                    GeometryReader { geo in
+                        let barH = max(geo.size.height, 1)
+                        HStack(alignment: .bottom, spacing: range == .d7 ? 6 : 2) {
+                            ForEach(days) { d in
+                                let isHov = hoveredDay?.shortDate == d.shortDate
+                                let frac = CGFloat(Double(d.total.total) / maxTot)
+                                RoundedRectangle(cornerRadius: range == .d7 ? 5 : 2, style: .continuous)
+                                    .fill(
+                                        isHov
+                                        ? LinearGradient(colors: [.blue, .cyan], startPoint: .bottom, endPoint: .top)
+                                        : LinearGradient(colors: [Color.green.opacity(0.8), Color.blue.opacity(0.9)], startPoint: .bottom, endPoint: .top)
+                                    )
+                                    .opacity(hoveredDay == nil || isHov ? 1.0 : 0.42)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: max(2, frac * barH))
+                                    .onHover { inside in
+                                        hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
+                                    }
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     }
-                }
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle().fill(.clear).contentShape(Rectangle())
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active(let loc):
-                                    let origin = geo[proxy.plotAreaFrame].origin
-                                    if let dt: String = proxy.value(atX: loc.x - origin.x), hoveredDayDate != dt {
-                                        withAnimation(.easeOut(duration: 0.1)) { hoveredDayDate = dt }
-                                    }
-                                case .ended:
-                                    withAnimation(.easeOut(duration: 0.15)) { hoveredDayDate = nil }
-                                }
+                    .frame(height: 96)
+
+                    if !days.isEmpty {
+                        HStack {
+                            Text(days.first?.shortDate ?? "")
+                            Spacer()
+                            if days.count > 2 {
+                                Text(days[days.count / 2].shortDate)
+                                Spacer()
                             }
+                            Text(days.last?.shortDate ?? "")
+                        }
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
                     }
                 }
-                .frame(height: 120)
             }
         }
     }

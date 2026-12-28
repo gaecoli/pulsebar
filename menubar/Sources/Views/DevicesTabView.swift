@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 extension PopoverView {
     // MARK: - Tab 4: 设备（显示器亮度 / 音频输出 / 蓝牙外设 / 热状态）

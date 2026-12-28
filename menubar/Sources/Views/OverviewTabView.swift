@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 extension PopoverView {
     // MARK: - Tab 1: 概览
@@ -120,64 +119,87 @@ extension PopoverView {
                             .contentTransition(.numericText())
                         }
 
-                        Chart(store.netSeries) { pt in
-                            AreaMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(
-                                    LinearGradient(colors: [Color.green.opacity(0.32), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom)
-                                )
-                            LineMark(x: .value("T", pt.id), y: .value("↓", pt.rx))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(.green)
-                                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                            LineMark(x: .value("T", pt.id), y: .value("↑", pt.tx))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(.blue.opacity(0.85))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 2]))
+                        // Pure SwiftUI Path sparkline (zero Charts.framework / MetalPerformanceShaders overhead)
+                        GeometryReader { geo in
+                            let series = store.netSeries
+                            let w = max(geo.size.width, 1)
+                            let hgt = max(geo.size.height, 1)
+                            let maxVal = max(10.0, series.reduce(0.0) { max($0, max($1.rx, $1.tx)) } * 1.15)
+                            let count = max(series.count, 2)
+                            let xAt: (Int) -> CGFloat = { i in
+                                count > 1 ? CGFloat(i) / CGFloat(count - 1) * w : w
+                            }
+                            let yAt: (Double) -> CGFloat = { v in
+                                hgt - CGFloat(min(max(v / maxVal, 0), 1)) * (hgt - 4) - 2
+                            }
 
-                            if let hp = hoveredPt, hp.id == pt.id {
-                                RuleMark(x: .value("T", hp.id))
-                                    .foregroundStyle(Color.primary.opacity(0.4))
-                                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                                PointMark(x: .value("T", hp.id), y: .value("↓", hp.rx))
-                                    .foregroundStyle(.green)
-                                    .symbolSize(42)
-                                PointMark(x: .value("T", hp.id), y: .value("↑", hp.tx))
-                                    .foregroundStyle(.blue)
-                                    .symbolSize(30)
-                            }
-                        }
-                        .chartXAxis(.hidden)
-                        .chartYAxis {
-                            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { val in
-                                AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
-                                AxisValueLabel {
-                                    if let v = val.as(Double.self) {
-                                        Text(fmtSpeedShort(v)).font(.system(size: 8.5, design: .monospaced))
-                                    }
+                            ZStack(alignment: .topLeading) {
+                                // Subtle horizontal guides
+                                Path { p in
+                                    p.move(to: CGPoint(x: 0, y: hgt * 0.5))
+                                    p.addLine(to: CGPoint(x: w, y: hgt * 0.5))
                                 }
-                            }
-                        }
-                        .chartOverlay { proxy in
-                            GeometryReader { geo in
-                                Rectangle().fill(.clear).contentShape(Rectangle())
-                                    .onContinuousHover { phase in
-                                        switch phase {
-                                        case .active(let loc):
-                                            let series = store.netSeries
-                                            guard !series.isEmpty else { return }
-                                            let plotFrame = geo[proxy.plotAreaFrame]
-                                            let width = max(plotFrame.width, 1)
-                                            let relX = min(max((loc.x - plotFrame.origin.x) / width, 0), 1)
-                                            let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
-                                            let targetID = series[idx].id
-                                            if hoveredNetID != targetID {
-                                                hoveredNetID = targetID
-                                            }
-                                        case .ended:
-                                            hoveredNetID = nil
+                                .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
+
+                                if series.count >= 2 {
+                                    // Download area fill
+                                    Path { p in
+                                        p.move(to: CGPoint(x: xAt(0), y: hgt))
+                                        for (i, pt) in series.enumerated() {
+                                            p.addLine(to: CGPoint(x: xAt(i), y: yAt(pt.rx)))
+                                        }
+                                        p.addLine(to: CGPoint(x: xAt(series.count - 1), y: hgt))
+                                        p.closeSubpath()
+                                    }
+                                    .fill(LinearGradient(colors: [Color.green.opacity(0.28), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+
+                                    // Download stroke
+                                    Path { p in
+                                        for (i, pt) in series.enumerated() {
+                                            let ptCG = CGPoint(x: xAt(i), y: yAt(pt.rx))
+                                            if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
                                         }
                                     }
+                                    .stroke(Color.green, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+
+                                    // Upload dashed stroke
+                                    Path { p in
+                                        for (i, pt) in series.enumerated() {
+                                            let ptCG = CGPoint(x: xAt(i), y: yAt(pt.tx))
+                                            if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
+                                        }
+                                    }
+                                    .stroke(Color.blue.opacity(0.85), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2]))
+
+                                    if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
+                                        let hx = xAt(hi)
+                                        Path { p in
+                                            p.move(to: CGPoint(x: hx, y: 0))
+                                            p.addLine(to: CGPoint(x: hx, y: hgt))
+                                        }
+                                        .stroke(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                        Circle().fill(Color.green).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
+                                        Circle().fill(Color.blue).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
+                                    }
+                                }
+
+                                Text(fmtSpeedShort(maxVal))
+                                    .font(.system(size: 8, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 2)
+                            }
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let loc):
+                                    guard !series.isEmpty else { return }
+                                    let relX = min(max(loc.x / w, 0), 1)
+                                    let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
+                                    let targetID = series[idx].id
+                                    if hoveredNetID != targetID { hoveredNetID = targetID }
+                                case .ended:
+                                    hoveredNetID = nil
+                                }
                             }
                         }
                         .frame(height: 42)

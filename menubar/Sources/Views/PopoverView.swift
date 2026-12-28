@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import Charts
 
 // MARK: - Main Liquid Glass Dashboard
 
@@ -110,7 +109,6 @@ struct PopoverView: View {
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
-                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
                     .padding(.bottom, 42)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -337,7 +335,6 @@ struct PopoverView: View {
                             Capsule()
                                 .fill(Color.white.opacity(0.22))
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
-                                .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
                                 .matchedGeometryEffect(id: "activeTab", in: tabNS)
                         }
                     }
