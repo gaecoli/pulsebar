@@ -16,8 +16,9 @@ test:
 
 install-menubar: build-menubar
 	launchctl bootout gui/$$(id -u)/com.peter.muse-monitor 2>/dev/null || true
+	launchctl bootout gui/$$(id -u)/com.peter.muse-exporter 2>/dev/null || true
 	launchctl bootout gui/$$(id -u)/com.peter.pulsebar 2>/dev/null || true
-	rm -f ~/Library/LaunchAgents/com.peter.muse-monitor.plist ~/Library/LaunchAgents/com.peter.pulsebar.plist
+	rm -f ~/Library/LaunchAgents/com.peter.muse-monitor.plist ~/Library/LaunchAgents/com.peter.muse-exporter.plist ~/Library/LaunchAgents/com.peter.pulsebar.plist
 	rm -rf /Applications/MuseMonitor.app /Applications/PulseBar.app
 	cp -R menubar/build/PulseBar.app /Applications/PulseBar.app
 	cp launchd/dev.gaecoli.pulsebar.plist ~/Library/LaunchAgents/dev.gaecoli.pulsebar.plist

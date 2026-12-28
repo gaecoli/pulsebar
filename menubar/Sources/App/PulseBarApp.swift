@@ -538,7 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
-    // Releasing contentViewController + panel + global click monitor on hide frees SwiftUI/Charts Metal caches immediately (0% CPU when closed).
+    // Releasing contentViewController + panel + global click monitor on hide frees SwiftUI/Metal caches immediately (0% CPU when closed).
     func hidePanel() {
         if let mon = outsideClickMonitor {
             NSEvent.removeMonitor(mon)
@@ -548,6 +548,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.orderOut(nil)
         p.contentViewController = nil
         self.panel = nil
+        // Ask Darwin libmalloc to return freed SwiftUI/AppKit pages back to the OS immediately.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     func togglePanel() {
