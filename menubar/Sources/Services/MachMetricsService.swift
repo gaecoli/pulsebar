@@ -15,6 +15,8 @@ final class MachMetricsService {
     }
 
     private var prevCPUTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
+    private var cachedDisk: DiskSample?
+    private var lastDiskAt: Date = .distantPast
 
     // Matches macOS Activity Monitor CPU% (user + sys + nice delta across all cores).
     func sampleCPUPercent() -> Double? {
@@ -70,15 +72,22 @@ final class MachMetricsService {
     }
 
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).
-    func sampleFinderDisk() -> DiskSample? {
+    // Cached for 60s because `volumeAvailableCapacityForImportantUsageKey` triggers a `cachedelete` XPC RPC.
+    func sampleFinderDisk(force: Bool = false) -> DiskSample? {
+        if !force, let c = cachedDisk, Date().timeIntervalSince(lastDiskAt) < 60 {
+            return c
+        }
         guard let rv = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
               let tot = rv.volumeTotalCapacity, tot > 0,
               let avail = rv.volumeAvailableCapacityForImportantUsage, avail >= 0 else {
-            return nil
+            return cachedDisk
         }
         let totGB = Double(tot) / 1_000_000_000.0
         let avGB = Double(avail) / 1_000_000_000.0
         let usedPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
-        return DiskSample(freeGB: avGB, usedPct: usedPct)
+        let sample = DiskSample(freeGB: avGB, usedPct: usedPct)
+        cachedDisk = sample
+        lastDiskAt = Date()
+        return sample
     }
 }

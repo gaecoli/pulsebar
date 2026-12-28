@@ -69,6 +69,8 @@ swiftc -O -whole-module-optimization \
   -framework IOKit \
   -framework CoreAudio \
   -framework IOBluetooth \
+  -framework Network \
+  -framework CryptoKit \
   "${SWIFT_SOURCES[@]}" \
   -o "$BIN"
 

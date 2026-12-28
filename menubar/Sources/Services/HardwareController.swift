@@ -58,8 +58,12 @@ final class HardwareController: ObservableObject {
 
     @Published var displays: [DisplayItem] = []
     @Published var audioOutputs: [AudioOutputItem] = []
+    @Published var audioInputs: [AudioOutputItem] = []
+    @Published var lockedInputName: String? = UserDefaults.standard.string(forKey: "PulseBarLockedAudioInputName")
     @Published var btBatteries: [BTPeripheralItem] = []
     @Published var thermalState: ProcessInfo.ThermalState = .nominal
+
+    private var audioInputListenerInstalled = false
 
     var hasExternalDisplay: Bool {
         displays.contains { !$0.isBuiltIn }
@@ -119,13 +123,18 @@ final class HardwareController: ObservableObject {
                 self.ddcCapsCache.removeAll()
             }
             let disps = self.probeDisplays(screenNames: screenNames)
-            let audios = self.probeAudioOutputs()
+            let audios = self.probeAudioDevices(scope: kAudioDevicePropertyScopeOutput)
+            let inputs = self.probeAudioDevices(scope: kAudioDevicePropertyScopeInput)
             let bts = self.probeBluetoothBatteries()
             DispatchQueue.main.async {
                 self.thermalState = thermal
                 self.displays = disps
                 self.audioOutputs = audios
+                self.audioInputs = inputs
                 self.btBatteries = bts
+                if self.lockedInputName != nil {
+                    self.installAudioInputLockIfNeeded()
+                }
             }
         }
     }
@@ -519,13 +528,16 @@ final class HardwareController: ObservableObject {
         }
     }
 
-    // MARK: - CoreAudio Output Switcher
+    // MARK: - CoreAudio Output Switcher & Anti-HFP Input Lock (Event-Driven, Zero Polling)
 
-    private func probeAudioOutputs() -> [AudioOutputItem] {
+    private func probeAudioDevices(scope: AudioObjectPropertyScope) -> [AudioOutputItem] {
+        let defaultSel: AudioObjectPropertySelector = (scope == kAudioDevicePropertyScopeOutput)
+            ? kAudioHardwarePropertyDefaultOutputDevice
+            : kAudioHardwarePropertyDefaultInputDevice
         var defaultID = AudioDeviceID(0)
         var defaultSize = UInt32(MemoryLayout<AudioDeviceID>.size)
         var defaultAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mSelector: defaultSel,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -546,12 +558,11 @@ final class HardwareController: ObservableObject {
             return []
         }
 
-        var outputs: [AudioOutputItem] = []
+        var items: [AudioOutputItem] = []
         for id in deviceIDs {
-            // Check output stream count
             var streamAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyStreamConfiguration,
-                mScope: kAudioDevicePropertyScopeOutput,
+                mScope: scope,
                 mElement: kAudioObjectPropertyElementMain
             )
             var streamSize: UInt32 = 0
@@ -560,12 +571,10 @@ final class HardwareController: ObservableObject {
             defer { rawPtr.deallocate() }
             guard AudioObjectGetPropertyData(id, &streamAddr, 0, nil, &streamSize, rawPtr) == noErr else { continue }
             let bufList = rawPtr.assumingMemoryBound(to: AudioBufferList.self)
-            var outChannels: UInt32 = 0
-            let buffers = UnsafeMutableAudioBufferListPointer(bufList)
-            for b in buffers { outChannels += b.mNumberChannels }
-            if outChannels == 0 { continue }
+            var channels: UInt32 = 0
+            for b in UnsafeMutableAudioBufferListPointer(bufList) { channels += b.mNumberChannels }
+            if channels == 0 { continue }
 
-            // Fetch device name
             var nameAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioObjectPropertyName,
                 mScope: kAudioObjectPropertyScopeGlobal,
@@ -577,9 +586,56 @@ final class HardwareController: ObservableObject {
                 AudioObjectGetPropertyData(id, &nameAddr, 0, nil, &nameSize, ptr) == noErr
             }
             let name = ok ? (cfName as String) : "Audio #\(id)"
-            outputs.append(AudioOutputItem(id: id, name: name, isDefault: id == defaultID))
+            items.append(AudioOutputItem(id: id, name: name, isDefault: id == defaultID))
         }
-        return outputs
+        return items
+    }
+
+    func setLockedAudioInput(_ dev: AudioOutputItem?) {
+        if let d = dev {
+            lockedInputName = d.name
+            UserDefaults.standard.set(d.name, forKey: "PulseBarLockedAudioInputName")
+            setDefaultAudioInput(d.id)
+            installAudioInputLockIfNeeded()
+        } else {
+            lockedInputName = nil
+            UserDefaults.standard.removeObject(forKey: "PulseBarLockedAudioInputName")
+        }
+    }
+
+    private func setDefaultAudioInput(_ deviceID: AudioDeviceID) {
+        var dev = deviceID
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev) == noErr {
+            DispatchQueue.main.async {
+                self.audioInputs = self.audioInputs.map {
+                    AudioOutputItem(id: $0.id, name: $0.name, isDefault: $0.id == deviceID)
+                }
+            }
+        }
+    }
+
+    // Kernel-driven CoreAudio listener: zero CPU when idle; immediately restores locked mic if Bluetooth HFP hijacks input.
+    private func installAudioInputLockIfNeeded() {
+        guard !audioInputListenerInstalled else { return }
+        audioInputListenerInstalled = true
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, hwQueue) { [weak self] _, _ in
+            guard let self, let targetName = self.lockedInputName else { return }
+            let inputs = self.probeAudioDevices(scope: kAudioDevicePropertyScopeInput)
+            if let cur = inputs.first(where: { $0.isDefault }), cur.name == targetName { return }
+            if let locked = inputs.first(where: { $0.name == targetName }) {
+                self.setDefaultAudioInput(locked.id)
+            }
+        }
     }
 
     func setDefaultAudioOutput(_ deviceID: AudioDeviceID) {

@@ -5,7 +5,10 @@ extension PopoverView {
     // MARK: - Tab 4: 设备（显示器亮度 / 音频输出 / 蓝牙外设 / 热状态）
 
     var devicesTab: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: DS.Spacing.lg) {
+            // 0. Multi-Mac LAN Federation & Bi-Directional Soft-KVM (Off by default -> 0 sockets / 0 CPU)
+            federationCard
+
             // 1. Displays & Brightness (External DDC/CI + Built-in DisplayServices + Software fallback)
             LiquidGlassCard {
                 VStack(alignment: .leading, spacing: 9) {
@@ -235,6 +238,48 @@ extension PopoverView {
                                 .buttonStyle(.plain)
                             }
                         }
+
+                        if !hw.audioInputs.isEmpty {
+                            Divider().opacity(0.2).padding(.top, 2)
+                            HStack(spacing: 6) {
+                                Image(systemName: "mic.badge.xmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(hw.lockedInputName != nil ? DS.Palette.success : Color.secondary)
+                                Text("防蓝牙降质（锁定输入麦）")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Menu {
+                                    Button("不锁定（系统默认）") {
+                                        hw.setLockedAudioInput(nil)
+                                        store.showToast("已解除麦克风输入锁定")
+                                    }
+                                    Divider()
+                                    ForEach(hw.audioInputs) { inp in
+                                        Button {
+                                            hw.setLockedAudioInput(inp)
+                                            store.showToast("已锁定输入麦：\(inp.name)")
+                                        } label: {
+                                            if hw.lockedInputName == inp.name {
+                                                Label(inp.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(inp.name)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Text(hw.lockedInputName ?? "未锁定")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(hw.lockedInputName != nil ? DS.Palette.success : Color.primary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                            }
+                        }
                     }
                 }
             }
@@ -321,156 +366,195 @@ extension PopoverView {
                     }
                 }
             }
-
-            // 4. Real-Time Network Speed Test (Cloudflare Multi-Stream, Zero Disk Footprint)
-            speedTestCard
         }
     }
 
-    private var speedTestCard: some View {
+    private var federationCard: some View {
         LiquidGlassCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    HStack(spacing: 5) {
-                        Image(systemName: "speedometer")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.purple)
-                        Text("网络测速")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    if speed.phase != .idle {
-                        Text(speed.phase.rawValue)
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(speed.phase == .failed ? Color.red : (speed.phase == .done ? Color.green : Color.blue))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background((speed.phase == .failed ? Color.red : (speed.phase == .done ? Color.green : Color.blue)).opacity(0.14), in: Capsule())
-                    }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "macbook.and.macmini")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(fed.isEnabled ? DS.Palette.accent : Color.secondary)
+                    Text("多机联邦 & 双向切屏")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
                     Spacer()
-                    Button {
-                        if speed.isRunning {
-                            speed.stop()
-                        } else {
-                            speed.start()
+                    if fed.isEnabled {
+                        Button {
+                            fed.generatePairingCode()
+                        } label: {
+                            Text(fed.activePairingCode != nil ? "配对码 \(fed.activePairingCode!)" : "生成配对码")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(fed.activePairingCode != nil ? Color.white : DS.Palette.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(fed.activePairingCode != nil ? DS.Palette.accent : DS.Palette.accent.opacity(0.14), in: Capsule())
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: speed.isRunning ? "stop.fill" : (speed.phase == .done ? "arrow.clockwise" : "play.fill"))
-                                .font(.system(size: 9, weight: .bold))
-                            Text(speed.isRunning ? "停止" : (speed.phase == .done ? "重测" : "开始测速"))
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(speed.isRunning ? Color.red : Color.blue, in: Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    Toggle("", isOn: $fed.isEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
                 }
 
-                if speed.isRunning {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(String(format: "%.1f", speed.liveMbps))
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                        Text("Mbps")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(String(format: "≈ %.1f MB/s", speed.liveMbps / 8.0))
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ProgressView(value: speed.progress, total: 1.0)
-                        .tint(speed.phase == .upload ? .blue : .green)
-
-                    if speed.samples.count >= 2 {
-                        let lineColor: Color = speed.phase == .upload ? .blue : .green
-                        Chart(speed.samples) { s in
-                            AreaMark(x: .value("T", s.id), y: .value("Mbps", s.mbps))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(LinearGradient(colors: [lineColor.opacity(0.32), lineColor.opacity(0.0)], startPoint: .top, endPoint: .bottom))
-                            LineMark(x: .value("T", s.id), y: .value("Mbps", s.mbps))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(lineColor)
-                                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        }
-                        .chartXAxis(.hidden)
-                        .chartYAxis(.hidden)
-                        .frame(height: 36)
-                    }
-                } else if let err = speed.errorMessage, speed.phase == .failed {
-                    Text(err)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.red)
-                }
-
-                if speed.pingMs != nil || speed.downloadMbps != nil || speed.uploadMbps != nil {
-                    HStack(spacing: 6) {
-                        speedMetricBox(
-                            title: "下载",
-                            icon: "arrow.down.circle.fill",
-                            color: .green,
-                            value: speed.downloadMbps.map { String(format: "%.1f", $0) } ?? "--",
-                            unit: "Mbps",
-                            sub: speed.downloadMbps.map { String(format: "%.1f MB/s", $0 / 8.0) } ?? "测试中"
-                        )
-                        speedMetricBox(
-                            title: "上传",
-                            icon: "arrow.up.circle.fill",
-                            color: .blue,
-                            value: speed.uploadMbps.map { String(format: "%.1f", $0) } ?? "--",
-                            unit: "Mbps",
-                            sub: speed.uploadMbps.map { String(format: "%.1f MB/s", $0 / 8.0) } ?? "等待中"
-                        )
-                        speedMetricBox(
-                            title: "延迟",
-                            icon: "timer",
-                            color: .orange,
-                            value: speed.pingMs.map { String(format: "%.0f", $0) } ?? "--",
-                            unit: "ms",
-                            sub: speed.jitterMs.map { String(format: "抖动 %.1fms", $0) } ?? "--"
-                        )
-                    }
-                } else if !speed.isRunning && speed.phase != .failed {
-                    Text("通过当前活跃出口多线程实测下载 / 上传带宽与延迟抖动（零磁盘缓存）")
-                        .font(.system(size: 10))
+                if !fed.isEnabled {
+                    Text("默认关闭（0 端口、0 能耗）。开启后局域网自动发现你的其他 Mac，支持加密配对与双向拉回显示器画面。")
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
+                } else {
+                    // Paired peers with live on-demand stats + Bi-Directional Soft-KVM controls
+                    if !fed.pairedPeers.isEmpty {
+                        VStack(spacing: 5) {
+                            ForEach(fed.pairedPeers) { peer in
+                                let st = fed.peerStatuses[peer.id]
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(st != nil ? DS.Palette.success : Color.secondary)
+                                            .frame(width: 6, height: 6)
+                                        Text(st?.deviceName ?? peer.name)
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Spacer()
+                                        if let s = st {
+                                            Text(String(format: "C %.0f%% · M %.0f%% · %.0fG", s.cpuPct, s.memPct, s.diskFreeGB))
+                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        } else {
+                                            Text("离线 / 等待连接")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Button {
+                                            fed.removePairedPeer(peer.id)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("取消配对")
+                                    }
+
+                                    HStack(spacing: 5) {
+                                        Button {
+                                            fed.openScreenSharing(peer: peer)
+                                        } label: {
+                                            Label("屏幕共享", systemImage: "rectangle.on.rectangle")
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if let s = st, !s.displayInputs.isEmpty {
+                                            Menu {
+                                                ForEach(s.displayInputs) { inp in
+                                                    Button("让 \(peer.name) 将显示器切到 \(inp.label)") {
+                                                        fed.requestPeerSwitchDisplayInput(peer: peer, inputCode: inp.code) { ok in
+                                                            store.showToast(ok ? "已通知 \(peer.name) 切屏至 \(inp.label)" : "远程切屏失败")
+                                                        }
+                                                    }
+                                                }
+                                            } label: {
+                                                Label("远程切屏/拉回", systemImage: "arrow.left.arrow.right.circle.fill")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(DS.Palette.accent)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                                            }
+                                            .menuStyle(.borderlessButton)
+                                            .fixedSize()
+                                        }
+
+                                        if let s = st {
+                                            Button {
+                                                fed.requestPeerToggleKeepAwake(peer: peer, enable: !s.keepAwake) { ok in
+                                                    store.showToast(ok ? (s.keepAwake ? "已关闭对方防休眠" : "已开启对方防休眠") : "操作失败")
+                                                }
+                                            } label: {
+                                                Label(s.keepAwake ? "常亮中" : "远程保活", systemImage: "cup.and.saucer.fill")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(s.keepAwake ? DS.Palette.warning : Color.primary)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .padding(7)
+                                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                        }
+                    }
+
+                    // Unpaired Bonjour discovered peers on LAN
+                    let unpaired = fed.discovered.filter { d in !fed.pairedPeers.contains(where: { $0.name == d.name }) }
+                    if !unpaired.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("局域网发现的 Mac")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            ForEach(unpaired) { dp in
+                                HStack(spacing: 6) {
+                                    Image(systemName: "desktopcomputer")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(DS.Palette.accent)
+                                    Text(dp.name)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Spacer()
+                                    if pairingTargetID == dp.id {
+                                        TextField("6位配对码", text: $pairCodeInput)
+                                            .textFieldStyle(.roundedBorder)
+                                            .frame(width: 78)
+                                            .controlSize(.mini)
+                                        Button("确认") {
+                                            fed.pairWith(peer: dp, code: pairCodeInput) { ok, msg in
+                                                store.showToast(msg)
+                                                if ok {
+                                                    pairingTargetID = nil
+                                                    pairCodeInput = ""
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(DS.Palette.accent, in: Capsule())
+                                    } else {
+                                        Button("配对") {
+                                            pairingTargetID = dp.id
+                                            pairCodeInput = ""
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(DS.Palette.accent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2.5)
+                                        .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+                    } else if fed.pairedPeers.isEmpty {
+                        Text("正在通过 Bonjour 扫描局域网内的 PulseBar 设备… 在另一台 Mac 开启多机联邦即可配对。")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
-    }
-
-    private func speedMetricBox(title: String, icon: String, color: Color, value: String, unit: String, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 2.5) {
-            HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(color)
-                Text(title)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                Text(unit)
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(sub)
-                .font(.system(size: 8.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
 }

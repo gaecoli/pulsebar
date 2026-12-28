@@ -4,8 +4,8 @@ import Carbon
 
 // MARK: - App Entry + Zero-CPU Global Hotkey (⌘⇧M) + Floating Panel
 
-// Loads the crisp Retina monochrome Eagle template icon from app bundle Resources.
-func makeEagleMenuBarIcon() -> NSImage {
+// Cached Retina monochrome Eagle template icon (loaded from bundle Resources once, zero repeated disk I/O).
+private let cachedEagleMenuBarIcon: NSImage = {
     if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
        let img = NSImage(contentsOf: url) {
         img.size = NSSize(width: 20, height: 20)
@@ -15,6 +15,10 @@ func makeEagleMenuBarIcon() -> NSImage {
     let fallback = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "PulseBar") ?? NSImage()
     fallback.isTemplate = true
     return fallback
+}()
+
+func makeEagleMenuBarIcon() -> NSImage {
+    cachedEagleMenuBarIcon
 }
 
 @main

@@ -6,15 +6,13 @@ import Charts
 
 enum MonitorTab: String, CaseIterable {
     case overview = "概览"
-    case ai = "AI 算力"
-    case network = "网络"
+    case ai = "AI"
     case devices = "设备"
 
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .ai: return "sparkles"
-        case .network: return "dot.radiowaves.left.and.right"
         case .devices: return "display.2"
         }
     }
@@ -35,15 +33,15 @@ enum ProcSort {
 struct PopoverView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var hw = HardwareController.shared
-    @ObservedObject var speed = SpeedTestController.shared
+    @ObservedObject var fed = FederationService.shared
     var onClose: (() -> Void)? = nil
     @State var tab: MonitorTab = .overview
     @State var range: TokenRange = .today
     @State var procSort: ProcSort = .cpu
-    @State var selectedNodeName: String?
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?
-    @State var hoveredHour: Int?
+    @State var pairCodeInput: String = ""
+    @State var pairingTargetID: String?
     @Namespace var tabNS
 
     var body: some View {
@@ -88,7 +86,6 @@ struct PopoverView: View {
                         switch tab {
                         case .overview: overviewTab
                         case .ai: aiTab
-                        case .network: networkTab
                         case .devices: devicesTab
                         }
                     }
@@ -133,11 +130,11 @@ struct PopoverView: View {
         )
         .onAppear {
             store.setPanelVisible(true)
-            hw.refreshOnOpen()
         }
         .onChange(of: tab) { newTab in
             if newTab == .devices {
                 hw.refreshOnOpen()
+                fed.refreshPairedStatuses()
             }
         }
         .onDisappear { store.setPanelVisible(false) }
@@ -444,42 +441,10 @@ struct PopoverView: View {
         .frame(maxWidth: .infinity)
     }
 
-    func miniHeatmap(slots: String) -> some View {
-        HStack(spacing: 1.5) {
-            ForEach(Array(slots.enumerated()), id: \.offset) { _, ch in
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(slotColor(ch))
-                    .frame(width: 3, height: 10)
-            }
-        }
-    }
-
-    func slotLabel(_ ch: Character) -> String {
-        switch ch {
-        case "g": return "稳定"
-        case "o": return "偏慢/抖动"
-        case "r": return "异常/超时"
-        default: return "未采集"
-        }
-    }
-
-    func slotColor(_ ch: Character) -> Color {
-        switch ch {
-        case "g": return .mint
-        case "o": return .orange
-        case "r": return .red
-        default: return Color.white.opacity(0.14)
-        }
-    }
-
     func gaugeColors(_ pct: Double, defaultPair: [Color]) -> [Color] {
         if pct >= 85 { return [.orange, .red] }
         if pct >= 70 { return [.yellow, .orange] }
         return defaultPair
-    }
-
-    func levelColor(_ level: String) -> Color {
-        level == "green" ? .green : (level == "orange" ? .orange : .red)
     }
 
     var presenceColor: Color {

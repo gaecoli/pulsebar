@@ -13,6 +13,19 @@ final class MonitorStore: ObservableObject {
     @Published var isRefreshing = false
     @Published var keepAwake = false
     @Published var keepAwakeBadge: String?
+    @Published var autoKeepAwakeOnAgent: Bool = UserDefaults.standard.bool(forKey: "PulseBarAutoKeepAwakeOnAgent") {
+        didSet {
+            UserDefaults.standard.set(autoKeepAwakeOnAgent, forKey: "PulseBarAutoKeepAwakeOnAgent")
+            if !autoKeepAwakeOnAgent && keepAwakeOwnedByAuto {
+                keepAwakeOwnedByAuto = false
+                stopKeepAwake(silent: true)
+            } else if autoKeepAwakeOnAgent, let l = live {
+                evaluateAutoKeepAwake(for: l)
+            }
+        }
+    }
+    private var keepAwakeOwnedByAuto = false
+    private var lastAgentWorkingAt: Date?
     @Published var toastText: String?
     @Published var latestVersion: String?
     @Published var updateAssetURL: String?
@@ -253,26 +266,31 @@ final class MonitorStore: ObservableObject {
     }
 
     func reloadFiles() {
+        let panelOpen = visiblePanels > 0
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let decoder = JSONDecoder()
-
-            let liveURL = self.cacheDir.appendingPathComponent("live.json")
             var newLive: LiveSnapshot?
-            if let data = try? Data(contentsOf: liveURL),
-               let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
-               parsed.contentHash != self.lastLiveHash {
-                self.lastLiveHash = parsed.contentHash
-                newLive = parsed
-            }
-
-            let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
             var newSum: SummarySnapshot?
-            if let data = try? Data(contentsOf: sumURL),
-               let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
-               (parsed.contentHash ?? "") != self.lastSummaryHash {
-                self.lastSummaryHash = parsed.contentHash ?? ""
-                newSum = parsed
+
+            // When panel is closed, skip heavy 19KB JSON decoding — only run 0.01ms Mach CPU/Mem/Disk probes!
+            if panelOpen || UserDefaults.standard.bool(forKey: "PulseBarMenuShowNet") {
+                let decoder = JSONDecoder()
+                let liveURL = self.cacheDir.appendingPathComponent("live.json")
+                if let data = try? Data(contentsOf: liveURL),
+                   let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
+                   parsed.contentHash != self.lastLiveHash {
+                    self.lastLiveHash = parsed.contentHash
+                    newLive = parsed
+                }
+                if panelOpen {
+                    let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
+                    if let data = try? Data(contentsOf: sumURL),
+                       let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
+                       (parsed.contentHash ?? "") != self.lastSummaryHash {
+                        self.lastSummaryHash = parsed.contentHash ?? ""
+                        newSum = parsed
+                    }
+                }
             }
 
             // Read exact macOS Activity Monitor CPU%, Memory% & Finder APFS disk via MachMetricsService (~0.01ms, zero forks)
@@ -282,21 +300,30 @@ final class MonitorStore: ObservableObject {
 
             if newLive != nil || newSum != nil || disk != nil || machCPU != nil || machMem != nil {
                 DispatchQueue.main.async {
+                    var badgeDirty = newLive != nil
                     if let d = disk {
-                        self.finderDiskFreeGB = d.freeGB
-                        self.finderDiskUsedPct = d.usedPct
+                        if self.finderDiskFreeGB == nil || abs((self.finderDiskFreeGB ?? 0) - d.freeGB) >= 0.02 {
+                            self.finderDiskFreeGB = d.freeGB
+                            self.finderDiskUsedPct = d.usedPct
+                            badgeDirty = true
+                        }
                     }
-                    if let c = machCPU { self.nativeCPUUsedPct = c }
-                    if let m = machMem {
+                    if let c = machCPU, self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - c) >= 0.5 {
+                        self.nativeCPUUsedPct = c
+                        badgeDirty = true
+                    }
+                    if let m = machMem, self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - m.usedPct) >= 0.4 {
                         self.nativeMemUsedPct = m.usedPct
                         self.nativeMemUsedGB = m.usedGB
+                        badgeDirty = true
                     }
                     if let l = newLive {
                         self.live = l
                         self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
+                        self.evaluateAutoKeepAwake(for: l)
                     }
                     if let s = newSum { self.summary = s }
-                    if newLive != nil || machCPU != nil || machMem != nil {
+                    if badgeDirty {
                         AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                     }
                 }
@@ -381,9 +408,28 @@ final class MonitorStore: ObservableObject {
         }
     }
 
+    // Smart AI-task keep-awake: engages caffeinate automatically while agents are working, releases after 5m idle.
+    func evaluateAutoKeepAwake(for snap: LiveSnapshot) {
+        guard autoKeepAwakeOnAgent else { return }
+        let busy = snap.host.presence == "working" || !(snap.host.activeAgents ?? []).isEmpty
+        if busy {
+            lastAgentWorkingAt = Date()
+            if !keepAwake {
+                keepAwakeOwnedByAuto = true
+                startKeepAwake(seconds: nil, label: "AI保活", silent: true)
+            }
+        } else if keepAwake && keepAwakeOwnedByAuto {
+            if let last = lastAgentWorkingAt, Date().timeIntervalSince(last) >= 300 {
+                keepAwakeOwnedByAuto = false
+                stopKeepAwake(silent: true)
+            }
+        }
+    }
+
     // Quick Action 1: Keep Awake with selectable duration using `caffeinate -s [-t sec] -w <selfPID>`
     // Auto-exits if app terminates, and terminationHandler resets UI with zero extra timers.
-    func startKeepAwake(seconds: Int?, label: String) {
+    func startKeepAwake(seconds: Int?, label: String, silent: Bool = false) {
+        if !silent { keepAwakeOwnedByAuto = false }
         stopKeepAwake(silent: true)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
@@ -399,6 +445,7 @@ final class MonitorStore: ObservableObject {
                 self.caffeinateProc = nil
                 self.keepAwake = false
                 self.keepAwakeBadge = nil
+                self.keepAwakeOwnedByAuto = false
             }
         }
         do {
@@ -406,9 +453,11 @@ final class MonitorStore: ObservableObject {
             caffeinateProc = proc
             keepAwake = true
             keepAwakeBadge = label
-            showToast("☕ 已开启防休眠 (\(label))")
+            if !silent {
+                showToast("☕ 已开启防休眠 (\(label))")
+            }
         } catch {
-            showToast("防休眠启动失败")
+            if !silent { showToast("防休眠启动失败") }
         }
     }
 

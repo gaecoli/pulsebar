@@ -184,52 +184,6 @@ extension PopoverView {
                     }
                 }
 
-                // Quick Surge active exit latency strip (100% dynamic: shows AI exit + top active auto-test winner, zero hardcoded group names)
-                if let net = store.summary?.network, let nodes = net.nodes, !nodes.isEmpty {
-                    let activeSet: [String] = {
-                        var list: [String] = []
-                        if let aiNode = net.aiExitTZ?.node, !aiNode.isEmpty { list.append(aiNode) }
-                        for v in (net.groups ?? [:]).sorted(by: { $0.key < $1.key }).map(\.value) where !list.contains(v) {
-                            list.append(v)
-                        }
-                        return list
-                    }()
-                    let picked = activeSet.compactMap { name in nodes.first(where: { $0.name == name }) }
-                    let shown = picked.isEmpty ? Array(nodes.prefix(2)) : Array(picked.prefix(2))
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { tab = .network }
-                    } label: {
-                        LiquidGlassCard(padding: 7) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "dot.radiowaves.left.and.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.blue)
-                                ForEach(shown) { n in
-                                    HStack(spacing: 4) {
-                                        Circle().fill(levelColor(n.level)).frame(width: 5.5, height: 5.5)
-                                        Text(n.name)
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                            .lineLimit(1)
-                                        Text(n.ok ? "\(n.rttMs ?? 0)ms" : "ERR")
-                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(levelColor(n.level))
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.white.opacity(0.08), in: Capsule())
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
                 // Front-and-center Quick Actions & Smart Egress-TZ Isolation (visible immediately, no scrolling!)
                 quickActionsCard
 
