@@ -30,8 +30,10 @@ if [ ! -x "$TMP_DIR/out/PulseBar.app/Contents/MacOS/PulseBar" ]; then
   exit 1
 fi
 
-launchctl bootout "gui/$(id -u)/dev.gaecoli.pulsebar" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/dev.gaecoli.pulsebar.plist"
+for label in com.peter.muse-monitor com.peter.muse-exporter com.peter.pulsebar dev.gaecoli.pulsebar; do
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/${label}.plist"
+done
 pkill -x pulsebar-daemon 2>/dev/null || true
 pkill -x PulseBar 2>/dev/null || true
 sleep 0.5
@@ -43,6 +45,9 @@ if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
   ln -sf "$APP_DST/Contents/MacOS/PulseBar" /opt/homebrew/bin/pulsebar
   echo "==> Linked CLI: /opt/homebrew/bin/pulsebar"
 fi
+
+echo "==> Running post-install hygiene self-check..."
+"$APP_DST/Contents/MacOS/PulseBar" doctor --clean || true
 
 echo "==> Launching PulseBar ${TAG}..."
 open "$APP_DST"

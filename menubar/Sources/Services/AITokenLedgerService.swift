@@ -1647,6 +1647,29 @@ final class AITokenLedgerService {
             rows.append((true, "Chrome AI Shield", "MV3 TZ + WebRTC + Accept-Language ready"))
         }
 
+        let hygiene = PulseBarHygiene.scan(home: home, includeSystem: false, includeInstallers: true)
+        if let wlErr = hygiene.whitelistError {
+            rows.append((false, "Hygiene & Installers", wlErr))
+        } else {
+            let selfItems = hygiene.items.filter { $0.scope == .self }
+            let dlInstallers = hygiene.items.filter { $0.scope == .installers }
+            if selfItems.isEmpty && dlInstallers.isEmpty {
+                rows.append((true, "Hygiene & Installers", "clean (0 stale caches/installers)"))
+            } else {
+                var parts: [String] = []
+                if !selfItems.isEmpty {
+                    let b = selfItems.reduce(Int64(0)) { $0 + $1.bytes }
+                    parts.append("\(selfItems.count) stale (\(PulseBarHygiene.fmtBytes(b)))")
+                }
+                if !dlInstallers.isEmpty {
+                    let b = dlInstallers.reduce(Int64(0)) { $0 + $1.bytes }
+                    parts.append("\(dlInstallers.count) Downloads installer(s) (\(PulseBarHygiene.fmtBytes(b)))")
+                }
+                let hint = selfItems.isEmpty ? "pulsebar clean --dry-run" : "pulsebar doctor --clean"
+                rows.append((selfItems.isEmpty, "Hygiene & Installers", "\(parts.joined(separator: ", ")) — \(hint)"))
+            }
+        }
+
         return rows
     }
 

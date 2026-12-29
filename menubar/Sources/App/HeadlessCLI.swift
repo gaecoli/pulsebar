@@ -12,7 +12,20 @@ enum HeadlessCLI {
             runStatus()
             return true
         case "doctor":
-            runDoctor()
+            let clean = args.contains("--clean")
+            runDoctor(clean: clean)
+            return true
+        case "clean":
+            runClean(args: Array(args.dropFirst(2)))
+            return true
+        case "analyze":
+            runAnalyze()
+            return true
+        case "optimize":
+            runOptimize(dryRun: args.contains("--dry-run"))
+            return true
+        case "startup":
+            runStartup(args: Array(args.dropFirst(2)))
             return true
         case "report":
             runReport()
@@ -36,6 +49,18 @@ enum HeadlessCLI {
           pulsebar                 Launch menu bar app
           pulsebar status          Show live host, AI tokens, quotas & egress TZ
           pulsebar doctor          Run read-only health, ledger & privacy diagnostics
+          pulsebar doctor --clean  Purge PulseBar stale caches/legacy files, then diagnose
+          pulsebar clean           Safe cleanup: PulseBar caches, old crash logs (>14d) & brew downloads (>7d)
+            --dry-run              Preview candidates without deleting (also lists ~/Downloads installers)
+            --installers           Also move ~/Downloads/*.{dmg,pkg,iso} to Trash (skips mounted DMGs)
+            --permanent            Delete selected installers permanently instead of moving to Trash
+            --whitelist            Show ~/.config/pulsebar/whitelist protection rules
+          pulsebar analyze         Analyze cleanable caches, installers, dev caches & Trash (read-only)
+          pulsebar optimize        Safe non-sudo maintenance: PulseBar hygiene, DNS, QuickLook & memory
+            --dry-run              Preview optimization steps without executing
+          pulsebar startup         List user LaunchAgent startup items (add --all for /Library)
+          pulsebar startup enable <label>   Enable & load a user LaunchAgent
+          pulsebar startup disable <label>  Disable & unload a user LaunchAgent (reversible)
           pulsebar report          Generate 7-day Markdown usage report
           pulsebar once            Print JSON summary snapshot and exit
         """)
@@ -90,9 +115,23 @@ enum HeadlessCLI {
         }
     }
 
-    private static func runDoctor() {
+    private static func runDoctor(clean: Bool) {
         let ledger = AITokenLedgerService.shared
         _ = ledger.scanIncremental()
+        if clean {
+            let report = PulseBarHygiene.cleanup()
+            if let err = report.whitelistError {
+                print("Cleanup : ABORTED (\(err))\n")
+            } else if report.removedCount > 0 {
+                print("Cleanup : removed \(report.removedCount) item(s), reclaimed \(PulseBarHygiene.fmtBytes(report.reclaimedBytes))")
+                for d in report.details {
+                    print("  - \(d)")
+                }
+                print("")
+            } else {
+                print("Cleanup : already clean (0 stale caches/installers)\n")
+            }
+        }
         let rows = ledger.runDiagnostics()
         var warns = 0
         for r in rows {
@@ -103,6 +142,130 @@ enum HeadlessCLI {
         }
         print("")
         print(warns == 0 ? "Doctor Summary: ALL CHECKS PASSED (0 warnings)" : "Doctor Summary: \(warns) warning(s) found")
+    }
+
+    private static func runClean(args: [String]) {
+        if args.contains("--whitelist") {
+            let path = PulseBarHygiene.whitelistPath()
+            let (entries, err) = PulseBarHygiene.loadWhitelist()
+            print("Whitelist: \(path)")
+            if let err {
+                print("Error    : \(err)")
+            } else if entries.isEmpty {
+                print("(none — add one path or prefix per line to protect it from cleanup)")
+            } else {
+                for e in entries { print("  - \(e)") }
+            }
+            return
+        }
+
+        let dryRun = args.contains("--dry-run")
+        let includeInstallers = args.contains("--installers") || dryRun
+        let permanent = args.contains("--permanent")
+
+        _ = AITokenLedgerService.shared // Ensure v1->v2 ledger migration runs before legacy cleanup
+        let report = PulseBarHygiene.cleanup(
+            includeSystem: true,
+            includeInstallers: includeInstallers,
+            dryRun: dryRun,
+            permanentInstallers: permanent
+        )
+        if let err = report.whitelistError {
+            print("Clean ABORTED: \(err)")
+            return
+        }
+
+        let header = dryRun ? "Clean Preview (--dry-run)" : "Clean Complete"
+        if report.removedCount == 0 && report.skippedMounted.isEmpty {
+            print("\(header): already clean (0 items)")
+        } else {
+            let action = dryRun ? "would reclaim" : (report.trashedCount > 0 ? "removed/trashed" : "reclaimed")
+            print("\(header): \(report.removedCount) item(s), \(action) \(PulseBarHygiene.fmtBytes(report.reclaimedBytes))")
+            for d in report.details {
+                print("  - \(d)")
+            }
+        }
+        if !report.skippedByWhitelist.isEmpty {
+            print("Protected by whitelist (\(report.skippedByWhitelist.count)):")
+            for p in report.skippedByWhitelist {
+                print("  - \(p)")
+            }
+        }
+        if dryRun && report.details.contains(where: { $0.contains("[download-installer]") }) {
+            print("\nTip: run `pulsebar clean --installers` to move ~/Downloads installers to Trash.")
+        }
+    }
+
+    private static func runAnalyze() {
+        let report = PulseBarHygiene.analyze()
+        if let err = report.whitelistError {
+            print("Analyze ABORTED: \(err)")
+            return
+        }
+        print("━━━ Disk Waste Analysis (read-only) ━━━")
+        if report.categories.isEmpty {
+            print("All clean! No stale caches, installers or large dev caches found.")
+            return
+        }
+        for c in report.categories {
+            let tag = c.cleanableByDefault ? "[SAFE]" : "[REVW]"
+            let padded = c.label.padding(toLength: 20, withPad: " ", startingAt: 0)
+            let size = PulseBarHygiene.fmtBytes(c.bytes).padding(toLength: 10, withPad: " ", startingAt: 0)
+            print("\(tag) \(padded) \(size) (\(c.itemCount))  \(c.detail)")
+        }
+        print("")
+        print("Safe auto-clean total : \(PulseBarHygiene.fmtBytes(report.safeCleanBytes))   (`pulsebar clean`)")
+        if report.installerBytes > 0 {
+            print("Downloads installers  : \(PulseBarHygiene.fmtBytes(report.installerBytes))   (`pulsebar clean --installers` -> Trash)")
+        }
+        if report.reviewOnlyBytes > 0 {
+            print("Review-only total     : \(PulseBarHygiene.fmtBytes(report.reviewOnlyBytes))   (never auto-deleted)")
+        }
+        if report.whitelistCount > 0 {
+            print("Protected by whitelist: \(report.whitelistCount) item(s)")
+        }
+    }
+
+    private static func runOptimize(dryRun: Bool) {
+        let report = PulseBarSystemOps.optimize(dryRun: dryRun)
+        print(dryRun ? "━━━ Optimize Preview (--dry-run) ━━━" : "━━━ Optimize Complete ━━━")
+        for s in report.steps {
+            let tag = s.ok ? "[OK  ]" : "[WARN]"
+            let padded = s.name.padding(toLength: 20, withPad: " ", startingAt: 0)
+            print("\(tag) \(padded) \(s.detail)")
+        }
+    }
+
+    private static func runStartup(args: [String]) {
+        let includeSystem = args.contains("--all")
+        if let action = args.first, action == "enable" || action == "disable" {
+            guard args.count >= 2 else {
+                print("Usage: pulsebar startup \(action) <label>")
+                return
+            }
+            let targetLabel = args[1]
+            let items = PulseBarSystemOps.listStartupItems(includeSystemAgents: includeSystem)
+            guard let item = items.first(where: { $0.label == targetLabel }) else {
+                print("Startup item not found: \(targetLabel)")
+                return
+            }
+            let res = PulseBarSystemOps.setStartupItemEnabled(item, enabled: action == "enable")
+            print(res.ok ? "[OK] \(res.message)" : "[ERR] \(res.message)")
+            return
+        }
+
+        let items = PulseBarSystemOps.listStartupItems(includeSystemAgents: includeSystem)
+        print("━━━ Startup LaunchAgents (\(items.count)) ━━━")
+        if items.isEmpty {
+            print("(no LaunchAgent plist files found)")
+            return
+        }
+        for it in items {
+            let state = it.enabled ? "ON " : "OFF"
+            let run = it.running ? "run" : "idle"
+            let lock = it.editable ? "" : " [ro]"
+            print("[\(state) | \(run)] \(it.label) (\(it.program))\(lock)")
+        }
     }
 
     private static func runReport() {

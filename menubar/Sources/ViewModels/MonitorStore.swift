@@ -63,8 +63,18 @@ final class MonitorStore {
     var latestVersion: String?
     var updateAssetURL: String?
     var isUpdating = false
+    enum DoctorSheetTab: String, CaseIterable {
+        case check = "自检"
+        case clean = "清理"
+        case startup = "启动项"
+    }
+
     var doctorLines: [(ok: Bool, label: String, detail: String)] = []
     var showDoctorSheet = false
+    var doctorSheetTab: DoctorSheetTab = .check
+    var analyzeReport: PulseBarHygiene.AnalyzeReport?
+    var startupItems: [PulseBarSystemOps.StartupItem] = []
+    var isMaintaining = false
     var autoGuardedBundleIDs: Set<String> = {
         if let saved = UserDefaults.standard.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String] {
             return Set(saved)
@@ -152,12 +162,18 @@ final class MonitorStore {
         }
 
         bgQueue.async { [weak self] in
-            let home = NSHomeDirectory()
-            for legacy in ["\(home)/Library/Caches/dev.gaecoli.pulsebar", "\(home)/Library/HTTPStorages/dev.gaecoli.pulsebar"] {
-                try? FileManager.default.removeItem(atPath: legacy)
-            }
             guard let self else { return }
             _ = self.ledger.scanIncremental()
+            let report = PulseBarHygiene.cleanup()
+            let seenKey = "PulseBarLastSeenVersion"
+            let lastSeen = UserDefaults.standard.string(forKey: seenKey)
+            let upgraded = (lastSeen != nil && lastSeen != self.currentVersion)
+            if lastSeen != self.currentVersion {
+                UserDefaults.standard.set(self.currentVersion, forKey: seenKey)
+            }
+            if upgraded && report.removedCount > 0 {
+                self.showToast("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+            }
             self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
             malloc_zone_pressure_relief(nil, 0)
         }
@@ -220,6 +236,10 @@ final class MonitorStore {
         } else {
             visiblePanels = max(0, visiblePanels - 1)
             if visiblePanels == 0 {
+                doctorLines.removeAll(keepingCapacity: false)
+                analyzeReport = nil
+                startupItems.removeAll(keepingCapacity: false)
+                showDoctorSheet = false
                 bgQueue.async { [weak self] in
                     guard let self else { return }
                     self.ledger.stopWatching()
@@ -555,21 +575,8 @@ final class MonitorStore {
 
     func flushDNS() {
         bgQueue.async { [weak self] in
-            guard let self else { return }
-            let (code, _) = self.runQuickProcess(path: "/usr/bin/dscacheutil", args: ["-flushcache"])
-            let surgeCLI = "/Applications/Surge.app/Contents/Applications/surge-cli"
-            var surgeOK = false
-            if FileManager.default.isExecutableFile(atPath: surgeCLI) {
-                let (sCode, _) = self.runQuickProcess(path: surgeCLI, args: ["flush", "dns"])
-                surgeOK = (sCode == 0)
-            }
-            if code == 0 && surgeOK {
-                self.showToast("系统与 Surge DNS 已刷新")
-            } else if code == 0 {
-                self.showToast("DNS 已刷新")
-            } else {
-                self.showToast("DNS 刷新失败")
-            }
+            let res = PulseBarSystemOps.flushDNS()
+            self?.showToast(res.detail)
         }
     }
 
@@ -617,14 +624,96 @@ final class MonitorStore {
             guard let self else { return }
             _ = self.ledger.scanIncremental()
             let parsed = self.ledger.runDiagnostics()
+            let analysis = PulseBarHygiene.analyze()
             DispatchQueue.main.async {
                 self.doctorLines = parsed
+                self.analyzeReport = analysis
+                self.doctorSheetTab = .check
                 withAnimation(.easeOut(duration: 0.16)) {
                     self.showDoctorSheet = true
                 }
                 let warns = parsed.filter { !$0.ok }.count
                 self.showToast(warns == 0 ? "诊断通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
             }
+        }
+    }
+
+    func refreshAnalyze() {
+        bgQueue.async { [weak self] in
+            let analysis = PulseBarHygiene.analyze()
+            DispatchQueue.main.async {
+                self?.analyzeReport = analysis
+            }
+        }
+    }
+
+    func runSafeClean(includeInstallers: Bool) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let report = PulseBarHygiene.cleanup(
+                includeSystem: true,
+                includeInstallers: includeInstallers,
+                dryRun: false
+            )
+            let analysis = PulseBarHygiene.analyze()
+            let parsed = self.ledger.runDiagnostics()
+            DispatchQueue.main.async {
+                self.analyzeReport = analysis
+                self.doctorLines = parsed
+                self.isMaintaining = false
+            }
+            if let err = report.whitelistError {
+                self.showToast("清理中止：\(err)")
+            } else if report.removedCount == 0 {
+                self.showToast(report.skippedMounted.isEmpty ? "已经很干净了" : "已跳过挂载中的 DMG")
+            } else {
+                let verb = report.trashedCount > 0 ? "已清理/移入废纸篓" : "已清理"
+                self.showToast("\(verb) \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+            }
+        }
+    }
+
+    func runOptimize() {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let report = PulseBarSystemOps.optimize(dryRun: false)
+            let parsed = self.ledger.runDiagnostics()
+            let analysis = PulseBarHygiene.analyze()
+            DispatchQueue.main.async {
+                self.doctorLines = parsed
+                self.analyzeReport = analysis
+                self.isMaintaining = false
+            }
+            let failed = report.steps.filter { !$0.ok }.count
+            self.showToast(failed == 0 ? "系统优化完成 (\(report.steps.count) 项)" : "优化完成，\(failed) 项跳过")
+        }
+    }
+
+    func refreshStartupItems() {
+        bgQueue.async { [weak self] in
+            let list = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+            DispatchQueue.main.async {
+                self?.startupItems = list
+            }
+        }
+    }
+
+    func toggleStartupItem(_ item: PulseBarSystemOps.StartupItem) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = PulseBarSystemOps.setStartupItemEnabled(item, enabled: !item.enabled)
+            let list = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+            DispatchQueue.main.async {
+                self.startupItems = list
+                self.isMaintaining = false
+            }
+            self.showToast(res.message)
         }
     }
 
@@ -790,6 +879,7 @@ final class MonitorStore {
                     let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"])
                     if upCode == 0 {
                         _ = self.runQuickProcess(path: brewBin, args: ["cleanup", "--prune=all", "pulsebar"])
+                        _ = PulseBarHygiene.cleanup()
                         self.relaunchApp()
                         return
                     }
@@ -813,6 +903,10 @@ final class MonitorStore {
             fi
             ditto -xk "$TMP/PulseBar.zip" "$TMP/out"
             test -x "$TMP/out/PulseBar.app/Contents/MacOS/PulseBar"
+            for label in com.peter.muse-monitor com.peter.muse-exporter com.peter.pulsebar dev.gaecoli.pulsebar; do
+              launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+            done
+            pkill -x pulsebar-daemon 2>/dev/null || true
             rm -rf /Applications/PulseBar.app
             mv "$TMP/out/PulseBar.app" /Applications/PulseBar.app
             xattr -dr com.apple.quarantine /Applications/PulseBar.app 2>/dev/null || true
@@ -822,6 +916,7 @@ final class MonitorStore {
             """
             let (code, _) = self.runQuickProcess(path: "/bin/bash", args: ["-c", script])
             if code == 0 {
+                _ = PulseBarHygiene.cleanup()
                 self.relaunchApp()
             } else {
                 DispatchQueue.main.async { self.isUpdating = false }
