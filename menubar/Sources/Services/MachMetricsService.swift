@@ -72,10 +72,15 @@ final class MachMetricsService {
 
     init() {
         self.deviceLabel = Self.resolveDeviceLabel()
-        // Prime delta counters (CPU ticks, interface bytes, per-PID CPU ns) in ~0.2ms so first UI open has real deltas.
+        // Prime lightweight CPU & interface counters (~0.01ms); defer 250-PID process table scan until panel opens!
         _ = sampleCPUPercent()
         _ = sampleNetSpeedKBps()
-        _ = sampleProcesses(limit: 3)
+    }
+
+    func trimIdleCaches() {
+        pidNameCache.removeAll(keepingCapacity: false)
+        prevProcCPUNs.removeAll(keepingCapacity: false)
+        prevProcUptime = 0
     }
 
     // Zero-subprocess machine label ("user's MacBook Pro", "user's Mac mini", etc.) via IORegistry & sysctl.

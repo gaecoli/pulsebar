@@ -122,22 +122,19 @@ final class MenuBarPreferences {
 
 @main
 enum PulseBarEntry {
+    // Keep strong reference to AppDelegate across pure-AppKit runloop (avoids booting SwiftUI.App scene graph at idle launch!)
+    private static var retainedDelegate: AppDelegate?
+
     static func main() {
-        // Run zero-AppKit CLI (`pulsebar status | doctor | report | once`) in ~5ms & ~3MB RAM if invoked from shell!
+        // Run zero-AppKit CLI (`pulsebar status | doctor | report | once`) in ~5ms if invoked from shell!
         if HeadlessCLI.runIfRequested(args: CommandLine.arguments) {
             return
         }
-        PulseBarGUIApp.main()
-    }
-}
-
-struct PulseBarGUIApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    var body: some Scene {
-        Settings {
-            EmptyView()
-        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        retainedDelegate = delegate
+        app.delegate = delegate
+        app.run()
     }
 }
 
@@ -167,12 +164,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
-        let store = MonitorStore.shared
-        store.menuBarMetricsActive = prefs.anyBarMetricEnabled
         NSApp.setActivationPolicy(prefs.hideDockIcon ? .accessory : .regular)
         setupStatusItem()
         registerGlobalHotKey()
         registerAIAppLaunchGuardian()
+        // Only wake MonitorStore at boot if live menu-bar metrics are active; otherwise keep idle Real Memory minimal!
+        if prefs.anyBarMetricEnabled {
+            let store = MonitorStore.shared
+            store.menuBarMetricsActive = true
+            store.reloadFiles()
+        } else {
+            // Schedule lightweight background update check after 60s without touching SwiftUI or CFNetwork
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) {
+                MonitorStore.shared.checkForUpdates(manual: false)
+            }
+        }
         if CommandLine.arguments.contains("--preview") {
             togglePanel()
         } else if CommandLine.arguments.contains("--quick-preview") {
@@ -367,6 +373,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func refreshStatusItemBadge() {
         guard let btn = statusItem?.button else { return }
+        // Fast idle path: if no menu-bar metrics are enabled and MonitorStore hasn't been touched yet, stay 100% pure AppKit!
+        if !prefs.anyBarMetricEnabled && !MonitorStore.isInitialized {
+            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌘⇧M"
+            btn.attributedTitle = NSAttributedString(string: "")
+            btn.image = makeEagleMenuBarIcon()
+            return
+        }
         let store = MonitorStore.shared
         store.menuBarMetricsActive = prefs.anyBarMetricEnabled
 

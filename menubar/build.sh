@@ -61,11 +61,12 @@ done < <(find "$DIR/Sources" -name '*.swift' | sort)
 swiftc -O -whole-module-optimization \
   -parse-as-library \
   -target arm64-apple-macos14.0 \
+  -Xlinker -dead_strip \
+  -Xlinker -dead_strip_dylibs \
   -lsqlite3 \
   -framework Carbon \
   -framework IOKit \
   -framework CoreAudio \
-  -framework IOBluetooth \
   -framework Network \
   -framework CryptoKit \
   -framework ServiceManagement \

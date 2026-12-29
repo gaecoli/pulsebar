@@ -458,32 +458,74 @@ final class FederationService {
         return false
     }
 
+    // Zero-CFNetwork LAN peer client over Network.framework NWConnection (eliminates CFNetwork.framework from PulseBar!)
     private func sendRawRequest(host: String, port: UInt16, method: String, path: String, body: [String: Any]?, secretHex: String?, completion: @escaping (Int, Data?) -> Void) {
-        guard port > 0, let url = URL(string: "http://\(host):\(port)\(path)") else {
+        guard port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else {
             completion(0, nil)
             return
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 3.5)
-        req.httpMethod = method
+        var bodyData = Data()
         var bodyStr = ""
-        if let b = body, let data = try? JSONSerialization.data(withJSONObject: b) {
-            req.httpBody = data
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            bodyStr = String(data: data, encoding: .utf8) ?? ""
+        if let b = body, let d = try? JSONSerialization.data(withJSONObject: b) {
+            bodyData = d
+            bodyStr = String(data: d, encoding: .utf8) ?? ""
+        }
+        var headers = "\(method) \(path) HTTP/1.0\r\nHost: \(host):\(port)\r\nConnection: close\r\n"
+        if !bodyData.isEmpty {
+            headers += "Content-Type: application/json\r\nContent-Length: \(bodyData.count)\r\n"
         }
         if let sec = secretHex {
             let ts = String(Int(Date().timeIntervalSince1970))
-            req.setValue(ts, forHTTPHeaderField: "X-PB-TS")
-            req.setValue(signHMAC(method: method, path: path, ts: ts, body: bodyStr, secretHex: sec), forHTTPHeaderField: "X-PB-SIG")
+            let sig = signHMAC(method: method, path: path, ts: ts, body: bodyStr, secretHex: sec)
+            headers += "X-PB-TS: \(ts)\r\nX-PB-SIG: \(sig)\r\n"
         }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        let sess = URLSession(configuration: cfg)
-        sess.dataTask(with: req) { data, resp, _ in
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        headers += "\r\n"
+        var reqPayload = Data(headers.utf8)
+        reqPayload.append(bodyData)
+
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        var finished = false
+        var acc = Data()
+        let finishOnce: (Int, Data?) -> Void = { code, data in
+            guard !finished else { return }
+            finished = true
+            conn.cancel()
             completion(code, data)
-            sess.finishTasksAndInvalidate()
-        }.resume()
+        }
+        queue.asyncAfter(deadline: .now() + 3.5) { finishOnce(0, nil) }
+
+        func readChunk() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 32768) { chunk, _, isComplete, err in
+                if let c = chunk, !c.isEmpty { acc.append(c) }
+                if isComplete || err != nil {
+                    let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+                    if let r = acc.range(of: sep),
+                       let head = String(data: acc[..<r.lowerBound], encoding: .utf8) {
+                        let parts = head.components(separatedBy: "\r\n").first?.split(separator: " ") ?? []
+                        let code = parts.count >= 2 ? (Int(parts[1]) ?? 0) : 0
+                        finishOnce(code, acc.subdata(in: r.upperBound..<acc.endIndex))
+                    } else {
+                        finishOnce(0, nil)
+                    }
+                } else {
+                    readChunk()
+                }
+            }
+        }
+
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                conn.send(content: reqPayload, completion: .contentProcessed { err in
+                    if err != nil { finishOnce(0, nil) } else { readChunk() }
+                })
+            case .failed, .cancelled:
+                finishOnce(0, nil)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
     }
 
     private func sendHTTPResponse(conn: NWConnection, status: Int, json: [String: Any]) {

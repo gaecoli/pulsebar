@@ -125,20 +125,16 @@ final class EgressGeoService {
         }
     }
 
+    // Uses short-lived `/usr/bin/curl` instead of in-process URLSession so CFNetwork/BoringSSL/TLS trust caches
+    // (+18 MB Real Memory Size RSS) are NEVER mapped into PulseBar's address space!
     private func probeIPWhoIs() -> EgressTZInfo? {
-        guard let url = URL(string: "https://ipwho.is/") else { return nil }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.httpCookieStorage = nil
-        cfg.timeoutIntervalForRequest = 3
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 3)
-        req.setValue("PulseBar/2.0", forHTTPHeaderField: "User-Agent")
-
-        let sem = DispatchSemaphore(value: 0)
-        var result: EgressTZInfo?
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        proc.arguments = ["-fsSL", "-m", "3", "-A", "PulseBar/2.0", "https://ipwho.is/"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        defer { try? pipe.fileHandleForReading.close() }
 
         struct GeoDTO: Decodable {
             struct TZ: Decodable { let id: String? }
@@ -148,18 +144,19 @@ final class EgressGeoService {
             let timezone: TZ?
         }
 
-        session.dataTask(with: req) { data, _, _ in
-            defer { sem.signal() }
-            guard let data,
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0,
                   let dto = try? JSONDecoder().decode(GeoDTO.self, from: data),
                   dto.success == true,
-                  let tz = dto.timezone?.id, !tz.isEmpty else { return }
+                  let tz = dto.timezone?.id, !tz.isEmpty else { return nil }
             let cc = (dto.country_code ?? "US").uppercased()
             let loc = Self.countryLocaleTable[cc] ?? "en_US.UTF-8"
-            result = EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc)
-        }.resume()
-
-        _ = sem.wait(timeout: .now() + 3.2)
-        return result
+            return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc)
+        } catch {
+            return nil
+        }
     }
 }

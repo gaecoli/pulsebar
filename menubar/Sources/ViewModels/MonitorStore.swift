@@ -7,7 +7,11 @@ import IOKit.pwr_mgt
 
 @Observable
 final class MonitorStore {
-    static let shared = MonitorStore()
+    private(set) static var isInitialized = false
+    static let shared: MonitorStore = {
+        isInitialized = true
+        return MonitorStore()
+    }()
 
     // 1. Fine-grained @Observable host properties (updated in ~0.2ms via native Mach/IOKit)
     var hostDeviceLabel: String = "PulseBar"
@@ -118,11 +122,10 @@ final class MonitorStore {
         self.hostMemTotalGB = machService.memTotalGB
 
         ledger.onTokensUpdated = { [weak self] in
-            self?.publishLedgerSnapshotsAsync(forceQuotasAndGeo: false)
+            guard let self, self.visiblePanels > 0 else { return }
+            self.publishLedgerSnapshotsAsync(forceQuotasAndGeo: false)
         }
-        ledger.startWatching()
 
-        sampleHostMetricsAsync(includeProcesses: false)
         startPeriodicMaintenance()
 
         bgQueue.async { [weak self] in
@@ -132,13 +135,8 @@ final class MonitorStore {
             }
             guard let self else { return }
             _ = self.ledger.scanIncremental()
-            self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: true)
-        }
-        bgQueue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            self?.refreshInstalledAppsAsync()
-        }
-        bgQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
-            self?.checkForUpdates(manual: false)
+            self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
+            malloc_zone_pressure_relief(nil, 0)
         }
     }
 
@@ -173,6 +171,7 @@ final class MonitorStore {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
+            ledger.startWatching()
             sampleHostMetricsAsync(includeProcesses: true)
             bgQueue.asyncAfter(deadline: .now() + 0.28) { [weak self] in
                 guard let self, self.visiblePanels > 0 else { return }
@@ -183,11 +182,12 @@ final class MonitorStore {
                 self.sampleHostMetricsOnQueue(includeProcesses: true)
             }
             refreshInstalledAppsAsync()
-            if Date().timeIntervalSince(lastLedgerScan) >= 12 {
+            let needInitialFull = (summary?.quotas == nil) || Date().timeIntervalSince(lastLedgerScan) >= 12
+            if needInitialFull {
                 bgQueue.async { [weak self] in
                     guard let self else { return }
                     _ = self.ledger.scanIncremental()
-                    self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
+                    self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: summary?.quotas == nil)
                 }
             }
             if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
@@ -195,6 +195,16 @@ final class MonitorStore {
             }
         } else {
             visiblePanels = max(0, visiblePanels - 1)
+            if visiblePanels == 0 {
+                bgQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.ledger.stopWatching()
+                    self.ledger.flushState(force: false)
+                    self.machService.trimIdleCaches()
+                    self.availableAIApps.removeAll(keepingCapacity: false)
+                    malloc_zone_pressure_relief(nil, 0)
+                }
+            }
         }
         updateTimerLifecycle(reconfigureInterval: true)
     }
@@ -566,24 +576,17 @@ final class MonitorStore {
         }
     }
 
+    // Zero-CFNetwork update check via short-lived `/usr/bin/curl` HEAD redirect: keeps CFNetwork/BoringSSL (+18MB RSS) out of PulseBar!
     func checkForUpdates(manual: Bool) {
         if !manual && Date().timeIntervalSince(lastUpdateCheck) < 300 { return }
         lastUpdateCheck = Date()
-        guard let url = URL(string: "https://github.com/gaecoli/pulsebar/releases/latest") else { return }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
-        req.httpMethod = "HEAD"
-        req.setValue("PulseBar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.httpCookieStorage = nil
-        let oneShotSession = URLSession(configuration: cfg)
-        oneShotSession.dataTask(with: req) { [weak self] _, resp, err in
-            defer { oneShotSession.finishTasksAndInvalidate() }
+        bgQueue.async { [weak self] in
             guard let self else { return }
-            guard err == nil,
-                  let finalURL = resp?.url?.absoluteString,
-                  let range = finalURL.range(of: "/releases/tag/") else {
+            let (code, finalURL) = self.runQuickProcess(
+                path: "/usr/bin/curl",
+                args: ["-fsSLI", "-m", "6", "-A", "PulseBar/\(self.currentVersion)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"]
+            )
+            guard code == 0, let range = finalURL.range(of: "/releases/tag/") else {
                 if manual { self.showToast("检查更新失败") }
                 return
             }
@@ -606,7 +609,7 @@ final class MonitorStore {
                     self.postUpdateNotification(version: ver)
                 }
             }
-        }.resume()
+        }
     }
 
     private func postUpdateNotification(version: String) {
