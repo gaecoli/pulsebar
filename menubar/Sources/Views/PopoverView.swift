@@ -39,6 +39,7 @@ struct PopoverView: View {
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?
+    @State var hoveredProcID: String?
     @State var pairCodeInput: String = ""
     @State var pairingTargetID: String?
     @Namespace var tabNS
@@ -125,6 +126,13 @@ struct PopoverView: View {
             if newTab == .devices {
                 hw.refreshOnOpen()
                 fed.refreshPairedStatuses()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    for bt in hw.btBatteries {
+                        if let p = bt.percent, p > 0 && p <= 15 {
+                            store.postEdgeAlert(key: "bt_low_\(bt.id)", title: "蓝牙配件低电量", body: "\(bt.name) 电量仅剩 \(p)%")
+                        }
+                    }
+                }
             }
         }
         .onDisappear { store.setPanelVisible(false) }
@@ -240,7 +248,27 @@ struct PopoverView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if !store.hostSampleTime.isEmpty {
+            if store.cameraInUse || store.micInUse {
+                HStack(spacing: 3.5) {
+                    if store.cameraInUse {
+                        Image(systemName: "video.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.green)
+                    }
+                    if store.micInUse {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.orange)
+                    }
+                    Text(store.cameraInUse && store.micInUse ? "音画中" : (store.cameraInUse ? "摄像头" : "麦克风"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(store.cameraInUse ? .green : .orange)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((store.cameraInUse ? Color.green : Color.orange).opacity(0.16), in: Capsule())
+                .help(store.cameraInUse && store.micInUse ? "摄像头与麦克风使用中" : (store.cameraInUse ? "摄像头使用中" : "麦克风使用中"))
+            } else if !store.hostSampleTime.isEmpty {
                 Text(store.hostSampleTime)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)

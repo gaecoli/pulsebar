@@ -154,10 +154,14 @@ struct QuickMenuView: View {
                 Divider().opacity(0.2)
 
                 // 4. Bottom Action Strip
-                HStack(spacing: 6) {
-                    actionLink("主面板", icon: "macwindow") {
+                HStack(spacing: 5) {
+                    actionLink("面板", icon: "macwindow") {
                         onClose()
                         onOpenMain()
+                    }
+                    actionLink("清洁", icon: "sparkles") {
+                        onClose()
+                        store.startCleanScreen()
                     }
                     actionLink("清 DNS", icon: "arrow.triangle.2.circlepath") {
                         store.flushDNS()

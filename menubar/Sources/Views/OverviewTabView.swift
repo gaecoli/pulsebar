@@ -26,19 +26,12 @@ extension PopoverView {
                     HStack(spacing: 6) {
                         Text("系统资源")
                             .font(.system(size: 11, weight: .semibold))
-                        if hw.thermalState != .nominal {
-                            let (tLbl, tCol): (String, Color) = {
-                                switch hw.thermalState {
-                                case .fair: return ("温热", .yellow)
-                                case .serious: return ("偏热", .orange)
-                                case .critical: return ("过热降频", .red)
-                                default: return ("正常", .green)
-                                }
-                            }()
-                            Label(tLbl, systemImage: "thermometer.medium")
-                                .font(.system(size: 9, weight: .semibold))
+                        if let tempC = store.hostSoCTempC {
+                            let tCol: Color = tempC >= 82 ? .red : (tempC >= 62 ? .orange : .green)
+                            Text(String(format: "%.0f°C", tempC))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(tCol)
-                                .padding(.horizontal, 5)
+                                .padding(.horizontal, 5.5)
                                 .padding(.vertical, 1.5)
                                 .background(tCol.opacity(0.14), in: Capsule())
                         }
@@ -75,10 +68,19 @@ extension PopoverView {
                             colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
                         )
                         if store.hostBatteryPct > 0 || store.hostBatteryHealthPct > 0 {
+                            let batSub: String = {
+                                if let w = store.hostBatteryWatts, abs(w) >= 0.2 {
+                                    return w > 0 ? String(format: "+%.1fW", w) : String(format: "%.1fW", w)
+                                }
+                                if let aw = store.hostAdapterWatts, store.hostCharging {
+                                    return "\(aw)W 电源"
+                                }
+                                return store.hostBatteryHealthPct > 0 ? "健康\(store.hostBatteryHealthPct)%" : (store.hostCharging ? "充电中" : "电池")
+                            }()
                             CompactRingGauge(
                                 title: "电量",
                                 pct: Double(store.hostBatteryPct),
-                                sub: store.hostBatteryHealthPct > 0 ? "健康\(store.hostBatteryHealthPct)%" : (store.hostCharging ? "充电中" : "电池"),
+                                sub: batSub,
                                 icon: store.hostCharging ? "bolt.fill" : nil,
                                 colors: store.hostBatteryPct <= 20 ? [.orange, .red] : [.green, .mint]
                             )
@@ -282,6 +284,8 @@ extension PopoverView {
                             .padding(.vertical, 2)
                     } else {
                         ForEach(displayProcs) { p in
+                            let isHov = hoveredProcID == p.id
+                            let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
                             HStack(spacing: 4) {
                                 Text(p.name).font(.system(size: 11)).lineLimit(1)
                                 Spacer()
@@ -289,10 +293,40 @@ extension PopoverView {
                                     .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
                                     .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
                                     .frame(width: 52, alignment: .trailing)
-                                Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
-                                    .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
-                                    .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
-                                    .frame(width: 52, alignment: .trailing)
+                                if isHov {
+                                    if isProt {
+                                        Label("保护", systemImage: "lock.fill")
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 52, alignment: .trailing)
+                                    } else if let pid = p.pid {
+                                        Button {
+                                            store.stopProcess(pid: pid, name: p.name)
+                                        } label: {
+                                            Text("停止")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color.red.opacity(0.85), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .frame(width: 52, alignment: .trailing)
+                                    }
+                                } else {
+                                    Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
+                                        .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
+                                        .frame(width: 52, alignment: .trailing)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onHover { inside in
+                                if inside {
+                                    hoveredProcID = p.id
+                                } else if hoveredProcID == p.id {
+                                    hoveredProcID = nil
+                                }
                             }
                         }
                     }
@@ -337,8 +371,9 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     quickMiniBtn("清 DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
+                    quickMiniBtn("清洁", icon: "sparkles") { store.startCleanScreen() }
                     quickMiniBtn("诊断", icon: "checkmark.shield") { store.runDoctorCheck() }
                     quickMiniBtn("周报", icon: "doc.on.doc") { store.copyWeeklyReport() }
                     quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }

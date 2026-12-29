@@ -23,6 +23,8 @@ final class MachMetricsService {
         let charging: Bool
         let healthPct: Int
         let cycles: Int
+        let watts: Double?    // Real-time charging (+) or discharging (-) power in Watts
+        let adapterWatts: Int?
     }
 
     struct ProcessScanSample {
@@ -65,6 +67,8 @@ final class MachMetricsService {
     private var isDesktopNoBattery = false
     private var cachedBattery: BatterySample?
     private var lastBatteryAt: Date = .distantPast
+    private var cachedSoCTempC: Double?
+    private var lastSoCTempAt: Date = .distantPast
 
     private var prevProcCPUNs: [Int32: UInt64] = [:]
     private var prevProcUptime: TimeInterval = 0
@@ -266,12 +270,12 @@ final class MachMetricsService {
         return (rxKBps, txKBps)
     }
 
-    // Native IOPowerSources + AppleSmartBattery IORegistry reader (60s cached, permanent skip on Mac mini / Studio).
+    // Native IOPowerSources + AppleSmartBattery IORegistry reader (15s cached for live Watts, permanent skip on Mac mini / Studio).
     func sampleBattery(force: Bool = false) -> BatterySample {
         if isDesktopNoBattery {
-            return BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1)
+            return BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
         }
-        if !force, let c = cachedBattery, Date().timeIntervalSince(lastBatteryAt) < 60 {
+        if !force, let c = cachedBattery, Date().timeIntervalSince(lastBatteryAt) < 15 {
             return c
         }
 
@@ -296,7 +300,7 @@ final class MachMetricsService {
 
         if pct < 0 {
             isDesktopNoBattery = true
-            let desktop = BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1)
+            let desktop = BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
             cachedBattery = desktop
             lastBatteryAt = Date()
             return desktop
@@ -304,6 +308,8 @@ final class MachMetricsService {
 
         var healthPct = -1
         var cycles = -1
+        var liveWatts: Double?
+        var adapterWatts: Int?
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         if svc != 0 {
             defer { IOObjectRelease(svc) }
@@ -316,13 +322,74 @@ final class MachMetricsService {
                 if rawMax > 0 && design > 0 {
                     healthPct = min(100, Int((rawMax * 100.0 / design).rounded()))
                 }
+                if let voltMV = dict["Voltage"] as? Double, voltMV > 0,
+                   let rawAmp = dict["InstantAmperage"] as? Int {
+                    let signedAmp = Double(Int64(bitPattern: UInt64(bitPattern: Int64(rawAmp))))
+                    let w = (voltMV * signedAmp) / 1_000_000.0
+                    if abs(w) < 250 {
+                        liveWatts = (w * 10.0).rounded() / 10.0
+                    }
+                }
+                if let ad = dict["AdapterDetails"] as? [String: Any], let aw = ad["Watts"] as? Int, aw > 0 {
+                    adapterWatts = aw
+                }
             }
         }
 
-        let sample = BatterySample(pct: pct, charging: charging, healthPct: healthPct, cycles: cycles)
+        let sample = BatterySample(pct: pct, charging: charging, healthPct: healthPct, cycles: cycles, watts: liveWatts, adapterWatts: adapterWatts)
         cachedBattery = sample
         lastBatteryAt = Date()
         return sample
+    }
+
+    // Exact Apple Silicon SoC Die Temperature (°C) via IOHIDEventSystemClient (0 root, 0 extra linked frameworks, 6s cached).
+    func sampleSoCTemperature(force: Bool = false) -> Double? {
+        if !force, let c = cachedSoCTempC, Date().timeIntervalSince(lastSoCTempAt) < 6 {
+            return c
+        }
+        guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY),
+              let createSym = dlsym(h, "IOHIDEventSystemClientCreate"),
+              let copySvcSym = dlsym(h, "IOHIDEventSystemClientCopyServices"),
+              let copyPropSym = dlsym(h, "IOHIDServiceClientCopyProperty"),
+              let copyEvSym = dlsym(h, "IOHIDServiceClientCopyEvent"),
+              let getFloatSym = dlsym(h, "IOHIDEventGetFloatValue") else {
+            return cachedSoCTempC
+        }
+        typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
+        typealias CopySvcFn = @convention(c) (CFTypeRef) -> CFArray?
+        typealias CopyPropFn = @convention(c) (CFTypeRef, CFString) -> CFTypeRef?
+        typealias CopyEvFn = @convention(c) (CFTypeRef, Int64, Int32, Int64) -> CFTypeRef?
+        typealias GetFloatFn = @convention(c) (CFTypeRef, Int32) -> Double
+
+        let create = unsafeBitCast(createSym, to: CreateFn.self)
+        let copySvc = unsafeBitCast(copySvcSym, to: CopySvcFn.self)
+        let copyProp = unsafeBitCast(copyPropSym, to: CopyPropFn.self)
+        let copyEv = unsafeBitCast(copyEvSym, to: CopyEvFn.self)
+        let getFloat = unsafeBitCast(getFloatSym, to: GetFloatFn.self)
+
+        var measured: Double?
+        autoreleasepool {
+            guard let client = create(kCFAllocatorDefault),
+                  let arr = copySvc(client) as? [AnyObject] else { return }
+            var dieTemps: [Double] = []
+            for s in arr {
+                if let prod = copyProp(s, "Product" as CFString) as? String,
+                   (prod.contains("PMU tdie") || prod.contains("pACC MTR Temp") || prod.contains("eACC MTR Temp") || prod.contains("SOC MTR Temp")),
+                   let ev = copyEv(s, 15, 0, 0) {
+                    let t = getFloat(ev, 15 << 16)
+                    if t > 15 && t < 125 { dieTemps.append(t) }
+                }
+            }
+            if !dieTemps.isEmpty {
+                let avg = dieTemps.reduce(0, +) / Double(dieTemps.count)
+                measured = (avg * 10.0).rounded() / 10.0
+            }
+        }
+        if let m = measured {
+            cachedSoCTempC = m
+            lastSoCTempAt = Date()
+        }
+        return measured ?? cachedSoCTempC
     }
 
     // Zero-subprocess Top CPU, Top Memory & Active AI Agent scanner via XNU `proc_listallpids` + `proc_pidinfo` + `proc_pid_rusage` (~0.2ms).
@@ -450,5 +517,42 @@ final class MachMetricsService {
         }
         guard kr == 0, ri.ri_phys_footprint > 0 else { return nil }
         return Double(ri.ri_phys_footprint) / (1024.0 * 1024.0)
+    }
+
+    // MARK: - Protected System Process Guard & Safe PID-Verified Stop
+
+    private static let protectedProcessNames: Set<String> = [
+        "kernel_task", "launchd", "windowserver", "loginwindow", "dock", "finder",
+        "systemuiserver", "controlcenter", "pulsebar", "surge", "surge-Setapp",
+        "coreaudiod", "bluetoothd", "mds_stores", "sysmond", "configd", "trustd",
+        "securityd", "opendirectoryd", "powerd", "notifyd", "cfprefsd", "orca", "antigravity"
+    ]
+
+    static func isProtectedProcess(pid: Int32?, name: String) -> Bool {
+        guard let p = pid, p > 1 else { return true }
+        if p == getpid() { return true }
+        if protectedProcessNames.contains(name.lowercased()) { return true }
+        var bsd = proc_bsdinfo()
+        let sz = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        guard proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &bsd, sz) == sz else { return true }
+        return bsd.pbi_uid != getuid()
+    }
+
+    static func safeTerminateProcess(pid: Int32, expectedName: String) -> (ok: Bool, message: String) {
+        if isProtectedProcess(pid: pid, name: expectedName) {
+            return (false, "受保护进程，已拦截")
+        }
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        var liveName = ""
+        if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
+            liveName = (String(cString: pathBuf) as NSString).lastPathComponent
+        }
+        if !liveName.isEmpty && liveName != expectedName {
+            return (false, "进程 PID 已变化，请刷新后再试")
+        }
+        if Darwin.kill(pid, SIGTERM) == 0 {
+            return (true, "已停止 \(expectedName)")
+        }
+        return (false, errno == ESRCH ? "\(expectedName) 已退出" : "无法停止 \(expectedName)")
     }
 }

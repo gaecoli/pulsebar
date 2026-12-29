@@ -288,6 +288,10 @@ extension PopoverView {
                         }
                         Spacer()
                         let (tLbl, tCol): (String, Color) = {
+                            if let tC = store.hostSoCTempC {
+                                let col: Color = tC >= 82 ? .red : (tC >= 62 ? .orange : .green)
+                                return (String(format: "%.1f°C", tC), col)
+                            }
                             switch hw.thermalState {
                             case .fair: return ("温热", .orange)
                             case .serious: return ("偏热", .orange)

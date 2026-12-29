@@ -49,6 +49,7 @@ enum HeadlessCLI {
         let disk = mach.sampleFinderDisk()
         let net = mach.sampleNetSpeedKBps()
         let bat = mach.sampleBattery()
+        let tempC = mach.sampleSoCTemperature()
 
         let ledger = AITokenLedgerService.shared
         _ = ledger.scanIncremental()
@@ -58,12 +59,14 @@ enum HeadlessCLI {
             diskFreeGB: disk?.freeGB ?? 0
         )
 
-        print("━━━ \(mach.deviceLabel) ━━━  Engine: Single-Process Native Swift")
+        let tempStr = tempC.map { String(format: " · %.1f°C", $0) } ?? ""
+        print("━━━ \(mach.deviceLabel)\(tempStr) ━━━  Engine: Single-Process Native Swift")
         print(String(format: "Hardware : CPU %5.1f%% (%d cores, load %.2f) | Mem %5.1f%% (%.1f/%.0fGB) | Disk %5.1f%% (free %.2fGB)",
                      cpu, mach.cpuCores, mach.sampleLoad1(),
                      mem?.usedPct ?? 0, mem?.usedGB ?? 0, mach.memTotalGB,
                      disk?.usedPct ?? 0, disk?.freeGB ?? 0))
-        let batDesc = bat.pct >= 0 ? "\(bat.pct)% (charging=\(bat.charging), health=\(bat.healthPct)%)" : "AC Power"
+        let wattsStr = bat.watts.map { String(format: ", %+.1fW", $0) } ?? ""
+        let batDesc = bat.pct >= 0 ? "\(bat.pct)% (charging=\(bat.charging)\(wattsStr), health=\(bat.healthPct)%)" : "AC Power"
         print(String(format: "Net/Power: ↓ %.1f KB/s  ↑ %.1f KB/s | %@", net.rxKBps, net.txKBps, batDesc))
         if let tz = sum.network?.aiExitTZ {
             print("Egress TZ: \(tz.country ?? "") \(tz.city ?? "") · \(tz.tz ?? "") (\(tz.node ?? "direct"))")

@@ -31,6 +31,11 @@ final class MonitorStore {
     var hostBatteryPct: Int = -1
     var hostCharging: Bool = false
     var hostBatteryHealthPct: Int = -1
+    var hostBatteryWatts: Double?
+    var hostAdapterWatts: Int?
+    var hostSoCTempC: Double?
+    var cameraInUse: Bool = false
+    var micInUse: Bool = false
     var activeAgents: [String] = []
     var topCPUProcs: [ProcInfo] = []
     var topMemProcs: [ProcInfo] = []
@@ -80,6 +85,7 @@ final class MonitorStore {
     @ObservationIgnored private var lastLedgerScan: Date = .distantPast
     @ObservationIgnored private var lastAppsScan: Date = .distantPast
     @ObservationIgnored private var notifiedVersion: String = ""
+    @ObservationIgnored private var alertedTimestamps: [String: Date] = [:]
     @ObservationIgnored private var lastContentHash = ""
     @ObservationIgnored private var seq = 0
     @ObservationIgnored private var tickCount = 0
@@ -126,6 +132,15 @@ final class MonitorStore {
             self.publishLedgerSnapshotsAsync(forceQuotasAndGeo: false)
         }
 
+        PrivacyMonitorService.shared.onStateChanged = { [weak self] cam, mic in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.cameraInUse != cam { self.cameraInUse = cam }
+                if self.micInUse != mic { self.micInUse = mic }
+            }
+        }
+        PrivacyMonitorService.shared.startEventMonitoring()
+
         startPeriodicMaintenance()
 
         bgQueue.async { [weak self] in
@@ -171,6 +186,7 @@ final class MonitorStore {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
+            PrivacyMonitorService.shared.refreshNow()
             ledger.startWatching()
             sampleHostMetricsAsync(includeProcesses: true)
             bgQueue.asyncAfter(deadline: .now() + 0.28) { [weak self] in
@@ -263,6 +279,7 @@ final class MonitorStore {
 
         let load1 = includeProcesses ? machService.sampleLoad1() : nil
         let bat = includeProcesses ? machService.sampleBattery() : nil
+        let socTemp = includeProcesses ? machService.sampleSoCTemperature() : nil
         let idleSec = includeProcesses ? machService.sampleIdleSeconds() : nil
         let procs = includeProcesses ? machService.sampleProcesses(limit: 3) : nil
         let nowStr = includeProcesses ? Self.timeFmt.string(from: Date()) : nil
@@ -304,6 +321,17 @@ final class MonitorStore {
                     if self.hostBatteryPct != b.pct { self.hostBatteryPct = b.pct }
                     if self.hostCharging != b.charging { self.hostCharging = b.charging }
                     if self.hostBatteryHealthPct != b.healthPct { self.hostBatteryHealthPct = b.healthPct }
+                    if self.hostBatteryWatts != b.watts { self.hostBatteryWatts = b.watts }
+                    if self.hostAdapterWatts != b.adapterWatts { self.hostAdapterWatts = b.adapterWatts }
+                    if b.pct > 0 && b.pct <= 15 && !b.charging {
+                        self.postEdgeAlert(key: "mac_low_bat", title: "PulseBar 电量提醒", body: "Mac 电量仅剩 \(b.pct)%，请及时连接电源")
+                    }
+                }
+                if let tC = socTemp, self.hostSoCTempC == nil || abs((self.hostSoCTempC ?? 0) - tC) >= 0.3 {
+                    self.hostSoCTempC = tC
+                }
+                if let d = disk, d.freeGB > 0 && d.freeGB < 15.0 {
+                    self.postEdgeAlert(key: "disk_low", title: "PulseBar 空间提醒", body: String(format: "磁盘可用空间仅剩 %.1f GB", d.freeGB))
                 }
                 if let ts = nowStr, self.hostSampleTime != ts {
                     self.hostSampleTime = ts
@@ -361,6 +389,12 @@ final class MonitorStore {
             guard let self else { return }
             self.live = newLive
             self.summary = newSum
+            for q in newSum.quotas ?? [] {
+                if let fh = q.fiveHourUsed, fh >= 90 {
+                    let acc = q.account.isEmpty ? q.provider : q.account
+                    self.postEdgeAlert(key: "quota_90_\(acc)", title: "AI 配额触顶预警", body: String(format: "%@ 5h 额度已用 %.0f%%", acc, fh))
+                }
+            }
         }
     }
 
@@ -528,6 +562,44 @@ final class MonitorStore {
             } else {
                 self.showToast("DNS 刷新失败")
             }
+        }
+    }
+
+    // Safe PID-verified process stop with system-process protection
+    func stopProcess(pid: Int32, name: String) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = MachMetricsService.safeTerminateProcess(pid: pid, expectedName: name)
+            self.showToast(res.message)
+            if res.ok {
+                self.bgQueue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.sampleHostMetricsOnQueue(includeProcesses: true)
+                }
+            }
+        }
+    }
+
+    // Launch Full-Screen Blackout + Keyboard Lock for screen & keyboard cleaning
+    func startCleanScreen() {
+        DispatchQueue.main.async {
+            AppDelegate.sharedDelegate?.hideQuickMenu()
+            AppDelegate.sharedDelegate?.hidePanel()
+            CleanScreenController.shared.start()
+        }
+    }
+
+    // Edge-triggered native macOS notification with 6-hour per-key cooldown (never spams!)
+    func postEdgeAlert(key: String, title: String, body: String) {
+        let now = Date()
+        if let prev = alertedTimestamps[key], now.timeIntervalSince(prev) < 21600 {
+            return
+        }
+        alertedTimestamps[key] = now
+        let safeTitle = title.replacingOccurrences(of: "\"", with: "'")
+        let safeBody = body.replacingOccurrences(of: "\"", with: "'")
+        bgQueue.async { [weak self] in
+            let script = "display notification \"\(safeBody)\" with title \"\(safeTitle)\""
+            _ = self?.runQuickProcess(path: "/usr/bin/osascript", args: ["-e", script])
         }
     }
 
