@@ -1,10 +1,10 @@
 cask "pulsebar" do
-  version "1.4.0"
-  sha256 "63757fdb207e50f56f9051dcf13dc0126343c92b36d411ece6e9466db53b6e83"
+  version "1.4.1"
+  sha256 "7524237d14d737b7a9af5f177e7b9c0f229538a61b69d98acc5b085d465c11e3"
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
-  desc "Local-first macOS Liquid Glass AI telemetry, cost monitor & zero-invasion timezone launcher"
+  desc "Open-source macOS menu bar monitor, AI token ledger & hardware Soft-KVM"
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64

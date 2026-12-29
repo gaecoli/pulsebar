@@ -27,7 +27,6 @@ extension PopoverView {
     var aiTab: some View {
         VStack(spacing: 10) {
             aiHeroCard
-            isolatedLauncherCard
 
             if range == .d7 || range == .d30 {
                 tokenTrendChartCard
@@ -45,7 +44,7 @@ extension PopoverView {
             VStack(spacing: 10) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(range.rawValue)总 Token")
+                        Text("\(range.rawValue)用量")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                         Text(fmtTok(stats.total))
@@ -54,9 +53,9 @@ extension PopoverView {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(String(format: "等效 $%.2f", stats.usd))
+                        Text(String(format: "$%.2f", stats.usd))
                             .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                        Text(String(format: "缓存省 $%.2f", stats.savedUSD))
+                        Text(String(format: "省 $%.2f", stats.savedUSD))
                             .font(.system(size: 10.5, weight: .semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
@@ -90,10 +89,10 @@ extension PopoverView {
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.blue)
                     } else {
-                        Text(range == .d7 ? "近 7 天消耗走势" : "近 30 天消耗走势")
+                        Text(range == .d7 ? "7 天走势" : "30 天走势")
                             .font(.system(size: 11.5, weight: .semibold))
                         Spacer()
-                        Text("\(days.filter { $0.total.total > 0 }.count) 活跃天")
+                        Text("\(days.filter { $0.total.total > 0 }.count) 天活跃")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -152,10 +151,10 @@ extension PopoverView {
         return LiquidGlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(range == .today ? "今日模型明细" : "历史模型排行")
+                    Text(range == .today ? "模型明细" : "模型排行")
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    Text("\(items.count) 个模型")
+                    Text("\(items.count) 个")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -205,7 +204,7 @@ extension PopoverView {
             if !quotas.isEmpty {
                 LiquidGlassCard {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("配额与余额").font(.system(size: 11.5, weight: .semibold))
+                        Text("配额余额").font(.system(size: 11.5, weight: .semibold))
                         ForEach(quotas) { q in
                             if let bal = q.balanceCNY {
                                 HStack {

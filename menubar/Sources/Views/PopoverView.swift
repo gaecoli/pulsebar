@@ -57,7 +57,7 @@ struct PopoverView: View {
                         HStack(spacing: 6) {
                             Image(systemName: store.isUpdating ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
                                 .font(.system(size: 11, weight: .bold))
-                            Text(store.isUpdating ? "正在升级至 v\(latest)…" : "发现新版本 v\(latest) · 点击一键升级")
+                            Text(store.isUpdating ? "正在升级 v\(latest)…" : "新版本 v\(latest) · 一键升级")
                                 .font(.system(size: 11, weight: .semibold))
                             Spacer()
                             Text("v\(store.currentVersion) → v\(latest)")
@@ -144,7 +144,7 @@ struct PopoverView: View {
                     Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(warns == 0 ? .mint : .orange)
                         .font(.system(size: 14, weight: .bold))
-                    Text(warns == 0 ? "系统自检 · 全部通过 (\(store.doctorLines.count)项)" : "系统自检 · \(warns) 项告警")
+                    Text(warns == 0 ? "系统诊断 · 全部通过 (\(store.doctorLines.count))" : "系统诊断 · \(warns) 项告警")
                         .font(.system(size: 12.5, weight: .bold))
                     Spacer()
                     Button {
@@ -258,7 +258,7 @@ struct PopoverView: View {
                 Button("4 小时") { store.startKeepAwake(seconds: 14400, label: "4h") }
                 if store.keepAwake {
                     Divider()
-                    Button("关闭防休眠") { store.stopKeepAwake() }
+                    Button("停止常亮") { store.stopKeepAwake() }
                 }
             } label: {
                 HStack(spacing: 3) {
@@ -279,7 +279,7 @@ struct PopoverView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(store.keepAwake ? "防休眠已开启 (\(store.keepAwakeBadge ?? "∞"))，点击切换时长或关闭" : "点击选择防休眠时长")
+            .help(store.keepAwake ? "常亮中 (\(store.keepAwakeBadge ?? "持续"))" : "保持常亮")
 
             // Manual refresh
             Button(action: { store.triggerRefresh() }) {
@@ -291,7 +291,7 @@ struct PopoverView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("立即刷新 (15s节流)")
+            .help("刷新")
 
             if let onClose {
                 Button(action: onClose) {
@@ -303,7 +303,7 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("收起浮窗 (⌘⇧M 随时呼出)")
+                .help("收起 (⌘⇧M)")
             }
         }
     }
@@ -346,12 +346,12 @@ struct PopoverView: View {
     private var footerBar: some View {
         HStack(spacing: 12) {
             Button(action: { store.checkForUpdates(manual: true) }) {
-                Label(store.hasUpdate ? "有新版可升" : "检查更新", systemImage: "arrow.down.circle")
+                Label(store.hasUpdate ? "立即升级" : "检查更新", systemImage: "arrow.down.circle")
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.plain)
             .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
-            .help("检查 PulseBar 新版本 (当前 v\(store.currentVersion))")
+            .help("当前版本 v\(store.currentVersion)")
 
             Spacer()
 
@@ -447,10 +447,10 @@ struct PopoverView: View {
 
     var presenceText: String {
         switch store.hostPresence {
-        case "active": return "活跃在线"
-        case "working": return "锁屏远程干活中"
-        case "idle": return "短时闲置"
-        default: return "已离开"
+        case "active": return "在线"
+        case "working": return "后台运行"
+        case "idle": return "闲置"
+        default: return "离开"
         }
     }
 

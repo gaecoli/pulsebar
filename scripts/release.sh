@@ -40,7 +40,7 @@ cask "pulsebar" do
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
-  desc "Local-first macOS Liquid Glass AI telemetry, cost monitor & zero-invasion timezone launcher"
+  desc "Open-source macOS menu bar monitor, AI token ledger & hardware Soft-KVM"
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64

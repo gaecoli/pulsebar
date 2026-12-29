@@ -43,7 +43,7 @@ extension PopoverView {
                                 .background(tCol.opacity(0.14), in: Capsule())
                         }
                         Spacer()
-                        Text(String(format: "%d核 · 负载 %.2f", store.hostCPUCores, store.hostLoad1))
+                        Text(String(format: "%d核 · %.2f", store.hostCPUCores, store.hostLoad1))
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -231,7 +231,7 @@ extension PopoverView {
                         Divider().opacity(0.2)
                     }
                     HStack(spacing: 4) {
-                        Text("Top 进程")
+                        Text("高占用进程")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -276,7 +276,7 @@ extension PopoverView {
                         .buttonStyle(.plain)
                     }
                     if displayProcs.isEmpty {
-                        Text("正在采集实时进程…")
+                        Text("采集中…")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 2)
@@ -304,26 +304,29 @@ extension PopoverView {
 
     var quickActionsCard: some View {
         let info = store.currentAITZ
+        let shortRegion = (info.label.components(separatedBy: " · ").first ?? info.tz)
+            .replacingOccurrences(of: "·", with: " · ")
         return LiquidGlassCard(padding: 8) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.blue)
-                    Text("时区隔离与快捷操作")
+                    Text("环境隔离")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Text(info.label)
+                    Text(shortRegion)
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .help(info.tz)
                 }
                 HStack(spacing: 6) {
-                    isolatedTerminalMenu(label: "AI 隔离启动")
+                    isolatedTerminalMenu(label: "隔离启动")
 
                     Button(action: { store.launchIsolatedChrome() }) {
-                        Label("隔离 Chrome", systemImage: "safari")
+                        Label("隔离浏览器", systemImage: "safari")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5.5)
@@ -335,8 +338,8 @@ extension PopoverView {
                     .buttonStyle(.plain)
                 }
                 HStack(spacing: 6) {
-                    quickMiniBtn("清DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
-                    quickMiniBtn("自检", icon: "checkmark.shield") { store.runDoctorCheck() }
+                    quickMiniBtn("清 DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
+                    quickMiniBtn("诊断", icon: "checkmark.shield") { store.runDoctorCheck() }
                     quickMiniBtn("周报", icon: "doc.on.doc") { store.copyWeeklyReport() }
                     quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }
                 }
@@ -349,7 +352,7 @@ extension PopoverView {
         let terms = store.availableTerminals
         return Menu {
             if !apps.isEmpty {
-                Section("启动自动对齐出口时区 (勾选即生效)") {
+                Section("自动对齐应用") {
                     ForEach(apps) { app in
                         let checked = store.isAppAutoGuarded(app.bundleID)
                         Button {
@@ -365,9 +368,9 @@ extension PopoverView {
                 }
             }
             if !terms.isEmpty {
-                Section("隔离终端 (立即打开)") {
+                Section("打开隔离终端") {
                     ForEach(terms) { t in
-                        Button(t.id == "cmux" ? "\(t.name) (推荐)" : t.name) {
+                        Button(t.name) {
                             store.launchIsolatedTerminal(appID: t.id)
                         }
                     }
@@ -407,38 +410,6 @@ extension PopoverView {
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-    }
-
-    var isolatedLauncherCard: some View {
-        let info = store.currentAITZ
-        return LiquidGlassCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("智能时区隔离启动", systemImage: "globe.americas.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.blue)
-                    Spacer()
-                    Text(info.label)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 8) {
-                    isolatedTerminalMenu(label: "AI 隔离启动")
-
-                    Button(action: { store.launchIsolatedChrome() }) {
-                        Label("隔离 Chrome", systemImage: "safari")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
-                            .foregroundStyle(.blue)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
     }
 
 }

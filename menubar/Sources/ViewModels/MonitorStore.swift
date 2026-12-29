@@ -525,7 +525,7 @@ final class MonitorStore {
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(sec), execute: item)
         }
         if !silent {
-            showToast("☕ 已开启防休眠 (\(label))")
+            showToast("常亮已开启 (\(label))")
         }
     }
 
@@ -554,7 +554,7 @@ final class MonitorStore {
             DispatchQueue.main.async(execute: reset)
         }
         if !silent {
-            showToast("已关闭防休眠")
+            showToast("常亮已关闭")
         }
     }
 
@@ -590,9 +590,9 @@ final class MonitorStore {
                 surgeOK = (sCode == 0)
             }
             if code == 0 && surgeOK {
-                self.showToast("✓ 系统 + Surge DNS 已清空")
+                self.showToast("系统与 Surge DNS 已刷新")
             } else if code == 0 {
-                self.showToast("✓ 系统 DNS 缓存已刷新")
+                self.showToast("DNS 已刷新")
             } else {
                 self.showToast("DNS 刷新失败")
             }
@@ -632,10 +632,10 @@ final class MonitorStore {
                     self.showDoctorSheet = true
                 }
                 if parsed.isEmpty {
-                    self.showToast("自检未能获取输出")
+                    self.showToast("诊断无输出")
                 } else {
                     let warns = parsed.filter { !$0.ok }.count
-                    self.showToast(warns == 0 ? "✓ 自检全通过 (\(parsed.count)/\(parsed.count))" : "⚠ 发现 \(warns) 项告警，已展开明细")
+                    self.showToast(warns == 0 ? "诊断通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
                 }
             }
         }
@@ -650,7 +650,7 @@ final class MonitorStore {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(out, forType: .string)
                 }
-                self.showToast("✓ 已复制 7 天周报")
+                self.showToast("7 天周报已复制")
             }
         }
     }
