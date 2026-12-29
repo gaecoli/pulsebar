@@ -312,7 +312,7 @@ struct PopoverView: View {
         HStack(spacing: 4) {
             ForEach(MonitorTab.allCases, id: \.self) { t in
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) { tab = t }
+                    tab = t
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: t.icon)

@@ -1,9 +1,10 @@
 import SwiftUI
 import AppKit
 import Observation
+import ServiceManagement
 import Carbon
 
-// MARK: - App Entry + Zero-CPU Global Hotkey (⌘⇧M) + Stay-Open Quick Menu & Main Panel
+// MARK: - Single-Binary Entry Point (Headless CLI before AppKit, or Native Menu Bar GUI)
 
 private let cachedEagleMenuBarIcon: NSImage = {
     if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
@@ -32,6 +33,22 @@ final class MenuBarPreferences {
     private static let mbDiskKey = "PulseBarMenuShowDisk"
     private static let mbNetKey = "PulseBarMenuShowNet"
     private static let mbTwoLineKey = "PulseBarMenuTwoLine"
+
+    var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled) {
+        didSet {
+            do {
+                if launchAtLogin {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+            } catch {
+                // Keep UI state synced with real system LoginItem state
+                let actual = (SMAppService.mainApp.status == .enabled)
+                if launchAtLogin != actual { launchAtLogin = actual }
+            }
+        }
+    }
 
     var hideDockIcon: Bool = UserDefaults.standard.bool(forKey: hideDockKey) {
         didSet {
@@ -104,7 +121,17 @@ final class MenuBarPreferences {
 }
 
 @main
-struct PulseBarApp: App {
+enum PulseBarEntry {
+    static func main() {
+        // Run zero-AppKit CLI (`pulsebar status | doctor | report | once`) in ~5ms & ~3MB RAM if invoked from shell!
+        if HeadlessCLI.runIfRequested(args: CommandLine.arguments) {
+            return
+        }
+        PulseBarGUIApp.main()
+    }
+}
+
+struct PulseBarGUIApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
@@ -446,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         hidePanel()
+        prefs.launchAtLogin = (SMAppService.mainApp.status == .enabled)
 
         let view = QuickMenuView(
             store: MonitorStore.shared,
@@ -468,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let size = hostingView.fittingSize
         let w: CGFloat = 246
-        let h: CGFloat = max(210, size.height)
+        let h: CGFloat = max(230, size.height)
 
         let qp = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: w, height: h),

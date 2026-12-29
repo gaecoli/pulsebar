@@ -5,7 +5,7 @@ REPO="gaecoli/pulsebar"
 APP_DST="/Applications/PulseBar.app"
 
 if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
-  echo "PulseBar currently supports macOS Apple Silicon (arm64)." >&2
+  echo "PulseBar supports macOS Apple Silicon (arm64)." >&2
   exit 1
 fi
 
@@ -30,6 +30,9 @@ if [ ! -x "$TMP_DIR/out/PulseBar.app/Contents/MacOS/PulseBar" ]; then
   exit 1
 fi
 
+launchctl bootout "gui/$(id -u)/dev.gaecoli.pulsebar" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/dev.gaecoli.pulsebar.plist"
+pkill -x pulsebar-daemon 2>/dev/null || true
 pkill -x PulseBar 2>/dev/null || true
 sleep 0.5
 rm -rf "$APP_DST"
@@ -37,10 +40,10 @@ mv "$TMP_DIR/out/PulseBar.app" "$APP_DST"
 xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
 
 if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
-  ln -sf "$APP_DST/Contents/MacOS/pulsebar-daemon" /opt/homebrew/bin/pulsebar
+  ln -sf "$APP_DST/Contents/MacOS/PulseBar" /opt/homebrew/bin/pulsebar
   echo "==> Linked CLI: /opt/homebrew/bin/pulsebar"
 fi
 
 echo "==> Launching PulseBar ${TAG}..."
 open "$APP_DST"
-echo "Done! Press ⌘⇧M or click the eagle icon in the Dock / Menu Bar."
+echo "Done! Press ⌘⇧M or click the eagle icon in the Menu Bar."

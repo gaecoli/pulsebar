@@ -99,6 +99,15 @@ struct QuickMenuView: View {
                 // 3. Compact System Toggles
                 VStack(spacing: 7) {
                     HStack {
+                        Text("开机启动")
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Toggle("", isOn: $prefs.launchAtLogin)
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .labelsHidden()
+                    }
+                    HStack {
                         Text("时区自动对齐")
                             .font(.system(size: 11, weight: .medium))
                         Spacer()

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.0.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 APP="$ROOT/menubar/build/PulseBar.app"
@@ -9,11 +9,12 @@ APP="$ROOT/menubar/build/PulseBar.app"
 rm -rf "$DIST"
 mkdir -p "$DIST"
 
-echo "==> Running Go vet & race tests..."
-(cd "$ROOT" && go vet ./... && go test -race -count=1 ./...)
-
-echo "==> Building PulseBar.app v${VERSION} (UI + bundled Go daemon + Chrome AI Shield)..."
+echo "==> Building Pure-Swift Single-Binary PulseBar.app v${VERSION}..."
+chmod +x "$ROOT/menubar/build.sh"
 PULSEBAR_VERSION="${VERSION}" "$ROOT/menubar/build.sh"
+
+echo "==> Smoke-testing built-in headless CLI..."
+"$APP/Contents/MacOS/PulseBar" help >/dev/null
 
 # 1. Create clean drag-to-Applications DMG
 STAGE="$DIST/dmg-stage"
@@ -31,7 +32,7 @@ ZIP="$DIST/PulseBar-v${VERSION}-arm64.zip"
 DMG_SHA=$(shasum -a 256 "$DMG" | awk '{print $1}')
 ZIP_SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
 
-# 3. Update Homebrew Cask formula with exact version & SHA256
+# 3. Update Homebrew Cask formula with exact version & SHA256 (single binary target!)
 mkdir -p "$ROOT/Casks"
 cat > "$ROOT/Casks/pulsebar.rb" <<EOF
 cask "pulsebar" do
@@ -40,14 +41,14 @@ cask "pulsebar" do
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
-  desc "Open-source macOS menu bar monitor, AI token ledger & hardware Soft-KVM"
+  desc "Open-source single-process macOS menu bar monitor, AI token ledger & Soft-KVM"
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"
 
   app "PulseBar.app"
-  binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"
+  binary "#{appdir}/PulseBar.app/Contents/MacOS/PulseBar", target: "pulsebar"
 
   zap trash: [
     "~/.cache/pulsebar",

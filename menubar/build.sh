@@ -1,13 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${PULSEBAR_VERSION:-1.0.2}"
+VERSION="${PULSEBAR_VERSION:-2.0.0}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 APP="$DIR/build/PulseBar.app"
 BIN="$APP/Contents/MacOS/PulseBar"
-DAEMON="$APP/Contents/MacOS/pulsebar-daemon"
 
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cat > "$APP/Contents/Info.plist" <<EOF
@@ -35,16 +35,12 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# 1. Build bundled pure-Go telemetry daemon (CGO_ENABLED=0, arm64)
-(cd "$ROOT" && CGO_ENABLED=0 GOARCH=arm64 GOOS=darwin go build -trimpath -ldflags="-s -w" -o "$DAEMON" ./cmd/exporter)
-
-# 2. Bundle Chrome AI Shield extension inside app resources
+# 1. Bundle Chrome AI Shield extension inside app resources
 if [ -d "$ROOT/chrome-ext" ]; then
-  rm -rf "$APP/Contents/Resources/chrome-ext"
   cp -R "$ROOT/chrome-ext" "$APP/Contents/Resources/chrome-ext"
 fi
 
-# 3. Generate macOS squircle AppIcon.icns + Retina MenuBarIcon@2x.png
+# 2. Generate macOS squircle AppIcon.icns + Retina MenuBarIcon@2x.png
 ICONSET="$DIR/build/AppIcon.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
@@ -56,7 +52,7 @@ swift "$DIR/gen_icon.swift" \
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-# 4. Compile native SwiftUI Liquid Glass app (layered Sources/**/*.swift)
+# 3. Compile 100% Pure-Swift Single-Binary App + Headless CLI (Zero Go Daemon)
 SWIFT_SOURCES=()
 while IFS= read -r f; do
   SWIFT_SOURCES+=("$f")
@@ -65,16 +61,20 @@ done < <(find "$DIR/Sources" -name '*.swift' | sort)
 swiftc -O -whole-module-optimization \
   -parse-as-library \
   -target arm64-apple-macos14.0 \
+  -lsqlite3 \
   -framework Carbon \
   -framework IOKit \
   -framework CoreAudio \
   -framework IOBluetooth \
   -framework Network \
   -framework CryptoKit \
+  -framework ServiceManagement \
   "${SWIFT_SOURCES[@]}" \
   -o "$BIN"
 
-# 5. Ad-hoc sign bundle cleanly so macOS Gatekeeper/LaunchServices recognize it consistently
+strip -x "$BIN" 2>/dev/null || true
+
+# 4. Ad-hoc sign single-binary bundle cleanly
 codesign --force --deep --sign - "$APP" 2>/dev/null || true
 
-echo "Built: $APP (UI $(du -sh "$BIN" | awk '{print $1}'), Daemon $(du -sh "$DAEMON" | awk '{print $1}'))"
+echo "Built Single-Process Native App: $APP (Binary $(du -sh "$BIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"
