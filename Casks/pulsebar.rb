@@ -1,6 +1,6 @@
 cask "pulsebar" do
-  version "1.3.3"
-  sha256 "712f290598ef3f28678902abaf91e7821d9d9dc172d27068536a9f875fa224a4"
+  version "1.4.0"
+  sha256 "63757fdb207e50f56f9051dcf13dc0126343c92b36d411ece6e9466db53b6e83"
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
@@ -8,7 +8,7 @@ cask "pulsebar" do
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :ventura"
+  depends_on macos: ">= :sonoma"
 
   app "PulseBar.app"
   binary "#{appdir}/PulseBar.app/Contents/MacOS/pulsebar-daemon", target: "pulsebar"

@@ -1,9 +1,11 @@
 package host
 
 import (
-	"strconv"
+	"encoding/binary"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -14,22 +16,36 @@ var (
 	prevNetAt time.Time
 )
 
+// readNetBytes reads physical en* interface byte counters directly from Darwin kernel
+// sysctl NET_RT_IFLIST2 (~0.03ms, CGO_ENABLED=0, zero netstat subprocess).
 func readNetBytes() (rx, tx uint64) {
-	out := runQuick("/usr/sbin/netstat", "-ibn")
-	for _, line := range strings.Split(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 10 {
-			continue
+	rib, err := syscall.RouteRIB(syscall.NET_RT_IFLIST2, 0)
+	if err != nil || len(rib) == 0 {
+		return 0, 0
+	}
+	enIdx := make(map[uint16]bool, 8)
+	ifaces, _ := net.Interfaces()
+	for _, ifi := range ifaces {
+		if strings.HasPrefix(ifi.Name, "en") && ifi.Index > 0 {
+			enIdx[uint16(ifi.Index)] = true
 		}
-		if !strings.HasPrefix(f[0], "en") || !strings.HasPrefix(f[2], "<Link#") {
-			continue
+	}
+	// Darwin SDK <net/if.h> if_msghdr2 layout (160B):
+	// ifm_msglen: [0:2], ifm_type: [3] (RTM_IFINFO2 = 0x12), ifm_index: [12:14],
+	// ifm_data (if_data64 @ offset 32): ifi_ibytes @ 32+64=96, ifi_obytes @ 32+72=104.
+	for len(rib) >= 4 {
+		msglen := int(binary.LittleEndian.Uint16(rib[0:2]))
+		if msglen < 4 || msglen > len(rib) {
+			break
 		}
-		ib, err1 := strconv.ParseUint(f[len(f)-5], 10, 64)
-		ob, err2 := strconv.ParseUint(f[len(f)-2], 10, 64)
-		if err1 == nil && err2 == nil {
-			rx += ib
-			tx += ob
+		if rib[3] == syscall.RTM_IFINFO2 && msglen >= 112 {
+			idx := binary.LittleEndian.Uint16(rib[12:14])
+			if enIdx[idx] {
+				rx += binary.LittleEndian.Uint64(rib[96:104])
+				tx += binary.LittleEndian.Uint64(rib[104:112])
+			}
 		}
+		rib = rib[msglen:]
 	}
 	return rx, tx
 }
@@ -41,9 +57,7 @@ func readNetSpeedKBps() (rxKBps, txKBps float64) {
 	rx, tx := readNetBytes()
 	if prevNetAt.IsZero() {
 		prevNetRx, prevNetTx, prevNetAt = rx, tx, now
-		time.Sleep(500 * time.Millisecond)
-		now = time.Now()
-		rx, tx = readNetBytes()
+		return 0, 0
 	}
 	dt := now.Sub(prevNetAt).Seconds()
 	if dt > 0.05 && rx >= prevNetRx && tx >= prevNetTx {

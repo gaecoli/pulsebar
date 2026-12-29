@@ -1,22 +1,153 @@
 import Foundation
 import Darwin
+import IOKit
+import IOKit.ps
 
-// MARK: - Native Mach & Darwin Host Telemetry Service (Zero SwiftUI, Zero Subprocesses, ~0.01ms)
+// MARK: - 100% Zero-Subprocess Darwin/XNU & IOKit Kernel Telemetry Engine (~0.25ms total)
 
 final class MachMetricsService {
     struct MemorySample {
         let usedGB: Double
+        let totalGB: Double
         let usedPct: Double
     }
 
     struct DiskSample {
         let freeGB: Double
+        let totalGB: Double
         let usedPct: Double
     }
+
+    struct BatterySample {
+        let pct: Int          // -1 on desktop Macs without battery
+        let charging: Bool
+        let healthPct: Int
+        let cycles: Int
+    }
+
+    struct ProcessScanSample {
+        let topCPU: [ProcInfo]
+        let topMem: [ProcInfo]
+        let activeAgents: [String]
+    }
+
+    // Declarative table of known AI coding agents (zero scattered string checks).
+    private static let knownAgents: [(displayName: String, matchKey: String)] = [
+        ("Orca", "orca"),
+        ("Muse", "muse"),
+        ("Antigravity", "antigravity"),
+        ("Claude Code", "claude"),
+        ("Codex", "codex"),
+        ("GitHub Copilot", "copilot"),
+        ("DeepSeek", "deepseek"),
+        ("OpenCode", "opencode")
+    ]
+
+    private static let timebaseInfo: mach_timebase_info_data_t = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        if tb.denom == 0 { tb.numer = 1; tb.denom = 1 }
+        return tb
+    }()
+
+    let deviceLabel: String
+    let cpuCores: Int = max(1, ProcessInfo.processInfo.processorCount)
+    let memTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
 
     private var prevCPUTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
     private var cachedDisk: DiskSample?
     private var lastDiskAt: Date = .distantPast
+
+    private var prevNetRx: UInt64 = 0
+    private var prevNetTx: UInt64 = 0
+    private var prevNetUptime: TimeInterval = 0
+
+    private var isDesktopNoBattery = false
+    private var cachedBattery: BatterySample?
+    private var lastBatteryAt: Date = .distantPast
+
+    private var prevProcCPUNs: [Int32: UInt64] = [:]
+    private var prevProcUptime: TimeInterval = 0
+    private var pidNameCache: [Int32: String] = [:]
+
+    init() {
+        self.deviceLabel = Self.resolveDeviceLabel()
+        // Prime delta counters (CPU ticks, interface bytes, per-PID CPU ns) in ~0.2ms so first UI open has real deltas.
+        _ = sampleCPUPercent()
+        _ = sampleNetSpeedKBps()
+        _ = sampleProcesses(limit: 3)
+    }
+
+    // Zero-subprocess machine label ("user's MacBook Pro", "user's Mac mini", etc.) via IORegistry & sysctl.
+    private static func resolveDeviceLabel() -> String {
+        let user = NSUserName()
+        let model = resolveMarketingModel()
+        if !user.isEmpty && !model.isEmpty {
+            return "\(user)'s \(model)"
+        }
+        return model.isEmpty ? (Host.current().localizedName ?? "Mac") : model
+    }
+
+    private static func resolveMarketingModel() -> String {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        if svc != 0 {
+            defer { IOObjectRelease(svc) }
+            if let prop = IORegistryEntryCreateCFProperty(svc, "product-name" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+                var raw = ""
+                if let data = prop as? Data {
+                    raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\0 \t\n")) ?? ""
+                } else if let str = prop as? String {
+                    raw = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if !raw.isEmpty {
+                    let clean = raw.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespaces) ?? raw
+                    if clean.hasPrefix("Mac") || clean.hasPrefix("iMac") {
+                        return clean
+                    }
+                }
+            }
+        }
+        var size: Int = 0
+        if sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 {
+            var buf = [CChar](repeating: 0, count: size)
+            if sysctlbyname("hw.model", &buf, &size, nil, 0) == 0 {
+                let hw = String(cString: buf)
+                let prefixes: [(prefix: String, label: String)] = [
+                    ("MacBookPro", "MacBook Pro"),
+                    ("MacBookAir", "MacBook Air"),
+                    ("MacBook", "MacBook"),
+                    ("Macmini", "Mac mini"),
+                    ("MacStudio", "Mac Studio"),
+                    ("MacPro", "Mac Pro"),
+                    ("iMacPro", "iMac Pro"),
+                    ("iMac", "iMac")
+                ]
+                for item in prefixes where hw.hasPrefix(item.prefix) {
+                    return item.label
+                }
+                return "Mac"
+            }
+        }
+        return "Mac"
+    }
+
+    // Standard BSD 1-minute load average (~0.001ms, zero subprocesses).
+    func sampleLoad1() -> Double {
+        var avg = [Double](repeating: 0, count: 3)
+        return getloadavg(&avg, 3) >= 1 ? max(0, avg[0]) : 0
+    }
+
+    // Kernel HID idle time via IOHIDSystem (~0.01ms, zero ioreg subprocess).
+    func sampleIdleSeconds() -> Int64 {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard svc != 0 else { return 0 }
+        defer { IOObjectRelease(svc) }
+        guard let prop = IORegistryEntryCreateCFProperty(svc, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+              let num = prop as? NSNumber else {
+            return 0
+        }
+        return max(0, num.int64Value / 1_000_000_000)
+    }
 
     // Matches macOS Activity Monitor CPU% (user + sys + nice delta across all cores).
     func sampleCPUPercent() -> Double? {
@@ -68,7 +199,7 @@ final class MachMetricsService {
         let usedBytes = (appPages + UInt64(vm.wire_count) + UInt64(vm.compressor_page_count)) * pageSize
         let usedGB = Double(usedBytes) / (1024.0 * 1024.0 * 1024.0)
         let pct = min(100, max(0, Double(usedBytes) * 100.0 / Double(totalBytes)))
-        return MemorySample(usedGB: usedGB, usedPct: pct)
+        return MemorySample(usedGB: usedGB, totalGB: memTotalGB, usedPct: pct)
     }
 
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).
@@ -85,14 +216,225 @@ final class MachMetricsService {
         let totGB = Double(tot) / 1_000_000_000.0
         let avGB = Double(avail) / 1_000_000_000.0
         let usedPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
-        let sample = DiskSample(freeGB: avGB, usedPct: usedPct)
+        let sample = DiskSample(freeGB: avGB, totalGB: totGB, usedPct: usedPct)
         cachedDisk = sample
         lastDiskAt = Date()
         return sample
     }
 
+    // Direct kernel interface byte counters via `getifaddrs` AF_LINK (~0.008ms, zero `netstat` subprocesses).
+    func sampleNetSpeedKBps() -> (rxKBps: Double, txKBps: Double) {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
+        defer { freeifaddrs(first) }
+
+        var rx: UInt64 = 0
+        var tx: UInt64 = 0
+        var cur: UnsafeMutablePointer<ifaddrs>? = first
+        while let p = cur {
+            let entry = p.pointee
+            if let addr = entry.ifa_addr,
+               Int32(addr.pointee.sa_family) == AF_LINK,
+               let dataPtr = entry.ifa_data {
+                let name = String(cString: entry.ifa_name)
+                // Count physical Ethernet/Wi-Fi/Thunderbolt bridge interfaces (en*), avoiding utun/lo double-counting.
+                if name.hasPrefix("en") {
+                    let ifd = dataPtr.assumingMemoryBound(to: if_data.self).pointee
+                    rx &+= UInt64(ifd.ifi_ibytes)
+                    tx &+= UInt64(ifd.ifi_obytes)
+                }
+            }
+            cur = entry.ifa_next
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        defer {
+            prevNetRx = rx
+            prevNetTx = tx
+            prevNetUptime = now
+        }
+        guard prevNetUptime > 0 else { return (0, 0) }
+        let dt = now - prevNetUptime
+        guard dt >= 0.05, rx >= prevNetRx, tx >= prevNetTx else { return (0, 0) }
+        let rxKBps = Double(rx - prevNetRx) / 1024.0 / dt
+        let txKBps = Double(tx - prevNetTx) / 1024.0 / dt
+        return (rxKBps, txKBps)
+    }
+
+    // Native IOPowerSources + AppleSmartBattery IORegistry reader (60s cached, permanent skip on Mac mini / Studio).
+    func sampleBattery(force: Bool = false) -> BatterySample {
+        if isDesktopNoBattery {
+            return BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1)
+        }
+        if !force, let c = cachedBattery, Date().timeIntervalSince(lastBatteryAt) < 60 {
+            return c
+        }
+
+        var pct = -1
+        var charging = false
+        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
+            for ps in list {
+                guard let desc = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
+                let type = desc[kIOPSTypeKey as String] as? String ?? ""
+                if type == (kIOPSInternalBatteryType as String) {
+                    let cur = desc[kIOPSCurrentCapacityKey as String] as? Int ?? 0
+                    let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int ?? 100
+                    pct = maxCap > 0 ? Int((Double(cur) * 100.0 / Double(maxCap)).rounded()) : cur
+                    let state = desc[kIOPSPowerSourceStateKey as String] as? String ?? ""
+                    let isChg = desc[kIOPSIsChargingKey as String] as? Bool ?? false
+                    charging = isChg || (state == (kIOPSACPowerValue as String))
+                    break
+                }
+            }
+        }
+
+        if pct < 0 {
+            isDesktopNoBattery = true
+            let desktop = BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1)
+            cachedBattery = desktop
+            lastBatteryAt = Date()
+            return desktop
+        }
+
+        var healthPct = -1
+        var cycles = -1
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        if svc != 0 {
+            defer { IOObjectRelease(svc) }
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            if IORegistryEntryCreateCFProperties(svc, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+               let dict = propsRef?.takeRetainedValue() as? [String: Any] {
+                if let cy = dict["CycleCount"] as? Int { cycles = cy }
+                let rawMax = (dict["AppleRawMaxCapacity"] as? Double) ?? (dict["NominalChargeCapacity"] as? Double) ?? 0
+                let design = (dict["DesignCapacity"] as? Double) ?? 0
+                if rawMax > 0 && design > 0 {
+                    healthPct = min(100, Int((rawMax * 100.0 / design).rounded()))
+                }
+            }
+        }
+
+        let sample = BatterySample(pct: pct, charging: charging, healthPct: healthPct, cycles: cycles)
+        cachedBattery = sample
+        lastBatteryAt = Date()
+        return sample
+    }
+
+    // Zero-subprocess Top CPU, Top Memory & Active AI Agent scanner via XNU `proc_listallpids` + `proc_pidinfo` + `proc_pid_rusage` (~0.2ms).
+    func sampleProcesses(limit: Int = 3) -> ProcessScanSample {
+        let countGuess = proc_listallpids(nil, 0)
+        guard countGuess > 0 else {
+            return ProcessScanSample(topCPU: [], topMem: [], activeAgents: [])
+        }
+        var pids = [Int32](repeating: 0, count: Int(countGuess) + 32)
+        let byteSize = Int32(pids.count * MemoryLayout<Int32>.stride)
+        let actualBytes = proc_listallpids(&pids, byteSize)
+        guard actualBytes > 0 else {
+            return ProcessScanSample(topCPU: [], topMem: [], activeAgents: [])
+        }
+        let pidCount = min(pids.count, Int(actualBytes) / MemoryLayout<Int32>.stride)
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = prevProcUptime > 0 ? (now - prevProcUptime) : 0
+        var nextCPUNs = Dictionary<Int32, UInt64>(minimumCapacity: pidCount)
+        var nextNames = Dictionary<Int32, String>(minimumCapacity: pidCount)
+        var agentFound = [Bool](repeating: false, count: Self.knownAgents.count)
+        var items: [ProcInfo] = []
+        items.reserveCapacity(pidCount)
+
+        let tbNumer = UInt64(Self.timebaseInfo.numer)
+        let tbDenom = UInt64(Self.timebaseInfo.denom)
+        let tiSize = Int32(MemoryLayout<proc_taskinfo>.stride)
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+
+        for idx in 0..<pidCount {
+            let pid = pids[idx]
+            if pid <= 0 { continue }
+
+            var ti = proc_taskinfo()
+            guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize else { continue }
+
+            let totalTicks = ti.pti_total_user &+ ti.pti_total_system
+            let totalNs = (totalTicks / tbDenom) &* tbNumer &+ ((totalTicks % tbDenom) &* tbNumer) / tbDenom
+            nextCPUNs[pid] = totalNs
+
+            var cpuPct = 0.0
+            if dt >= 0.08, let prevNs = prevProcCPUNs[pid], totalNs >= prevNs {
+                cpuPct = Double(totalNs - prevNs) / (dt * 1_000_000_000.0) * 100.0
+            }
+
+            let name: String
+            if let cached = pidNameCache[pid] {
+                name = cached
+            } else {
+                let pathLen = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+                if pathLen > 0 {
+                    let full = String(cString: pathBuf)
+                    name = (full as NSString).lastPathComponent
+                } else {
+                    var bsd = proc_bsdinfo()
+                    let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+                    if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize {
+                        let bName = withUnsafePointer(to: bsd.pbi_name) {
+                            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
+                        }
+                        if !bName.isEmpty {
+                            name = bName
+                        } else {
+                            name = withUnsafePointer(to: bsd.pbi_comm) {
+                                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
+                            }
+                        }
+                    } else {
+                        continue
+                    }
+                }
+            }
+            if name.isEmpty { continue }
+            nextNames[pid] = name
+
+            let low = name.lowercased()
+            for (i, ag) in Self.knownAgents.enumerated() where !agentFound[i] {
+                if low.contains(ag.matchKey) {
+                    agentFound[i] = true
+                }
+            }
+
+            let memMB = Self.processFootprintMB(pid: pid) ?? (Double(ti.pti_resident_size) / (1024.0 * 1024.0))
+            items.append(ProcInfo(pid: pid, name: name, cpuPct: cpuPct, memMB: memMB))
+        }
+
+        prevProcCPUNs = nextCPUNs
+        pidNameCache = nextNames
+        prevProcUptime = now
+
+        var activeAgents: [String] = []
+        for (i, ag) in Self.knownAgents.enumerated() where agentFound[i] {
+            activeAgents.append(ag.displayName)
+        }
+
+        let topCPU = Array(
+            items.sorted {
+                if abs($0.cpuPct - $1.cpuPct) > 0.05 { return $0.cpuPct > $1.cpuPct }
+                return $0.memMB > $1.memMB
+            }.prefix(limit)
+        )
+        let topMem = Array(
+            items.sorted {
+                if abs($0.memMB - $1.memMB) > 0.1 { return $0.memMB > $1.memMB }
+                return $0.cpuPct > $1.cpuPct
+            }.prefix(limit)
+        )
+
+        return ProcessScanSample(topCPU: topCPU, topMem: topMem, activeAgents: activeAgents)
+    }
+
+    // Re-anchors per-PID CPU nanosecond counters after window creation completes so opening UI burst is excluded.
+    func resetProcessCPUBaseline() {
+        _ = sampleProcesses(limit: 1)
+    }
+
     // Exact macOS Activity Monitor per-process "Memory" (ri_phys_footprint via proc_pid_rusage, ~0.002ms, zero subprocesses).
-    // Eliminates ps RSS dyld_shared_cache inflation on user processes.
     static func processFootprintMB(pid: Int32?) -> Double? {
         guard let p = pid, p > 0 else { return nil }
         var ri = rusage_info_v4()

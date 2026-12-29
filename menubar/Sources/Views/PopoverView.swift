@@ -30,9 +30,9 @@ enum ProcSort {
 }
 
 struct PopoverView: View {
-    @ObservedObject var store: MonitorStore
-    @ObservedObject var hw = HardwareController.shared
-    @ObservedObject var fed = FederationService.shared
+    var store: MonitorStore
+    var hw = HardwareController.shared
+    @Bindable var fed = FederationService.shared
     var onClose: (() -> Void)? = nil
     @State var tab: MonitorTab = .overview
     @State var range: TokenRange = .today
@@ -121,7 +121,7 @@ struct PopoverView: View {
         .onAppear {
             store.setPanelVisible(true)
         }
-        .onChange(of: tab) { newTab in
+        .onChange(of: tab) { _, newTab in
             if newTab == .devices {
                 hw.refreshOnOpen()
                 fed.refreshPairedStatuses()
@@ -233,15 +233,15 @@ struct PopoverView: View {
                 Circle().fill(presenceColor).frame(width: 7.5, height: 7.5)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(store.live?.host.deviceLabel ?? "PulseBar")
+                Text(store.hostDeviceLabel)
                     .font(.system(size: 13, weight: .semibold))
                 Text(presenceText)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if let live = store.live {
-                Text(shortTime(live.ts))
+            if !store.hostSampleTime.isEmpty {
+                Text(store.hostSampleTime)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
@@ -437,7 +437,7 @@ struct PopoverView: View {
     }
 
     var presenceColor: Color {
-        switch store.live?.host.presence {
+        switch store.hostPresence {
         case "active": return .green
         case "working": return .purple
         case "idle": return .orange
@@ -446,7 +446,7 @@ struct PopoverView: View {
     }
 
     var presenceText: String {
-        switch store.live?.host.presence {
+        switch store.hostPresence {
         case "active": return "活跃在线"
         case "working": return "锁屏远程干活中"
         case "idle": return "短时闲置"

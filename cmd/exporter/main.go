@@ -8,9 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -51,8 +51,6 @@ type Server struct {
 	strictPrivacy      bool
 	outPath            string
 	compactPath        string
-	livePath           string
-	detailPath         string
 	lastAgentActiveAt  time.Time
 	lastManualRefresh  time.Time
 	lastSlowRefresh    time.Time
@@ -221,12 +219,13 @@ func (s *Server) refreshAll(includeSlow bool, refreshHost bool, changedPaths ...
 		scanMs, changed = s.engine.ScanPaths(changedPaths)
 	} else {
 		scanMs, changed = s.engine.ScanIncremental()
-		if refreshHost {
-			s.engine.FlushState()
-		}
 	}
 	if changed {
 		s.lastAgentActiveAt = time.Now()
+		if s.lastDiskFlush.IsZero() || time.Since(s.lastDiskFlush) >= 30*time.Second {
+			s.lastDiskFlush = time.Now()
+			s.engine.FlushState()
+		}
 	}
 	watchedFDs := 0
 	watchMode := "60s-poll"
@@ -246,16 +245,22 @@ func (s *Server) refreshAll(includeSlow bool, refreshHost bool, changedPaths ...
 	curQuotas := s.quotas
 	curNet := s.netSnap
 	curHost := s.summary.Host
-	prevDetailHash := s.detailHash
 	s.mu.RUnlock()
 
-	// Only spawn host subprocesses (ps/vm_stat/ioreg/netstat) on 60s ticker or first boot,
-	// never on high-frequency kqueue token-append wakeups!
+	// Only collect host metrics when explicitly requested (e.g. CLI --once or ?host=1);
+	// Swift UI collects 100% of host metrics in-process via Mach/IOKit with zero subprocesses!
 	h := curHost
-	if refreshHost || h.Hostname == "" {
+	if refreshHost {
 		h = host.CollectHostStatus(s.deviceLabel, recentAgentActive)
-	} else if recentAgentActive && h.Presence != "active" {
-		h.Presence = "working"
+	} else {
+		if h.DeviceLabel == "" {
+			h.DeviceLabel = s.deviceLabel
+			h.Online = true
+			h.CPUCores = runtime.NumCPU()
+		}
+		if recentAgentActive && h.Presence != "active" {
+			h.Presence = "working"
+		}
 	}
 
 	// Run slow external CLI calls (orca / surge-cli) outside s.mu.Lock() so HTTP endpoints never stall.
@@ -402,27 +407,15 @@ func (s *Server) refreshAll(includeSlow bool, refreshHost bool, changedPaths ...
 	s.summaryHash = resp.ContentHash
 	outPath := s.outPath
 	compactPath := s.compactPath
-	livePath := s.livePath
-	detailPath := s.detailPath
-	shouldFlushDisk := s.lastDiskFlush.IsZero() || time.Since(s.lastDiskFlush) >= 60*time.Second
-	if shouldFlushDisk {
-		s.lastDiskFlush = now
-	}
 	s.mu.Unlock()
 
-	if shouldFlushDisk {
-		if outPath != "" && len(b) > 0 {
-			writeAtomic(outPath, b)
-		}
-		if compactPath != "" && len(cb) > 0 {
-			writeAtomic(compactPath, cb)
-		}
-		if livePath != "" && len(liveBytes) > 0 {
-			writeAtomic(livePath, liveBytes)
-		}
-		if detailPath != "" && len(detailBytes) > 0 && (detailHash != prevDetailHash || prevDetailHash == "") {
-			writeAtomic(detailPath, detailBytes)
-		}
+	// Zero background SSD wear: snapshots stay 100% in RAM and serve over Unix Domain Socket.
+	// Optional file export only runs if --out / --compact-out was explicitly passed on CLI.
+	if outPath != "" && len(b) > 0 {
+		writeAtomic(outPath, b)
+	}
+	if compactPath != "" && len(cb) > 0 {
+		writeAtomic(compactPath, cb)
 	}
 }
 
@@ -512,11 +505,12 @@ func writeJSONWithETag(w http.ResponseWriter, r *http.Request, etag string, body
 }
 
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("refresh") == "1" {
+	wantHost := r.URL.Query().Get("host") == "1"
+	if r.URL.Query().Get("refresh") == "1" || wantHost {
 		now := time.Now()
 		s.mu.Lock()
-		canFast := now.Sub(s.lastManualRefresh) >= 3*time.Second
-		canSlow := now.Sub(s.lastSlowRefresh) >= 20*time.Second
+		canFast := now.Sub(s.lastManualRefresh) >= 2*time.Second
+		canSlow := r.URL.Query().Get("refresh") == "1" && now.Sub(s.lastSlowRefresh) >= 20*time.Second
 		if canFast {
 			s.lastManualRefresh = now
 		}
@@ -525,11 +519,9 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		if canFast {
-			// Stage 1: instant fast refresh (~100ms) for host + incremental AI tokens — never blocks HTTP!
-			s.refreshAll(false, true)
+			s.refreshAll(false, wantHost)
 		}
 		if canSlow {
-			// Stage 2: async slow refresh (Surge + Quotas) in background, capped to once per 20s (never piles up).
 			go s.refreshAll(true, false)
 		}
 	}
@@ -541,6 +533,9 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("host") == "1" {
+		s.refreshAll(false, true)
+	}
 	s.mu.RLock()
 	b := s.liveBytes
 	etag := s.liveHash
@@ -666,23 +661,18 @@ func main() {
 		}
 	}
 	cacheDir := filepath.Dir(stPath)
-	outPath := *outFile
+	_ = os.MkdirAll(cacheDir, 0o700)
+	outPath := strings.TrimSpace(*outFile)
+	// Remove legacy periodic disk snapshot files so ~/.cache/pulsebar stays zero-churn!
 	if outPath == "" {
-		outPath = filepath.Join(cacheDir, "latest-summary.json")
+		for _, legacySnap := range []string{"live.json", "detail.json", "latest-summary.json"} {
+			_ = os.Remove(filepath.Join(cacheDir, legacySnap))
+		}
 	}
 	devLabel := strings.TrimSpace(*device)
 	if devLabel == "" {
 		userName := strings.TrimSpace(os.Getenv("USER"))
-		var modelName string
-		if out, err := exec.Command("/usr/sbin/system_profiler", "SPHardwareDataType").Output(); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				trim := strings.TrimSpace(line)
-				if strings.HasPrefix(trim, "Model Name:") {
-					modelName = strings.TrimSpace(strings.TrimPrefix(trim, "Model Name:"))
-					break
-				}
-			}
-		}
+		modelName := detectMarketingModelSysctl()
 		switch {
 		case userName != "" && modelName != "":
 			devLabel = userName + "'s " + modelName
@@ -728,10 +718,8 @@ func main() {
 		strictPrivacy: strings.EqualFold(*privacyMode, "strict"),
 		outPath:       outPath,
 		compactPath:   *compactFile,
-		livePath:      filepath.Join(cacheDir, "live.json"),
-		detailPath:    filepath.Join(cacheDir, "detail.json"),
 	}
-	srv.refreshAll(true, true)
+	srv.refreshAll(true, *once)
 
 	if *once {
 		if kw != nil {
@@ -748,25 +736,24 @@ func main() {
 		})
 	}
 
+	// Zero-subprocess background loop: no 60s ps/vm_stat/ioreg polling!
+	// Only runs a lazy 5-minute fallback incremental token & quota check (10m on battery).
+	_ = interval
 	go func() {
-		fastTicker := time.NewTicker(*interval)
 		slowTicker := time.NewTicker(5 * time.Minute)
-		defer fastTicker.Stop()
 		defer slowTicker.Stop()
 		slowTickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-fastTicker.C:
-				srv.refreshAll(false, true)
 			case <-slowTicker.C:
 				slowTickCount++
-				// On battery power, stretch Surge probing from 5m to 10m to minimize radio/CPU wakeups
 				if host.IsOnBattery() && slowTickCount%2 == 1 {
+					srv.refreshAll(false, false)
 					continue
 				}
-				srv.refreshAll(true, true)
+				srv.refreshAll(true, false)
 			}
 		}
 	}()
@@ -778,6 +765,26 @@ func main() {
 	mux.HandleFunc("/api/v1/detail", srv.withAuthAndCORS(srv.handleDetail))
 	mux.HandleFunc("/api/v1/exporter", srv.withAuthAndCORS(srv.handleExporterPerf))
 	mux.HandleFunc("/metrics", srv.withAuthAndCORS(srv.handleMetrics))
+
+	// Primary zero-overhead local IPC: Unix Domain Socket (~/.cache/pulsebar/pulsebar.sock, 0600)
+	sockPath := filepath.Join(cacheDir, "pulsebar.sock")
+	_ = os.Remove(sockPath)
+	var unixLn net.Listener
+	if ln, err := net.Listen("unix", sockPath); err == nil {
+		_ = os.Chmod(sockPath, 0o600)
+		unixLn = ln
+		unixSrv := &http.Server{
+			Handler:           mux,
+			ReadHeaderTimeout: 3 * time.Second,
+			WriteTimeout:      5 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		go func() {
+			if err := unixSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Printf("unix socket server error: %v", err)
+			}
+		}()
+	}
 
 	httpSrv := &http.Server{
 		Addr:              *listen,
@@ -813,14 +820,44 @@ func main() {
 			kw.Close()
 		}
 		_ = eng.State.Save(stPath)
+		if unixLn != nil {
+			_ = unixLn.Close()
+		}
+		_ = os.Remove(sockPath)
 		_ = httpSrv.Close()
 		if httpsSrv != nil {
 			_ = httpsSrv.Close()
 		}
 	}()
 
-	log.Printf("pulsebar listening on http://%s (device=%s, state=%s)", *listen, *device, stPath)
+	log.Printf("pulsebar listening on unix://%s + http://%s (state=%s)", sockPath, *listen, stPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http server: %v", err)
 	}
+}
+
+func detectMarketingModelSysctl() string {
+	hw, err := syscall.Sysctl("hw.model")
+	if err != nil || hw == "" {
+		return "Mac"
+	}
+	prefixes := []struct {
+		prefix string
+		label  string
+	}{
+		{"MacBookPro", "MacBook Pro"},
+		{"MacBookAir", "MacBook Air"},
+		{"MacBook", "MacBook"},
+		{"Macmini", "Mac mini"},
+		{"MacStudio", "Mac Studio"},
+		{"MacPro", "Mac Pro"},
+		{"iMacPro", "iMac Pro"},
+		{"iMac", "iMac"},
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(hw, p.prefix) {
+			return p.label
+		}
+	}
+	return "Mac"
 }

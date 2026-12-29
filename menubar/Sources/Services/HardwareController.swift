@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import AppKit
 import CoreGraphics
 import CoreAudio
@@ -14,7 +15,8 @@ import Darwin
 // 3. IOKit HID Bluetooth peripheral battery levels
 // 4. ProcessInfo thermal pressure state
 
-final class HardwareController: ObservableObject {
+@Observable
+final class HardwareController {
     static let shared = HardwareController()
 
     enum BrightnessMode: String {
@@ -56,14 +58,14 @@ final class HardwareController: ObservableObject {
         let detail: String? // e.g. "L 90% · R 85%" for AirPods
     }
 
-    @Published var displays: [DisplayItem] = []
-    @Published var audioOutputs: [AudioOutputItem] = []
-    @Published var audioInputs: [AudioOutputItem] = []
-    @Published var lockedInputName: String? = UserDefaults.standard.string(forKey: "PulseBarLockedAudioInputName")
-    @Published var btBatteries: [BTPeripheralItem] = []
-    @Published var thermalState: ProcessInfo.ThermalState = .nominal
+    var displays: [DisplayItem] = []
+    var audioOutputs: [AudioOutputItem] = []
+    var audioInputs: [AudioOutputItem] = []
+    var lockedInputName: String? = UserDefaults.standard.string(forKey: "PulseBarLockedAudioInputName")
+    var btBatteries: [BTPeripheralItem] = []
+    var thermalState: ProcessInfo.ThermalState = .nominal
 
-    private var audioInputListenerInstalled = false
+    @ObservationIgnored private var audioInputListenerInstalled = false
 
     var hasExternalDisplay: Bool {
         displays.contains { !$0.isBuiltIn }
@@ -75,11 +77,11 @@ final class HardwareController: ObservableObject {
         let modeVCP: UInt8
     }
 
-    private let hwQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.hw", qos: .userInitiated)
-    private var ddcServices: [CGDirectDisplayID: UnsafeMutableRawPointer] = [:]
-    private var ddcCapsCache: [CGDirectDisplayID: CachedDDCCaps] = [:]
-    private var ddcWorkItems: [CGDirectDisplayID: DispatchWorkItem] = [:]
-    private var softwareGammaValues: [CGDirectDisplayID: Double] = [:]
+    @ObservationIgnored private let hwQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.hw", qos: .userInitiated)
+    @ObservationIgnored private var ddcServices: [CGDirectDisplayID: UnsafeMutableRawPointer] = [:]
+    @ObservationIgnored private var ddcCapsCache: [CGDirectDisplayID: CachedDDCCaps] = [:]
+    @ObservationIgnored private var ddcWorkItems: [CGDirectDisplayID: DispatchWorkItem] = [:]
+    @ObservationIgnored private var softwareGammaValues: [CGDirectDisplayID: Double] = [:]
 
     // Dynamically resolved Apple private symbols (zero private header dependency)
     private typealias DSGetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
@@ -88,11 +90,11 @@ final class HardwareController: ObservableObject {
     private typealias IOAVWriteI2CFn = @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
     private typealias IOAVReadI2CFn = @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
 
-    private let dsGetBrightness: DSGetBrightnessFn?
-    private let dsSetBrightness: DSSetBrightnessFn?
-    private let ioavCreate: IOAVCreateFn?
-    private let ioavWriteI2C: IOAVWriteI2CFn?
-    private let ioavReadI2C: IOAVReadI2CFn?
+    @ObservationIgnored private let dsGetBrightness: DSGetBrightnessFn?
+    @ObservationIgnored private let dsSetBrightness: DSSetBrightnessFn?
+    @ObservationIgnored private let ioavCreate: IOAVCreateFn?
+    @ObservationIgnored private let ioavWriteI2C: IOAVWriteI2CFn?
+    @ObservationIgnored private let ioavReadI2C: IOAVReadI2CFn?
 
     private init() {
         if let dsHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) {

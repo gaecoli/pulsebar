@@ -28,7 +28,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
+  <string>14.0</string>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>PulseBar reads connected Bluetooth peripheral battery levels on demand when you open the Devices tab.</string>
 </dict>
@@ -64,7 +64,7 @@ done < <(find "$DIR/Sources" -name '*.swift' | sort)
 
 swiftc -O -whole-module-optimization \
   -parse-as-library \
-  -target arm64-apple-macos13.0 \
+  -target arm64-apple-macos14.0 \
   -framework Carbon \
   -framework IOKit \
   -framework CoreAudio \

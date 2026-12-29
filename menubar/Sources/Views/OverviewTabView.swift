@@ -5,320 +5,294 @@ extension PopoverView {
 
     var overviewTab: some View {
         VStack(spacing: 7) {
-            if let live = store.live {
-                let h = live.host
-
-                // Overview only shows non-network alerts (host/quota/agent); Surge node errors stay in 网络 tab
-                let hostAlerts = (live.alerts ?? []).filter { $0.category != "network" }
-                if !hostAlerts.isEmpty {
-                    LiquidGlassCard(padding: 8) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(hostAlerts) { a in
-                                HStack(spacing: 6) {
-                                    Image(systemName: a.level == "error" ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                                        .foregroundStyle(a.level == "error" ? .red : .orange)
-                                        .font(.system(size: 10.5))
-                                    Text(a.message).font(.system(size: 10.5)).lineLimit(2)
-                                }
-                            }
-                        }
-                    }
-                }
-
+            let hostAlerts = (store.live?.alerts ?? []).filter { $0.category != "network" }
+            if !hostAlerts.isEmpty {
                 LiquidGlassCard(padding: 8) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Text("系统资源")
-                                .font(.system(size: 11, weight: .semibold))
-                            if hw.thermalState != .nominal {
-                                let (tLbl, tCol): (String, Color) = {
-                                    switch hw.thermalState {
-                                    case .fair: return ("温热", .yellow)
-                                    case .serious: return ("偏热", .orange)
-                                    case .critical: return ("过热降频", .red)
-                                    default: return ("正常", .green)
-                                    }
-                                }()
-                                Label(tLbl, systemImage: "thermometer.medium")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(tCol)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(tCol.opacity(0.14), in: Capsule())
-                            }
-                            Spacer()
-                            Text(String(format: "%d核 · 负载 %.2f", h.cpuCores, h.load1))
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 4) {
-                            let cpuPct = store.nativeCPUUsedPct ?? h.cpuUsedPct
-                            let memPct = store.nativeMemUsedPct ?? h.memUsedPct
-                            let memSub = store.nativeMemUsedGB.map { String(format: "%.1f/%.0fG", $0, h.memTotalGB) } ?? String(format: "%.0f GB", h.memTotalGB)
-                            CompactRingGauge(
-                                title: "CPU",
-                                pct: cpuPct,
-                                sub: String(format: "%d核·%.1f", h.cpuCores, h.load1),
-                                icon: nil,
-                                colors: gaugeColors(cpuPct, defaultPair: [.cyan, .blue])
-                            )
-                            CompactRingGauge(
-                                title: "内存",
-                                pct: memPct,
-                                sub: memSub,
-                                icon: nil,
-                                colors: gaugeColors(memPct, defaultPair: [.indigo, .purple])
-                            )
-                            let diskPct = store.finderDiskUsedPct ?? h.diskUsedPct
-                            let diskFree = store.finderDiskFreeGB ?? h.diskFreeGB
-                            CompactRingGauge(
-                                title: "磁盘",
-                                pct: diskPct,
-                                sub: String(format: "%.2f GB", diskFree),
-                                icon: nil,
-                                colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
-                            )
-                            if h.batteryPct > 0 || h.batteryHealthPct > 0 {
-                                CompactRingGauge(
-                                    title: "电量",
-                                    pct: Double(h.batteryPct),
-                                    sub: h.batteryHealthPct > 0 ? "健康\(h.batteryHealthPct)%" : (h.charging ? "充电中" : "电池"),
-                                    icon: h.charging ? "bolt.fill" : nil,
-                                    colors: h.batteryPct <= 20 ? [.orange, .red] : [.green, .mint]
-                                )
-                            } else {
-                                CompactRingGauge(
-                                    title: "电源",
-                                    pct: 100,
-                                    sub: "已通电",
-                                    icon: nil,
-                                    colors: [.mint, .cyan],
-                                    isACPower: true
-                                )
-                            }
-                        }
-                    }
-                }
-
-                LiquidGlassCard(padding: 8) {
-                    let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
-                    let displayRx = hoveredPt?.rx ?? h.netRxKBps
-                    let displayTx = hoveredPt?.tx ?? h.netTxKBps
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
-                                .font(.system(size: 11, weight: .semibold))
-                            Spacer()
-                            HStack(spacing: 10) {
-                                Label(fmtSpeed(displayRx), systemImage: "arrow.down")
-                                    .foregroundStyle(.green)
-                                Label(fmtSpeed(displayTx), systemImage: "arrow.up")
-                                    .foregroundStyle(.blue)
-                            }
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .contentTransition(.numericText())
-                        }
-
-                        // Pure SwiftUI Path sparkline (zero Charts.framework / MetalPerformanceShaders overhead)
-                        GeometryReader { geo in
-                            let series = store.netSeries
-                            let w = max(geo.size.width, 1)
-                            let hgt = max(geo.size.height, 1)
-                            let maxVal = max(10.0, series.reduce(0.0) { max($0, max($1.rx, $1.tx)) } * 1.15)
-                            let count = max(series.count, 2)
-                            let xAt: (Int) -> CGFloat = { i in
-                                count > 1 ? CGFloat(i) / CGFloat(count - 1) * w : w
-                            }
-                            let yAt: (Double) -> CGFloat = { v in
-                                hgt - CGFloat(min(max(v / maxVal, 0), 1)) * (hgt - 4) - 2
-                            }
-
-                            ZStack(alignment: .topLeading) {
-                                // Subtle horizontal guides
-                                Path { p in
-                                    p.move(to: CGPoint(x: 0, y: hgt * 0.5))
-                                    p.addLine(to: CGPoint(x: w, y: hgt * 0.5))
-                                }
-                                .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
-
-                                if series.count >= 2 {
-                                    // Download area fill
-                                    Path { p in
-                                        p.move(to: CGPoint(x: xAt(0), y: hgt))
-                                        for (i, pt) in series.enumerated() {
-                                            p.addLine(to: CGPoint(x: xAt(i), y: yAt(pt.rx)))
-                                        }
-                                        p.addLine(to: CGPoint(x: xAt(series.count - 1), y: hgt))
-                                        p.closeSubpath()
-                                    }
-                                    .fill(LinearGradient(colors: [Color.green.opacity(0.28), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom))
-
-                                    // Download stroke
-                                    Path { p in
-                                        for (i, pt) in series.enumerated() {
-                                            let ptCG = CGPoint(x: xAt(i), y: yAt(pt.rx))
-                                            if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
-                                        }
-                                    }
-                                    .stroke(Color.green, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-
-                                    // Upload dashed stroke
-                                    Path { p in
-                                        for (i, pt) in series.enumerated() {
-                                            let ptCG = CGPoint(x: xAt(i), y: yAt(pt.tx))
-                                            if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
-                                        }
-                                    }
-                                    .stroke(Color.blue.opacity(0.85), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2]))
-
-                                    if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
-                                        let hx = xAt(hi)
-                                        Path { p in
-                                            p.move(to: CGPoint(x: hx, y: 0))
-                                            p.addLine(to: CGPoint(x: hx, y: hgt))
-                                        }
-                                        .stroke(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                                        Circle().fill(Color.green).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
-                                        Circle().fill(Color.blue).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
-                                    }
-                                }
-
-                                Text(fmtSpeedShort(maxVal))
-                                    .font(.system(size: 8, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 2)
-                            }
-                            .contentShape(Rectangle())
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active(let loc):
-                                    guard !series.isEmpty else { return }
-                                    let relX = min(max(loc.x / w, 0), 1)
-                                    let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
-                                    let targetID = series[idx].id
-                                    if hoveredNetID != targetID { hoveredNetID = targetID }
-                                case .ended:
-                                    hoveredNetID = nil
-                                }
+                        ForEach(hostAlerts) { a in
+                            HStack(spacing: 6) {
+                                Image(systemName: a.level == "error" ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(a.level == "error" ? .red : .orange)
+                                    .font(.system(size: 10.5))
+                                Text(a.message).font(.system(size: 10.5)).lineLimit(2)
                             }
                         }
-                        .frame(height: 42)
                     }
                 }
+            }
 
-                // Front-and-center Quick Actions & Smart Egress-TZ Isolation (visible immediately, no scrolling!)
-                quickActionsCard
-
-                LiquidGlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let agents = h.activeAgents, !agents.isEmpty {
-                            HStack(spacing: 6) {
-                                Text("Agent")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 5) {
-                                        ForEach(agents, id: \.self) { ag in
-                                            HStack(spacing: 3.5) {
-                                                Circle().fill(.green).frame(width: 5, height: 5)
-                                                Text(ag)
-                                                    .font(.system(size: 10, weight: .medium))
-                                                    .lineLimit(1)
-                                            }
-                                            .fixedSize(horizontal: true, vertical: true)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2.5)
-                                            .background(Color.white.opacity(0.1), in: Capsule())
-                                        }
-                                    }
+            LiquidGlassCard(padding: 8) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("系统资源")
+                            .font(.system(size: 11, weight: .semibold))
+                        if hw.thermalState != .nominal {
+                            let (tLbl, tCol): (String, Color) = {
+                                switch hw.thermalState {
+                                case .fair: return ("温热", .yellow)
+                                case .serious: return ("偏热", .orange)
+                                case .critical: return ("过热降频", .red)
+                                default: return ("正常", .green)
                                 }
-                            }
+                            }()
+                            Label(tLbl, systemImage: "thermometer.medium")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(tCol)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(tCol.opacity(0.14), in: Capsule())
                         }
-                        let displayProcs: [(proc: ProcInfo, memMB: Double)] = {
-                            if procSort == .mem {
-                                let src = (h.topMemProcs?.isEmpty == false) ? h.topMemProcs! : (h.topProcs ?? [])
-                                return Array(
-                                    src.map { ($0, MachMetricsService.processFootprintMB(pid: $0.pid) ?? $0.memMB) }
-                                        .sorted { $0.memMB > $1.memMB }
-                                        .prefix(3)
-                                )
-                            }
-                            return Array(
-                                (h.topProcs ?? []).prefix(3).map {
-                                    ($0, MachMetricsService.processFootprintMB(pid: $0.pid) ?? $0.memMB)
-                                }
+                        Spacer()
+                        Text(String(format: "%d核 · 负载 %.2f", store.hostCPUCores, store.hostLoad1))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 4) {
+                        let cpuPct = store.nativeCPUUsedPct ?? 0
+                        let memPct = store.nativeMemUsedPct ?? 0
+                        let memSub = store.nativeMemUsedGB.map { String(format: "%.1f/%.0fG", $0, store.hostMemTotalGB) } ?? String(format: "%.0f GB", store.hostMemTotalGB)
+                        CompactRingGauge(
+                            title: "CPU",
+                            pct: cpuPct,
+                            sub: String(format: "%d核·%.1f", store.hostCPUCores, store.hostLoad1),
+                            icon: nil,
+                            colors: gaugeColors(cpuPct, defaultPair: [.cyan, .blue])
+                        )
+                        CompactRingGauge(
+                            title: "内存",
+                            pct: memPct,
+                            sub: memSub,
+                            icon: nil,
+                            colors: gaugeColors(memPct, defaultPair: [.indigo, .purple])
+                        )
+                        let diskPct = store.finderDiskUsedPct ?? 0
+                        let diskFree = store.finderDiskFreeGB ?? 0
+                        CompactRingGauge(
+                            title: "磁盘",
+                            pct: diskPct,
+                            sub: String(format: "%.2f GB", diskFree),
+                            icon: nil,
+                            colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
+                        )
+                        if store.hostBatteryPct > 0 || store.hostBatteryHealthPct > 0 {
+                            CompactRingGauge(
+                                title: "电量",
+                                pct: Double(store.hostBatteryPct),
+                                sub: store.hostBatteryHealthPct > 0 ? "健康\(store.hostBatteryHealthPct)%" : (store.hostCharging ? "充电中" : "电池"),
+                                icon: store.hostCharging ? "bolt.fill" : nil,
+                                colors: store.hostBatteryPct <= 20 ? [.orange, .red] : [.green, .mint]
                             )
-                        }()
-                        if !(h.activeAgents ?? []).isEmpty {
-                            Divider().opacity(0.2)
-                        }
-                        HStack(spacing: 4) {
-                            Text("Top 进程")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                procSort = .cpu
-                            } label: {
-                                HStack(spacing: 2.5) {
-                                    Text("CPU")
-                                    if procSort == .cpu {
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 7.5, weight: .bold))
-                                    }
-                                }
-                                .font(.system(size: 9.5, weight: procSort == .cpu ? .bold : .medium))
-                                .foregroundStyle(procSort == .cpu ? DS.Palette.accent : Color.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(procSort == .cpu ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
-                                .frame(width: 52, alignment: .trailing)
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                procSort = .mem
-                            } label: {
-                                HStack(spacing: 2.5) {
-                                    Text("内存")
-                                    if procSort == .mem {
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 7.5, weight: .bold))
-                                    }
-                                }
-                                .font(.system(size: 9.5, weight: procSort == .mem ? .bold : .medium))
-                                .foregroundStyle(procSort == .mem ? DS.Palette.accent : Color.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(procSort == .mem ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
-                                .frame(width: 52, alignment: .trailing)
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if displayProcs.isEmpty {
-                            Text("正在采集实时进程…")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 2)
                         } else {
-                            ForEach(displayProcs, id: \.proc.id) { item in
-                                let p = item.proc
-                                let realMemMB = item.memMB
-                                HStack(spacing: 4) {
-                                    Text(p.name).font(.system(size: 11)).lineLimit(1)
-                                    Spacer()
-                                    Text(String(format: "%.1f%%", p.cpuPct))
-                                        .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
-                                        .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
-                                        .frame(width: 52, alignment: .trailing)
-                                    Text(realMemMB >= 1024 ? String(format: "%.1fG", realMemMB / 1024.0) : String(format: "%.0fM", realMemMB))
-                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
-                                        .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
-                                        .frame(width: 52, alignment: .trailing)
+                            CompactRingGauge(
+                                title: "电源",
+                                pct: 100,
+                                sub: "已通电",
+                                icon: nil,
+                                colors: [.mint, .cyan],
+                                isACPower: true
+                            )
+                        }
+                    }
+                }
+            }
+
+            LiquidGlassCard(padding: 8) {
+                let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
+                let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps
+                let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
+                            .font(.system(size: 11, weight: .semibold))
+                        Spacer()
+                        HStack(spacing: 10) {
+                            Label(fmtSpeed(displayRx), systemImage: "arrow.down")
+                                .foregroundStyle(.green)
+                            Label(fmtSpeed(displayTx), systemImage: "arrow.up")
+                                .foregroundStyle(.blue)
+                        }
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .contentTransition(.numericText())
+                    }
+
+                    // Pure SwiftUI Path sparkline (zero Charts.framework / MetalPerformanceShaders overhead)
+                    GeometryReader { geo in
+                        let series = store.netSeries
+                        let w = max(geo.size.width, 1)
+                        let hgt = max(geo.size.height, 1)
+                        let maxVal = max(10.0, series.reduce(0.0) { max($0, max($1.rx, $1.tx)) } * 1.15)
+                        let count = max(series.count, 2)
+                        let xAt: (Int) -> CGFloat = { i in
+                            count > 1 ? CGFloat(i) / CGFloat(count - 1) * w : w
+                        }
+                        let yAt: (Double) -> CGFloat = { v in
+                            hgt - CGFloat(min(max(v / maxVal, 0), 1)) * (hgt - 4) - 2
+                        }
+
+                        ZStack(alignment: .topLeading) {
+                            Path { p in
+                                p.move(to: CGPoint(x: 0, y: hgt * 0.5))
+                                p.addLine(to: CGPoint(x: w, y: hgt * 0.5))
+                            }
+                            .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
+
+                            if series.count >= 2 {
+                                Path { p in
+                                    p.move(to: CGPoint(x: xAt(0), y: hgt))
+                                    for (i, pt) in series.enumerated() {
+                                        p.addLine(to: CGPoint(x: xAt(i), y: yAt(pt.rx)))
+                                    }
+                                    p.addLine(to: CGPoint(x: xAt(series.count - 1), y: hgt))
+                                    p.closeSubpath()
                                 }
+                                .fill(LinearGradient(colors: [Color.green.opacity(0.28), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+
+                                Path { p in
+                                    for (i, pt) in series.enumerated() {
+                                        let ptCG = CGPoint(x: xAt(i), y: yAt(pt.rx))
+                                        if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
+                                    }
+                                }
+                                .stroke(Color.green, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+
+                                Path { p in
+                                    for (i, pt) in series.enumerated() {
+                                        let ptCG = CGPoint(x: xAt(i), y: yAt(pt.tx))
+                                        if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
+                                    }
+                                }
+                                .stroke(Color.blue.opacity(0.85), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2]))
+
+                                if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
+                                    let hx = xAt(hi)
+                                    Path { p in
+                                        p.move(to: CGPoint(x: hx, y: 0))
+                                        p.addLine(to: CGPoint(x: hx, y: hgt))
+                                    }
+                                    .stroke(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                    Circle().fill(Color.green).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
+                                    Circle().fill(Color.blue).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
+                                }
+                            }
+
+                            Text(fmtSpeedShort(maxVal))
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 2)
+                        }
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let loc):
+                                guard !series.isEmpty else { return }
+                                let relX = min(max(loc.x / w, 0), 1)
+                                let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
+                                let targetID = series[idx].id
+                                if hoveredNetID != targetID { hoveredNetID = targetID }
+                            case .ended:
+                                hoveredNetID = nil
+                            }
+                        }
+                    }
+                    .frame(height: 42)
+                }
+            }
+
+            quickActionsCard
+
+            LiquidGlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !store.activeAgents.isEmpty {
+                        HStack(spacing: 6) {
+                            Text("Agent")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(store.activeAgents, id: \.self) { ag in
+                                        HStack(spacing: 3.5) {
+                                            Circle().fill(.green).frame(width: 5, height: 5)
+                                            Text(ag)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .lineLimit(1)
+                                        }
+                                        .fixedSize(horizontal: true, vertical: true)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Color.white.opacity(0.1), in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let displayProcs: [ProcInfo] = procSort == .mem ? store.topMemProcs : store.topCPUProcs
+                    if !store.activeAgents.isEmpty {
+                        Divider().opacity(0.2)
+                    }
+                    HStack(spacing: 4) {
+                        Text("Top 进程")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            procSort = .cpu
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Text("CPU")
+                                if procSort == .cpu {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                }
+                            }
+                            .font(.system(size: 9.5, weight: procSort == .cpu ? .bold : .medium))
+                            .foregroundStyle(procSort == .cpu ? DS.Palette.accent : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(procSort == .cpu ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
+                            .frame(width: 52, alignment: .trailing)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            procSort = .mem
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Text("内存")
+                                if procSort == .mem {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                }
+                            }
+                            .font(.system(size: 9.5, weight: procSort == .mem ? .bold : .medium))
+                            .foregroundStyle(procSort == .mem ? DS.Palette.accent : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(procSort == .mem ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
+                            .frame(width: 52, alignment: .trailing)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if displayProcs.isEmpty {
+                        Text("正在采集实时进程…")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 2)
+                    } else {
+                        ForEach(displayProcs) { p in
+                            HStack(spacing: 4) {
+                                Text(p.name).font(.system(size: 11)).lineLimit(1)
+                                Spacer()
+                                Text(String(format: "%.1f%%", p.cpuPct))
+                                    .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
+                                    .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
+                                    .frame(width: 52, alignment: .trailing)
+                                Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                    .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
+                                    .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
+                                    .frame(width: 52, alignment: .trailing)
                             }
                         }
                     }

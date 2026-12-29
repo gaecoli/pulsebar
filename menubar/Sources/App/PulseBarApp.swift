@@ -189,12 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Draws a crisp Retina template NSImage with true split alignment (label flush-left, value flush-right)
     // so numbers never shift labels and 3-item layouts form a harmonious proportional rectangle.
-    private func renderMenuBarCompositeImage(hasUpdate: Bool, host: HostStatus?, diskPct: Double) -> NSImage {
+    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, netRxKBps: Double, netTxKBps: Double) -> NSImage {
         let eagle = makeEagleMenuBarIcon()
         let eagleW: CGFloat = 18
         let barH: CGFloat = 22
 
-        guard anyBarMetricEnabled, let h = host else {
+        guard anyBarMetricEnabled else {
             if !hasUpdate { return eagle }
             let w: CGFloat = eagleW + 7
             let img = NSImage(size: NSSize(width: w, height: barH), flipped: false) { _ in
@@ -207,15 +207,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return img
         }
 
-        // Collect selected metric pairs (shortTag, fullTag, value)
-        let cpuVal = MonitorStore.shared.nativeCPUUsedPct ?? h.cpuUsedPct
-        let memVal = MonitorStore.shared.nativeMemUsedPct ?? h.memUsedPct
+        // Collect selected metric pairs (shortTag, fullTag, value) — 100% native Mach/C values, zero JSON dependency
         var sys: [(short: String, full: String, val: String)] = []
-        if showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", cpuVal))) }
-        if showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memVal))) }
+        if showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", cpuPct))) }
+        if showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memPct))) }
         if showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
-        let rxVal = fmtBarSpeed(h.netRxKBps)
-        let txVal = fmtBarSpeed(h.netTxKBps)
+        let rxVal = fmtBarSpeed(netRxKBps)
+        let txVal = fmtBarSpeed(netTxKBps)
 
         let startX: CGFloat = eagleW + (hasUpdate ? 7 : 3.5)
 
@@ -320,9 +318,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.toolTip = "PulseBar (左键面板 · 右键菜单 · ⌘⇧M)"
         }
 
-        let diskPct = store.finderDiskUsedPct ?? store.live?.host.diskUsedPct ?? 0
+        let cpuPct = store.nativeCPUUsedPct ?? 0
+        let memPct = store.nativeMemUsedPct ?? 0
+        let diskPct = store.finderDiskUsedPct ?? 0
         btn.attributedTitle = NSAttributedString(string: "")
-        btn.image = renderMenuBarCompositeImage(hasUpdate: store.hasUpdate, host: store.live?.host, diskPct: diskPct)
+        btn.image = renderMenuBarCompositeImage(
+            hasUpdate: store.hasUpdate,
+            cpuPct: cpuPct,
+            memPct: memPct,
+            diskPct: diskPct,
+            netRxKBps: store.nativeNetRxKBps,
+            netTxKBps: store.nativeNetTxKBps
+        )
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {

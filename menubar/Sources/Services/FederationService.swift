@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Network
 import CryptoKit
 import AppKit
@@ -9,7 +10,8 @@ import AppKit
 // - Security: 6-digit one-time pairing code (60s TTL) -> 256-bit shared secret (0600) -> HMAC-SHA256 + +-30s replay window.
 // - Strict Whitelist ONLY: status, display/input (DDC/CI VCP 0x60), keepawake. Never executes arbitrary commands.
 
-final class FederationService: ObservableObject {
+@Observable
+final class FederationService {
     static let shared = FederationService()
 
     struct DiscoveredPeer: Identifiable, Equatable {
@@ -48,24 +50,24 @@ final class FederationService: ObservableObject {
         let currentInput: UInt16?
     }
 
-    @Published var isEnabled: Bool = UserDefaults.standard.bool(forKey: "PulseBarFederationEnabled") {
+    var isEnabled: Bool = UserDefaults.standard.bool(forKey: "PulseBarFederationEnabled") {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: "PulseBarFederationEnabled")
             if isEnabled { startServices() } else { stopServices() }
         }
     }
-    @Published var discovered: [DiscoveredPeer] = []
-    @Published var pairedPeers: [PairedPeer] = []
-    @Published var peerStatuses: [String: PeerStatus] = [:]
-    @Published var activePairingCode: String?
-    @Published var pairingExpiresAt: Date?
+    var discovered: [DiscoveredPeer] = []
+    var pairedPeers: [PairedPeer] = []
+    var peerStatuses: [String: PeerStatus] = [:]
+    var activePairingCode: String?
+    var pairingExpiresAt: Date?
 
-    private let queue = DispatchQueue(label: "dev.gaecoli.pulsebar.federation", qos: .utility)
-    private var listener: NWListener?
-    private var browser: NWBrowser?
-    private var listenPort: UInt16 = 0
-    private let peersFileURL: URL
-    private let localDeviceID: String
+    @ObservationIgnored private let queue = DispatchQueue(label: "dev.gaecoli.pulsebar.federation", qos: .utility)
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var browser: NWBrowser?
+    @ObservationIgnored private var listenPort: UInt16 = 0
+    @ObservationIgnored private let peersFileURL: URL
+    @ObservationIgnored private let localDeviceID: String
 
     private init() {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/pulsebar", isDirectory: true)
@@ -416,13 +418,13 @@ final class FederationService: ObservableObject {
     private func buildLocalPeerStatus() -> PeerStatus {
         let store = MonitorStore.shared
         let hw = HardwareController.shared
-        let cpu = store.nativeCPUUsedPct ?? store.live?.host.cpuUsedPct ?? 0
-        let mem = store.nativeMemUsedPct ?? store.live?.host.memUsedPct ?? 0
-        let disk = store.finderDiskFreeGB ?? store.live?.host.diskFreeGB ?? 0
+        let cpu = store.nativeCPUUsedPct ?? 0
+        let mem = store.nativeMemUsedPct ?? 0
+        let disk = store.finderDiskFreeGB ?? 0
         let ext = hw.displays.first(where: { !$0.isBuiltIn })
         let inputs = (ext?.inputSources ?? []).map { PeerDisplayInput(code: $0.code, label: $0.label) }
         return PeerStatus(
-            deviceName: store.live?.host.deviceLabel ?? (Host.current().localizedName ?? "Mac"),
+            deviceName: store.hostDeviceLabel,
             cpuPct: cpu,
             memPct: mem,
             diskFreeGB: disk,

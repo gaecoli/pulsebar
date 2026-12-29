@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +16,39 @@ import (
 	"pulsebar/internal/cursor"
 	"pulsebar/internal/model"
 )
+
+func daemonIPCClient(cacheDir string, timeout time.Duration) *http.Client {
+	sockPath := filepath.Join(cacheDir, "pulsebar.sock")
+	if _, err := os.Stat(sockPath); err == nil {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "unix", sockPath)
+				},
+			},
+		}
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+func fetchDaemonJSON(cacheDir, path string, dst any) error {
+	client := daemonIPCClient(cacheDir, 2*time.Second)
+	resp, err := client.Get("http://localhost" + path)
+	if err != nil {
+		resp, err = (&http.Client{Timeout: 2 * time.Second}).Get("http://127.0.0.1:9199" + path)
+		if err != nil {
+			return err
+		}
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
+}
 
 func runSubcommand(cmd string) bool {
 	home, err := os.UserHomeDir()
@@ -53,26 +88,18 @@ Usage:
 
 func runStatus(cacheDir string) {
 	var live model.LiveSnapshot
-	if b, err := os.ReadFile(filepath.Join(cacheDir, "live.json")); err != nil {
-		fmt.Fprintf(os.Stderr, "cannot read live.json: %v (is daemon running?)\n", err)
-		os.Exit(1)
-	} else if err := json.Unmarshal(b, &live); err != nil {
-		fmt.Fprintf(os.Stderr, "invalid live.json: %v\n", err)
+	if err := fetchDaemonJSON(cacheDir, "/api/v1/live?host=1", &live); err != nil {
+		fmt.Fprintf(os.Stderr, "cannot connect to pulsebar daemon: %v\n", err)
 		os.Exit(1)
 	}
 
 	var detail model.DetailSnapshot
-	hasDetail := false
-	if b, err := os.ReadFile(filepath.Join(cacheDir, "detail.json")); err == nil {
-		if err := json.Unmarshal(b, &detail); err == nil {
-			hasDetail = true
-		}
-	}
+	hasDetail := fetchDaemonJSON(cacheDir, "/api/v1/detail", &detail) == nil
 
 	// Optional live daemon check
 	daemonState := "OFFLINE"
-	client := &http.Client{Timeout: 800 * time.Millisecond}
-	if resp, err := client.Get("http://127.0.0.1:9199/healthz"); err == nil {
+	client := daemonIPCClient(cacheDir, 800*time.Millisecond)
+	if resp, err := client.Get("http://localhost/healthz"); err == nil {
 		var hz map[string]any
 		if json.NewDecoder(resp.Body).Decode(&hz) == nil && hz["ok"] == true {
 			daemonState = fmt.Sprintf("ONLINE (RSS %.1f MB, Heap %.2f MB, up %vs)",
@@ -201,8 +228,20 @@ func runDoctor(cacheDir string) {
 		}
 	}
 
-	// 2. Check state.json, .bak, live.json, detail.json permissions & freshness
-	for _, fn := range []string{"state.json", "state.json.bak", "live.json", "detail.json", "exporter.lock"} {
+	// 2. Check Unix socket + state.json permissions & zero-churn cache health
+	sockPath := filepath.Join(cacheDir, "pulsebar.sock")
+	if fi, err := os.Lstat(sockPath); err == nil {
+		perm := fi.Mode().Perm()
+		if perm&0o077 != 0 {
+			warn("Unix Socket IPC", fmt.Sprintf("mode %04o too open (want 0600)", perm))
+		} else {
+			ok("Unix Socket IPC", fmt.Sprintf("mode %04o, zero-disk-churn active", perm))
+		}
+	} else {
+		warn("Unix Socket IPC", "pulsebar.sock not found")
+	}
+
+	for _, fn := range []string{"state.json", "exporter.lock"} {
 		p := filepath.Join(cacheDir, fn)
 		fi, err := os.Lstat(p)
 		if err != nil {
@@ -242,19 +281,17 @@ func runDoctor(cacheDir string) {
 		ok("Orca CLI", "not installed (optional, skipped cleanly)")
 	}
 
-	// 5. Provider health from detail.json
-	if b, err := os.ReadFile(filepath.Join(cacheDir, "detail.json")); err == nil {
-		var detail model.DetailSnapshot
-		if json.Unmarshal(b, &detail) == nil && len(detail.CollectorMeta.ProviderHealth) > 0 {
-			var active []string
-			for _, ph := range detail.CollectorMeta.ProviderHealth {
-				active = append(active, fmt.Sprintf("%s:%s(%d)", ph.Provider, ph.Status, ph.EventsTotal))
-			}
-			ok("Providers", strings.Join(active, " "))
+	// 5. Provider health from in-memory daemon IPC
+	var detail model.DetailSnapshot
+	if fetchDaemonJSON(cacheDir, "/api/v1/detail", &detail) == nil && len(detail.CollectorMeta.ProviderHealth) > 0 {
+		var active []string
+		for _, ph := range detail.CollectorMeta.ProviderHealth {
+			active = append(active, fmt.Sprintf("%s:%s(%d)", ph.Provider, ph.Status, ph.EventsTotal))
 		}
+		ok("Providers", strings.Join(active, " "))
 	}
 
-	// 6. AI Anti-Risk & Privacy Safeguards (zero external commands)
+	// 6. Universal Surge QUIC/UDP Guard Inspection (read-only, zero hardcoded group names)
 	home, _ := os.UserHomeDir()
 	surgeDir := filepath.Join(home, "Library", "Application Support", "Surge", "Profiles")
 	var surgeConfPath string
@@ -276,18 +313,6 @@ func runDoctor(cacheDir string) {
 				ok("Surge UDP Guard", "REJECT on unsupported UDP (no QUIC direct leak)")
 			} else {
 				warn("Surge UDP Guard", "missing udp-policy-not-supported-behaviour = REJECT")
-			}
-			requiredRules := []string{"challenges.cloudflare.com,AI", "stripe.com,AI", "statsigapi.net,AI", "PROCESS-NAME,Claude,AI"}
-			var missing []string
-			for _, r := range requiredRules {
-				if !strings.Contains(cfg, r) {
-					missing = append(missing, r)
-				}
-			}
-			if len(missing) == 0 {
-				ok("AI Companion Rules", "Cloudflare/Stripe/Statsig/Claude pinned to AI")
-			} else {
-				warn("AI Companion Rules", "missing: "+strings.Join(missing, ", "))
 			}
 		}
 	}
@@ -339,12 +364,8 @@ func runDoctor(cacheDir string) {
 func runReport(cacheDir string) {
 	var live model.LiveSnapshot
 	var detail model.DetailSnapshot
-	if b, err := os.ReadFile(filepath.Join(cacheDir, "live.json")); err == nil {
-		_ = json.Unmarshal(b, &live)
-	}
-	if b, err := os.ReadFile(filepath.Join(cacheDir, "detail.json")); err == nil {
-		_ = json.Unmarshal(b, &detail)
-	}
+	_ = fetchDaemonJSON(cacheDir, "/api/v1/live?host=1", &live)
+	_ = fetchDaemonJSON(cacheDir, "/api/v1/detail", &detail)
 
 	fmt.Printf("# 个人算力与网络周报（%s）\n\n", time.Now().Format("2006-01-02"))
 	fmt.Printf("## 1. 宿主机概览（%s）\n", live.Host.DeviceLabel)

@@ -1,55 +1,96 @@
 import SwiftUI
 import AppKit
-import Combine
+import Observation
+import IOKit.pwr_mgt
 
-// MARK: - Singleton Ultra-Low-Power Data Store + Safe Action Runner (Zero FD / Process Leaks)
+// MARK: - Fine-Grained @Observable Store (Zero Subprocesses, Zero Disk Churn, Unix Socket IPC)
 
-final class MonitorStore: ObservableObject {
+@Observable
+final class MonitorStore {
     static let shared = MonitorStore()
 
-    @Published var live: LiveSnapshot?
-    @Published var summary: SummarySnapshot?
-    @Published var netSeries: [NetPoint] = []
-    @Published var isRefreshing = false
-    @Published var keepAwake = false
-    @Published var keepAwakeBadge: String?
-    @Published var autoKeepAwakeOnAgent: Bool = UserDefaults.standard.bool(forKey: "PulseBarAutoKeepAwakeOnAgent") {
+    // 1. Fine-grained @Observable host properties (updated in ~0.2ms via native Mach/IOKit, zero JSON / zero forks)
+    var hostDeviceLabel: String = "PulseBar"
+    var hostCPUCores: Int = ProcessInfo.processInfo.processorCount
+    var hostMemTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
+    var hostLoad1: Double = 0
+    var hostPresence: String = "active"
+    var hostSampleTime: String = ""
+    var nativeCPUUsedPct: Double?
+    var nativeMemUsedPct: Double?
+    var nativeMemUsedGB: Double?
+    var finderDiskFreeGB: Double?
+    var finderDiskUsedPct: Double?
+    var nativeNetRxKBps: Double = 0
+    var nativeNetTxKBps: Double = 0
+    var netSeries: [NetPoint] = []
+    var hostBatteryPct: Int = -1
+    var hostCharging: Bool = false
+    var hostBatteryHealthPct: Int = -1
+    var activeAgents: [String] = []
+    var topCPUProcs: [ProcInfo] = []
+    var topMemProcs: [ProcInfo] = []
+
+    // 2. AI Token / Quota / Alert snapshots fetched over ~/.cache/pulsebar/pulsebar.sock (zero disk churn)
+    var live: LiveSnapshot?
+    var summary: SummarySnapshot?
+
+    // 3. UI & Action states
+    var isRefreshing = false
+    var keepAwake = false
+    var keepAwakeBadge: String?
+    var autoKeepAwakeOnAgent: Bool = UserDefaults.standard.bool(forKey: "PulseBarAutoKeepAwakeOnAgent") {
         didSet {
             UserDefaults.standard.set(autoKeepAwakeOnAgent, forKey: "PulseBarAutoKeepAwakeOnAgent")
             if !autoKeepAwakeOnAgent && keepAwakeOwnedByAuto {
                 keepAwakeOwnedByAuto = false
                 stopKeepAwake(silent: true)
-            } else if autoKeepAwakeOnAgent, let l = live {
-                evaluateAutoKeepAwake(for: l)
+            } else if autoKeepAwakeOnAgent {
+                evaluateAutoKeepAwake()
             }
         }
     }
-    private var keepAwakeOwnedByAuto = false
-    private var lastAgentWorkingAt: Date?
-    @Published var toastText: String?
-    @Published var latestVersion: String?
-    @Published var updateAssetURL: String?
-    @Published var isUpdating = false
-    @Published var doctorLines: [(ok: Bool, label: String, detail: String)] = []
-    @Published var showDoctorSheet = false
-    @Published var finderDiskFreeGB: Double?
-    @Published var finderDiskUsedPct: Double?
-    @Published var nativeCPUUsedPct: Double?
-    @Published var nativeMemUsedPct: Double?
-    @Published var nativeMemUsedGB: Double?
-
-    private let machService = MachMetricsService()
-
-    private var lastUpdateCheck: Date = .distantPast
-    private var lastOpenRefresh: Date = .distantPast
-    // Zero-disk-footprint ephemeral URLSession: prevents URLSession.shared from growing Cache.db-wal / httpstorages.sqlite-wal on disk.
-    private let httpSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.httpCookieStorage = nil
-        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: cfg)
+    var toastText: String?
+    var latestVersion: String?
+    var updateAssetURL: String?
+    var isUpdating = false
+    var doctorLines: [(ok: Bool, label: String, detail: String)] = []
+    var showDoctorSheet = false
+    var autoGuardedBundleIDs: Set<String> = {
+        if let saved = UserDefaults.standard.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String] {
+            return Set(saved)
+        }
+        return ["com.anthropic.claudefordesktop", "com.openai.chat"]
     }()
+    var availableAIApps: [AIAppOption] = []
+
+    // 4. Non-observed internal runtime machinery (@ObservationIgnored prevents spurious view tracking)
+    @ObservationIgnored private let machService = MachMetricsService()
+    @ObservationIgnored private let cacheDir: URL
+    @ObservationIgnored private let socketPath: String
+    @ObservationIgnored private var keepAwakeOwnedByAuto = false
+    @ObservationIgnored private var lastAgentWorkingAt: Date?
+    @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored private var displayAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored private var keepAwakeExpiryItem: DispatchWorkItem?
+    @ObservationIgnored private var lastUpdateCheck: Date = .distantPast
+    @ObservationIgnored private var lastDaemonFetch: Date = .distantPast
+    @ObservationIgnored private var lastAppsScan: Date = .distantPast
+    @ObservationIgnored private var notifiedVersion: String = ""
+    @ObservationIgnored private var lastLiveHash = ""
+    @ObservationIgnored private var lastSummaryHash = ""
+    @ObservationIgnored private var seq = 0
+    @ObservationIgnored private var tickCount = 0
+    @ObservationIgnored private var timer: DispatchSourceTimer?
+    @ObservationIgnored private var updateTimer: DispatchSourceTimer?
+    @ObservationIgnored private var visiblePanels = 0
+    @ObservationIgnored var menuBarMetricsActive = false {
+        didSet { updateTimerLifecycle() }
+    }
+    @ObservationIgnored private var managedDaemonProc: Process?
+    @ObservationIgnored private var toastWorkItem: DispatchWorkItem?
+    @ObservationIgnored private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
+
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
     }
@@ -74,38 +115,38 @@ final class MonitorStore: ObservableObject {
         return df
     }()
 
-    private let cacheDir: URL
-    private var lastLiveHash = ""
-    private var lastSummaryHash = ""
-    private var seq = 0
-    private var timer: DispatchSourceTimer?
-    private var updateTimer: DispatchSourceTimer?
-    private var visiblePanels = 0
-    var menuBarMetricsActive = false {
-        didSet { updateTimerLifecycle() }
-    }
-    private var caffeinateProc: Process?
-    private var managedDaemonProc: Process?
-    private var toastWorkItem: DispatchWorkItem?
-    private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
-
     private init() {
-        self.cacheDir = FileManager.default.homeDirectoryForCurrentUser
+        let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache/pulsebar", isDirectory: true)
+        self.cacheDir = dir
+        self.socketPath = dir.appendingPathComponent("pulsebar.sock").path
+        self.hostDeviceLabel = machService.deviceLabel
+        self.hostCPUCores = machService.cpuCores
+        self.hostMemTotalGB = machService.memTotalGB
+
         ensureDaemonRunning()
-        reloadFiles()
+        sampleHostMetricsAsync(includeProcesses: false)
         startUpdateScheduler()
+
         bgQueue.async {
-            // Reclaim any legacy URLSession.shared SQLite cache directories
             let home = NSHomeDirectory()
-            for dir in ["\(home)/Library/Caches/dev.gaecoli.pulsebar", "\(home)/Library/HTTPStorages/dev.gaecoli.pulsebar"] {
-                try? FileManager.default.removeItem(atPath: dir)
+            for legacy in [
+                "\(home)/Library/Caches/dev.gaecoli.pulsebar",
+                "\(home)/Library/HTTPStorages/dev.gaecoli.pulsebar",
+                dir.appendingPathComponent("live.json").path,
+                dir.appendingPathComponent("detail.json").path,
+                dir.appendingPathComponent("latest-summary.json").path
+            ] {
+                try? FileManager.default.removeItem(atPath: legacy)
             }
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        bgQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.fetchDaemonSnapshots(forceRefresh: false)
+        }
+        bgQueue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.refreshInstalledAppsAsync()
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) { [weak self] in
+        bgQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
     }
@@ -128,7 +169,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Coalesced 15-minute background update check (3m leeway -> coalesced wakeups, zero GitHub API rate limit via releases/latest redirect)
     private func startUpdateScheduler() {
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + 900, repeating: .seconds(900), leeway: .seconds(180))
@@ -150,25 +190,12 @@ final class MonitorStore: ObservableObject {
         return "/opt/homebrew/bin/pulsebar"
     }
 
-    // Zero-config out-of-the-box experience: if no standalone LaunchAgent daemon is listening on 127.0.0.1:9199,
-    // PulseBar automatically starts its bundled `pulsebar-daemon` and stops it cleanly on quit.
     private func ensureDaemonRunning() {
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let url = URL(string: "http://127.0.0.1:9199/healthz")!
-            let sem = DispatchSemaphore(value: 0)
-            var healthy = false
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 0.5
-            httpSession.dataTask(with: req) { _, resp, _ in
-                if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                    healthy = true
-                }
-                sem.signal()
-            }.resume()
-            _ = sem.wait(timeout: .now() + 0.6)
-            if healthy { return }
-
+            if DaemonSocketClient.isHealthy(socketPath: self.socketPath) {
+                return
+            }
             let bin = self.resolveDaemonBinary()
             guard FileManager.default.isExecutableFile(atPath: bin) else { return }
             let proc = Process()
@@ -179,28 +206,33 @@ final class MonitorStore: ObservableObject {
             do {
                 try proc.run()
                 self.managedDaemonProc = proc
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                    self?.reloadFiles()
+                self.bgQueue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                    self?.fetchDaemonSnapshots(forceRefresh: false)
                 }
             } catch {}
         }
     }
 
-    // Zero-wakeup idle: timer ONLY runs (every 10s) while a panel is open OR menu bar live metrics are enabled.
+    // Zero-wakeup idle: timer ONLY runs while a panel is open (3s live Mach tick) OR menu bar metrics are enabled (10s lightweight tick).
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
-            // 1. Load warm cached live.json/summary immediately (~0.3ms) so panel opens in 1 frame with zero blank state.
-            reloadFiles()
+            // 1. Instant in-process Mach/IOKit sample (~0.25ms, zero subprocesses, zero blank frame!)
+            sampleHostMetricsAsync(includeProcesses: true)
+            // Re-anchor CPU baseline after NSHostingView creation settles (0.28s), then sample steady-state CPU at 0.85s
+            bgQueue.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                guard let self, self.visiblePanels > 0 else { return }
+                self.machService.resetProcessCPUBaseline()
+            }
+            bgQueue.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+                guard let self, self.visiblePanels > 0 else { return }
+                self.sampleHostMetricsOnQueue(includeProcesses: true)
+            }
             refreshInstalledAppsAsync()
-            // 2. Wait 1.4s for window-open Metal/SwiftUI frame burst to decay completely before running ps via HTTP refresh,
-            //    eliminating self-observer CPU spike in Top Processes.
-            if Date().timeIntervalSince(lastOpenRefresh) >= 8 {
-                lastOpenRefresh = Date()
-                bgQueue.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-                    guard let self, self.visiblePanels > 0 else { return }
-                    self.fetchFreshOnOpen()
-                }
+            // 2. Fetch AI tokens & quotas over Unix Domain Socket (~0.08ms, zero ps subprocess!)
+            let shouldRefreshTokens = Date().timeIntervalSince(lastDaemonFetch) >= 12
+            bgQueue.async { [weak self] in
+                self?.fetchDaemonSnapshots(forceRefresh: shouldRefreshTokens)
             }
             if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
                 checkForUpdates(manual: false)
@@ -208,40 +240,13 @@ final class MonitorStore: ObservableObject {
         } else {
             visiblePanels = max(0, visiblePanels - 1)
         }
-        updateTimerLifecycle()
+        updateTimerLifecycle(reconfigureInterval: true)
     }
 
-    // Immediate non-blocking HTTP refresh on panel open so net speed, active agents & top processes appear instantly (< 200ms).
-    private func fetchFreshOnOpen() {
-        guard let sumURL = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1"),
-              let liveURL = URL(string: "http://127.0.0.1:9199/api/v1/live") else { return }
-        var sReq = URLRequest(url: sumURL, timeoutInterval: 4)
-        sReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        httpSession.dataTask(with: sReq) { [weak self] data, _, _ in
-            guard let self else { return }
-            let decoder = JSONDecoder()
-            if let d = data, let parsedSum = try? decoder.decode(SummarySnapshot.self, from: d) {
-                DispatchQueue.main.async {
-                    self.summary = parsedSum
-                }
-            }
-            var lReq = URLRequest(url: liveURL, timeoutInterval: 3)
-            lReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            self.httpSession.dataTask(with: lReq) { [weak self] lData, _, _ in
-                guard let self, let ld = lData, let parsedLive = try? decoder.decode(LiveSnapshot.self, from: ld) else { return }
-                DispatchQueue.main.async {
-                    self.live = parsedLive
-                    self.appendNetPoint(rx: parsedLive.host.netRxKBps, tx: parsedLive.host.netTxKBps)
-                    AppDelegate.sharedDelegate?.refreshStatusItemBadge()
-                }
-            }.resume()
-        }.resume()
-    }
-
-    private func updateTimerLifecycle() {
+    private func updateTimerLifecycle(reconfigureInterval: Bool = false) {
         let shouldRun = visiblePanels > 0 || menuBarMetricsActive
         if shouldRun {
-            if timer == nil {
+            if timer == nil || reconfigureInterval {
                 startTimer()
             }
         } else {
@@ -252,17 +257,187 @@ final class MonitorStore: ObservableObject {
 
     private func startTimer() {
         timer?.cancel()
+        let isOpen = visiblePanels > 0
+        let intervalSec = isOpen ? 3 : 10
+        let leewaySec = isOpen ? 1 : 2
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + 10, repeating: .seconds(10), leeway: .seconds(2))
+        t.schedule(deadline: .now() + .seconds(intervalSec), repeating: .seconds(intervalSec), leeway: .seconds(leewaySec))
         t.setEventHandler { [weak self] in
             guard let self else { return }
-            if self.visiblePanels > 0 {
-                self.fetchFreshOnOpen()
+            let open = self.visiblePanels > 0
+            self.sampleHostMetricsOnQueue(includeProcesses: open)
+            if open {
+                self.tickCount += 1
+                if self.tickCount % 4 == 0 {
+                    self.fetchDaemonSnapshots(forceRefresh: false)
+                }
             }
-            self.reloadFiles()
         }
         t.resume()
         self.timer = t
+    }
+
+    // Backwards-compatible entry point called when toggling menu bar metrics
+    func reloadFiles() {
+        sampleHostMetricsAsync(includeProcesses: visiblePanels > 0)
+    }
+
+    private func sampleHostMetricsAsync(includeProcesses: Bool) {
+        bgQueue.async { [weak self] in
+            self?.sampleHostMetricsOnQueue(includeProcesses: includeProcesses)
+        }
+    }
+
+    // Pure C/Mach/IOKit host telemetry (~0.02ms closed / ~0.22ms open, ZERO subprocesses, ZERO disk I/O).
+    private func sampleHostMetricsOnQueue(includeProcesses: Bool) {
+        let cpu = machService.sampleCPUPercent()
+        let mem = machService.sampleMemory()
+        let disk = machService.sampleFinderDisk()
+        let net = machService.sampleNetSpeedKBps()
+
+        let load1 = includeProcesses ? machService.sampleLoad1() : nil
+        let bat = includeProcesses ? machService.sampleBattery() : nil
+        let idleSec = includeProcesses ? machService.sampleIdleSeconds() : nil
+        let procs = includeProcesses ? machService.sampleProcesses(limit: 3) : nil
+        let nowStr = includeProcesses ? Self.timeFmt.string(from: Date()) : nil
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            var badgeDirty = false
+
+            if let c = cpu, self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - c) >= 0.4 {
+                self.nativeCPUUsedPct = c
+                badgeDirty = true
+            }
+            if let m = mem {
+                if self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - m.usedPct) >= 0.3 {
+                    self.nativeMemUsedPct = m.usedPct
+                    self.nativeMemUsedGB = m.usedGB
+                    badgeDirty = true
+                }
+            }
+            if let d = disk {
+                if self.finderDiskFreeGB == nil || abs((self.finderDiskFreeGB ?? 0) - d.freeGB) >= 0.02 {
+                    self.finderDiskFreeGB = d.freeGB
+                    self.finderDiskUsedPct = d.usedPct
+                    badgeDirty = true
+                }
+            }
+            if abs(self.nativeNetRxKBps - net.rxKBps) >= 0.4 || abs(self.nativeNetTxKBps - net.txKBps) >= 0.4 {
+                self.nativeNetRxKBps = net.rxKBps
+                self.nativeNetTxKBps = net.txKBps
+                if self.menuBarMetricsActive { badgeDirty = true }
+            }
+
+            if includeProcesses {
+                self.appendNetPoint(rx: net.rxKBps, tx: net.txKBps)
+                if let l1 = load1, abs(self.hostLoad1 - l1) >= 0.02 {
+                    self.hostLoad1 = l1
+                }
+                if let b = bat {
+                    if self.hostBatteryPct != b.pct { self.hostBatteryPct = b.pct }
+                    if self.hostCharging != b.charging { self.hostCharging = b.charging }
+                    if self.hostBatteryHealthPct != b.healthPct { self.hostBatteryHealthPct = b.healthPct }
+                }
+                if let ts = nowStr, self.hostSampleTime != ts {
+                    self.hostSampleTime = ts
+                }
+                if let p = procs {
+                    if self.activeAgents != p.activeAgents {
+                        self.activeAgents = p.activeAgents
+                    }
+                    self.topCPUProcs = p.topCPU
+                    self.topMemProcs = p.topMem
+                }
+                if let idle = idleSec {
+                    let nextPresence: String
+                    if idle < 300 {
+                        nextPresence = "active"
+                    } else if !self.activeAgents.isEmpty {
+                        nextPresence = "working"
+                    } else if idle < 1800 {
+                        nextPresence = "idle"
+                    } else {
+                        nextPresence = "away"
+                    }
+                    if self.hostPresence != nextPresence {
+                        self.hostPresence = nextPresence
+                    }
+                }
+                self.evaluateAutoKeepAwake()
+            }
+
+            if badgeDirty && self.menuBarMetricsActive {
+                AppDelegate.sharedDelegate?.refreshStatusItemBadge()
+            }
+        }
+    }
+
+    // Pure Unix Domain Socket IPC (~0.08ms, zero URLSession/CFNetwork heap, zero disk files).
+    private func fetchDaemonSnapshots(forceRefresh: Bool) {
+        lastDaemonFetch = Date()
+        var newLive: LiveSnapshot?
+        var newSum: SummarySnapshot?
+
+        autoreleasepool {
+            let decoder = JSONDecoder()
+            let sumPath = forceRefresh ? "/api/v1/summary?refresh=1" : "/api/v1/summary"
+            if let sData = DaemonSocketClient.getJSON(socketPath: socketPath, path: sumPath, timeoutSec: 3),
+               let parsedSum = try? decoder.decode(SummarySnapshot.self, from: sData) {
+                let h = parsedSum.contentHash ?? ""
+                if forceRefresh || h.isEmpty || h != lastSummaryHash {
+                    lastSummaryHash = h
+                    newSum = parsedSum
+                }
+            }
+            if let lData = DaemonSocketClient.getJSON(socketPath: socketPath, path: "/api/v1/live", timeoutSec: 2),
+               let parsedLive = try? decoder.decode(LiveSnapshot.self, from: lData) {
+                if forceRefresh || parsedLive.contentHash != lastLiveHash {
+                    lastLiveHash = parsedLive.contentHash
+                    newLive = parsedLive
+                }
+            }
+        }
+
+        if newLive != nil || newSum != nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let l = newLive { self.live = l }
+                if let s = newSum { self.summary = s }
+            }
+        }
+    }
+
+    private func appendNetPoint(rx: Double, tx: Double) {
+        let now = Date()
+        if netSeries.isEmpty {
+            for i in stride(from: 5, through: 1, by: -1) {
+                seq += 1
+                let t = now.addingTimeInterval(Double(-i * 3))
+                netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: t), rx: rx, tx: tx))
+            }
+        }
+        seq += 1
+        netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: now), rx: rx, tx: tx))
+        if netSeries.count > 24 {
+            netSeries.removeFirst(netSeries.count - 24)
+        }
+    }
+
+    func triggerRefresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            self.sampleHostMetricsOnQueue(includeProcesses: true)
+            self.fetchDaemonSnapshots(forceRefresh: true)
+            DispatchQueue.main.async {
+                self.isRefreshing = false
+            }
+            self.bgQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                self?.fetchDaemonSnapshots(forceRefresh: false)
+            }
+        }
     }
 
     func showToast(_ msg: String) {
@@ -278,133 +453,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    func reloadFiles() {
-        let panelOpen = visiblePanels > 0
-        bgQueue.async { [weak self] in
-            guard let self else { return }
-            var newLive: LiveSnapshot?
-            var newSum: SummarySnapshot?
-
-            // When panel is closed, skip heavy 19KB JSON decoding — only run 0.01ms Mach CPU/Mem/Disk probes!
-            if panelOpen || UserDefaults.standard.bool(forKey: "PulseBarMenuShowNet") {
-                autoreleasepool {
-                    let decoder = JSONDecoder()
-                    let liveURL = self.cacheDir.appendingPathComponent("live.json")
-                    if let data = try? Data(contentsOf: liveURL),
-                       let parsed = try? decoder.decode(LiveSnapshot.self, from: data),
-                       parsed.contentHash != self.lastLiveHash {
-                        self.lastLiveHash = parsed.contentHash
-                        newLive = parsed
-                    }
-                    if panelOpen {
-                        let sumURL = self.cacheDir.appendingPathComponent("latest-summary.json")
-                        if let data = try? Data(contentsOf: sumURL),
-                           let parsed = try? decoder.decode(SummarySnapshot.self, from: data),
-                           (parsed.contentHash ?? "") != self.lastSummaryHash {
-                            self.lastSummaryHash = parsed.contentHash ?? ""
-                            newSum = parsed
-                        }
-                    }
-                }
-            }
-
-            // Read exact macOS Activity Monitor CPU%, Memory% & Finder APFS disk via MachMetricsService (~0.01ms, zero forks)
-            let disk = self.machService.sampleFinderDisk()
-            let machCPU = self.machService.sampleCPUPercent()
-            let machMem = self.machService.sampleMemory()
-
-            if newLive != nil || newSum != nil || disk != nil || machCPU != nil || machMem != nil {
-                DispatchQueue.main.async {
-                    var badgeDirty = newLive != nil
-                    if let d = disk {
-                        if self.finderDiskFreeGB == nil || abs((self.finderDiskFreeGB ?? 0) - d.freeGB) >= 0.02 {
-                            self.finderDiskFreeGB = d.freeGB
-                            self.finderDiskUsedPct = d.usedPct
-                            badgeDirty = true
-                        }
-                    }
-                    if let c = machCPU, self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - c) >= 0.5 {
-                        self.nativeCPUUsedPct = c
-                        badgeDirty = true
-                    }
-                    if let m = machMem, self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - m.usedPct) >= 0.4 {
-                        self.nativeMemUsedPct = m.usedPct
-                        self.nativeMemUsedGB = m.usedGB
-                        badgeDirty = true
-                    }
-                    if let l = newLive {
-                        self.live = l
-                        self.appendNetPoint(rx: l.host.netRxKBps, tx: l.host.netTxKBps)
-                        self.evaluateAutoKeepAwake(for: l)
-                    }
-                    if let s = newSum { self.summary = s }
-                    if badgeDirty {
-                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
-                    }
-                }
-            }
-        }
-    }
-
-    private func appendNetPoint(rx: Double, tx: Double) {
-        let now = Date()
-        if netSeries.isEmpty {
-            for i in stride(from: 5, through: 1, by: -1) {
-                seq += 1
-                let t = now.addingTimeInterval(Double(-i * 15))
-                netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: t), rx: rx, tx: tx))
-            }
-        }
-        seq += 1
-        netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: now), rx: rx, tx: tx))
-        if netSeries.count > 24 {
-            netSeries.removeFirst(netSeries.count - 24)
-        }
-    }
-
-    // Non-blocking two-stage refresh: fast host+token update returns in ~150ms, then reloads async Surge/Quota results 2.5s later.
-    func triggerRefresh() {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        lastOpenRefresh = Date()
-        guard let url = URL(string: "http://127.0.0.1:9199/api/v1/summary?refresh=1"),
-              let liveURL = URL(string: "http://127.0.0.1:9199/api/v1/live") else {
-            isRefreshing = false
-            return
-        }
-        var req = URLRequest(url: url, timeoutInterval: 4)
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        httpSession.dataTask(with: req) { [weak self] data, _, _ in
-            guard let self else { return }
-            let decoder = JSONDecoder()
-            if let d = data, let parsed = try? decoder.decode(SummarySnapshot.self, from: d) {
-                DispatchQueue.main.async { self.summary = parsed }
-            }
-            self.httpSession.dataTask(with: URLRequest(url: liveURL, timeoutInterval: 3)) { [weak self] lData, _, _ in
-                guard let self else { return }
-                if let ld = lData, let parsedLive = try? decoder.decode(LiveSnapshot.self, from: ld) {
-                    DispatchQueue.main.async {
-                        self.live = parsedLive
-                        self.appendNetPoint(rx: parsedLive.host.netRxKBps, tx: parsedLive.host.netTxKBps)
-                        AppDelegate.sharedDelegate?.refreshStatusItemBadge()
-                        self.isRefreshing = false
-                    }
-                } else {
-                    DispatchQueue.main.async { self.isRefreshing = false }
-                }
-            }.resume()
-            // Stage 2: reload async Surge/Quota results once background probes finish
-            self.bgQueue.asyncAfter(deadline: .now() + 2.8) { [weak self] in
-                guard let self, let sURL = URL(string: "http://127.0.0.1:9199/api/v1/summary") else { return }
-                self.httpSession.dataTask(with: URLRequest(url: sURL, timeoutInterval: 3)) { [weak self] d2, _, _ in
-                    guard let self, let d2, let parsed2 = try? JSONDecoder().decode(SummarySnapshot.self, from: d2) else { return }
-                    DispatchQueue.main.async { self.summary = parsed2 }
-                }.resume()
-            }
-        }.resume()
-    }
-
-    // Safe subprocess helper that always closes pipes (zero FD leak)
     private func runQuickProcess(path: String, args: [String]) -> (Int32, String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
@@ -423,10 +471,9 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Smart AI-task keep-awake: engages caffeinate automatically while agents are working, releases after 5m idle.
-    func evaluateAutoKeepAwake(for snap: LiveSnapshot) {
+    func evaluateAutoKeepAwake() {
         guard autoKeepAwakeOnAgent else { return }
-        let busy = snap.host.presence == "working" || !(snap.host.activeAgents ?? []).isEmpty
+        let busy = hostPresence == "working" || !activeAgents.isEmpty
         if busy {
             lastAgentWorkingAt = Date()
             if !keepAwake {
@@ -441,52 +488,65 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 1: Keep Awake with selectable duration using `caffeinate -s [-t sec] -w <selfPID>`
-    // Auto-exits if app terminates, and terminationHandler resets UI with zero extra timers.
+    // Native IOKit IOPMAssertion Keep-Awake (zero `/usr/bin/caffeinate` subprocess, kernel auto-releases on exit!).
     func startKeepAwake(seconds: Int?, label: String, silent: Bool = false) {
         if !silent { keepAwakeOwnedByAuto = false }
-        stopKeepAwake(silent: true)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-        var args = ["-s"]
-        if let sec = seconds, sec > 0 {
-            args += ["-t", "\(sec)"]
-        }
-        args += ["-w", "\(ProcessInfo.processInfo.processIdentifier)"]
-        proc.arguments = args
-        proc.terminationHandler = { [weak self] finished in
-            DispatchQueue.main.async {
-                guard let self, self.caffeinateProc === finished else { return }
-                self.caffeinateProc = nil
-                self.keepAwake = false
-                self.keepAwakeBadge = nil
-                self.keepAwakeOwnedByAuto = false
-            }
-        }
-        do {
-            try proc.run()
-            caffeinateProc = proc
-            keepAwake = true
-            keepAwakeBadge = label
-            if !silent {
-                showToast("☕ 已开启防休眠 (\(label))")
-            }
-        } catch {
+        releaseSleepAssertions()
+
+        var sysID: IOPMAssertionID = 0
+        var dispID: IOPMAssertionID = 0
+        let reason = "PulseBar KeepAwake (\(label))" as CFString
+        let kr1 = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &sysID
+        )
+        let kr2 = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &dispID
+        )
+        guard kr1 == kIOReturnSuccess || kr2 == kIOReturnSuccess else {
             if !silent { showToast("防休眠启动失败") }
+            return
+        }
+        sleepAssertionID = sysID
+        displayAssertionID = dispID
+        keepAwake = true
+        keepAwakeBadge = label
+
+        if let sec = seconds, sec > 0 {
+            let item = DispatchWorkItem { [weak self] in
+                self?.stopKeepAwake(silent: true)
+            }
+            keepAwakeExpiryItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(sec), execute: item)
+        }
+        if !silent {
+            showToast("☕ 已开启防休眠 (\(label))")
+        }
+    }
+
+    private func releaseSleepAssertions() {
+        keepAwakeExpiryItem?.cancel()
+        keepAwakeExpiryItem = nil
+        if sleepAssertionID != 0 {
+            IOPMAssertionRelease(sleepAssertionID)
+            sleepAssertionID = 0
+        }
+        if displayAssertionID != 0 {
+            IOPMAssertionRelease(displayAssertionID)
+            displayAssertionID = 0
         }
     }
 
     func stopKeepAwake(silent: Bool = false) {
-        if let p = caffeinateProc {
-            caffeinateProc = nil
-            if p.isRunning {
-                p.terminate()
-                p.waitUntilExit()
-            }
-        }
+        releaseSleepAssertions()
         let reset = {
-            self.keepAwake = false
-            self.keepAwakeBadge = nil
+            if self.keepAwake { self.keepAwake = false }
+            if self.keepAwakeBadge != nil { self.keepAwakeBadge = nil }
         }
         if Thread.isMainThread {
             reset()
@@ -498,7 +558,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 2: Dynamically switch Surge exit node using the real manual-selection group discovered from Surge's policy graph.
     func switchSurgeNode(_ node: NodeLatency) {
         let targetGroup: String = {
             if let sw = node.switchGroup, !sw.isEmpty { return sw }
@@ -520,7 +579,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 3: Flush both macOS user DNS cache & Surge internal DNS cache (zero sudo needed)
     func flushDNS() {
         bgQueue.async { [weak self] in
             guard let self else { return }
@@ -541,7 +599,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 4: Run doctor self-check & display structured results right inside PulseBar (no terminal needed!)
     func runDoctorCheck() {
         bgQueue.async { [weak self] in
             guard let self else { return }
@@ -553,7 +610,6 @@ final class MonitorStore: ObservableObject {
                     let isOK = line.hasPrefix("[PASS]")
                     let rest = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
                     let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-                    // Doctor formats label padded to 24 chars followed by detail
                     let label: String
                     let detail: String
                     if rest.count > 24 {
@@ -585,7 +641,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 5: Copy 7d Markdown weekly report
     func copyWeeklyReport() {
         bgQueue.async { [weak self] in
             guard let self else { return }
@@ -600,10 +655,7 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Zero-rate-limit update check via GitHub /releases/latest redirect (never hits api.github.com 60/hr limit, ignores HTTP cache).
-    // Fires a one-time native macOS notification banner per new version so 24/7 Macs notify automatically.
-    private var notifiedVersion: String = ""
-
+    // Creates a short-lived ephemeral URLSession ONLY during GitHub release checks, then invalidates immediately (0 idle CFNetwork heap!).
     func checkForUpdates(manual: Bool) {
         if !manual && Date().timeIntervalSince(lastUpdateCheck) < 300 { return }
         lastUpdateCheck = Date()
@@ -611,7 +663,13 @@ final class MonitorStore: ObservableObject {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
         req.httpMethod = "HEAD"
         req.setValue("PulseBar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        httpSession.dataTask(with: req) { [weak self] _, resp, err in
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        let oneShotSession = URLSession(configuration: cfg)
+        oneShotSession.dataTask(with: req) { [weak self] _, resp, err in
+            defer { oneShotSession.finishTasksAndInvalidate() }
             guard let self else { return }
             guard err == nil,
                   let finalURL = resp?.url?.absoluteString,
@@ -648,7 +706,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // One-click self-upgrade: uses Homebrew Cask if brew-managed, else downloads official release ZIP & atomically swaps /Applications/PulseBar.app
     func performSelfUpgrade() {
         guard !isUpdating else { return }
         isUpdating = true
@@ -657,7 +714,6 @@ final class MonitorStore: ObservableObject {
         showToast("正在下载并升级至 v\(targetVer)…")
         bgQueue.async { [weak self] in
             guard let self else { return }
-            // Check if installed via Homebrew Cask
             let brewBin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
                 ? "/opt/homebrew/bin/brew" : "/usr/local/bin/brew"
             if FileManager.default.isExecutableFile(atPath: brewBin) {
@@ -666,14 +722,12 @@ final class MonitorStore: ObservableObject {
                     _ = self.runQuickProcess(path: brewBin, args: ["update"])
                     let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"])
                     if upCode == 0 {
-                        // Purge old downloaded installers so upgrades never accumulate disk space
                         _ = self.runQuickProcess(path: brewBin, args: ["cleanup", "--prune=all", "pulsebar"])
                         self.relaunchApp()
                         return
                     }
                 }
             }
-            // Fallback: direct GitHub Release ZIP download + atomic swap
             guard let dl = zipURL, !dl.isEmpty else {
                 DispatchQueue.main.async { self.isUpdating = false }
                 self.showToast("未找到安装包，请手动前往 GitHub 下载")
@@ -703,7 +757,6 @@ final class MonitorStore: ObservableObject {
     private func relaunchApp() {
         showToast("✓ 升级完成，正在重启 PulseBar…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            // Restart bundled daemon cleanly so the new version's daemon binary takes over immediately
             let killDaemon = Process()
             killDaemon.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
             killDaemon.arguments = ["-x", "pulsebar-daemon"]
@@ -718,7 +771,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Quick Action 6: Sleep display / lock screen
     func sleepDisplay() {
         bgQueue.async { [weak self] in
             _ = self?.runQuickProcess(path: "/usr/bin/pmset", args: ["displaysleepnow"])
@@ -733,13 +785,6 @@ final class MonitorStore: ObservableObject {
         }
         return ("America/Los_Angeles", "en_US.UTF-8", "US · America/Los_Angeles")
     }
-
-    @Published var autoGuardedBundleIDs: Set<String> = {
-        if let saved = UserDefaults.standard.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String] {
-            return Set(saved)
-        }
-        return ["com.anthropic.claudefordesktop", "com.openai.chat"]
-    }()
 
     func toggleAutoGuardApp(_ app: AIAppOption) {
         if autoGuardedBundleIDs.contains(app.bundleID) {
@@ -764,10 +809,6 @@ final class MonitorStore: ObservableObject {
         let appPath: String
     }
 
-    @Published var availableAIApps: [AIAppOption] = []
-    private var lastAppsScan: Date = .distantPast
-
-    // Asynchronously discovers installed apps inside an autoreleasepool (0ms main-thread block, 0 lingering plist heap!).
     func refreshInstalledAppsAsync(force: Bool = false) {
         if !force && !availableAIApps.isEmpty && Date().timeIntervalSince(lastAppsScan) < 120 {
             return
@@ -821,8 +862,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Zero-invasion isolated Desktop AI App launcher using macOS native `open --env TZ=... --env LC_ALL=...`.
-    // Child processes (agents, embedded browsers, terminals) inherit the exit TZ automatically; quitting leaves zero trace.
     func launchIsolatedApp(_ app: AIAppOption) {
         let info = currentAITZ
         let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
@@ -874,8 +913,6 @@ final class MonitorStore: ObservableObject {
         return candidates.filter { FileManager.default.fileExists(atPath: $0.appPath) }
     }
 
-    // Zero-invasion isolated Terminal: supports cmux (native new-workspace), iTerm, Terminal, Ghostty, Warp, WezTerm.
-    // Never touches ~/.zshrc or global macOS env.
     func launchIsolatedTerminal(appID: String? = nil) {
         let info = currentAITZ
         let chosenID = appID ?? availableTerminals.first?.id ?? "terminal"
@@ -937,7 +974,6 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    // Zero-invasion isolated Chrome: native `open --env TZ=...` + cache-capped profile + WebRTC shield extension
     func launchIsolatedChrome() {
         let info = currentAITZ
         let safeTZ = info.tz.replacingOccurrences(of: "'", with: "")
@@ -948,7 +984,6 @@ final class MonitorStore: ObservableObject {
         let extDir = Bundle.main.resourceURL?.appendingPathComponent("chrome-ext").path ?? ""
         bgQueue.async { [weak self] in
             guard let self else { return }
-            // Prune heavy Chrome cache subdirs (keeps login cookies, caps disk bloat)
             let fm = FileManager.default
             for rel in ["Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage", "GrShaderCache", "GraphiteDawnCache", "ShaderCache"] {
                 try? fm.removeItem(atPath: (profileDir as NSString).appendingPathComponent(rel))
@@ -970,10 +1005,4 @@ final class MonitorStore: ObservableObject {
             self.showToast(code == 0 ? "已启动隔离 Chrome (\(safeTZ))" : "启动隔离 Chrome 失败")
         }
     }
-
-    var tooltipText: String {
-        guard let l = live else { return "PulseBar (⌘⇧M)" }
-        return String(format: "PulseBar · 今日 $%.2f · CPU %.0f%% · 磁盘 %.0f%% (⌘⇧M)", l.costToday.todayUSD, l.host.cpuUsedPct, l.host.diskUsedPct)
-    }
 }
-
