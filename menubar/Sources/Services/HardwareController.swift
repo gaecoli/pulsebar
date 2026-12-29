@@ -47,6 +47,9 @@ final class HardwareController {
         let id: AudioDeviceID
         let name: String
         let isDefault: Bool
+        var volume: Double = 0.5
+        var isMuted: Bool = false
+        var canControlVolume: Bool = false
     }
 
     struct BTPeripheralItem: Identifiable, Equatable {
@@ -587,9 +590,108 @@ final class HardwareController {
                 AudioObjectGetPropertyData(id, &nameAddr, 0, nil, &nameSize, ptr) == noErr
             }
             let name = ok ? (cfName as String) : "Audio #\(id)"
-            items.append(AudioOutputItem(id: id, name: name, isDefault: id == defaultID))
+            let (vol, muted, canVol) = Self.readAudioVolume(deviceID: id, scope: scope)
+            items.append(AudioOutputItem(id: id, name: name, isDefault: id == defaultID, volume: vol, isMuted: muted, canControlVolume: canVol))
         }
         return items
+    }
+
+    private static func readAudioVolume(deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> (volume: Double, muted: Bool, canControl: Bool) {
+        var vol: Float32 = 0.5
+        var volSize = UInt32(MemoryLayout<Float32>.size)
+        var canControl = false
+
+        var mainAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(deviceID, &mainAddr),
+           AudioObjectGetPropertyData(deviceID, &mainAddr, 0, nil, &volSize, &vol) == noErr {
+            var settable: DarwinBoolean = false
+            AudioObjectIsPropertySettable(deviceID, &mainAddr, &settable)
+            canControl = settable.boolValue
+        } else {
+            // Stereo fallback (e.g. built-in speakers / AirPods expose L=1, R=2 rather than element 0)
+            var ch1Addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: scope,
+                mElement: 1
+            )
+            if AudioObjectHasProperty(deviceID, &ch1Addr),
+               AudioObjectGetPropertyData(deviceID, &ch1Addr, 0, nil, &volSize, &vol) == noErr {
+                var settable: DarwinBoolean = false
+                AudioObjectIsPropertySettable(deviceID, &ch1Addr, &settable)
+                canControl = settable.boolValue
+            }
+        }
+
+        var muteVal: UInt32 = 0
+        var muteSize = UInt32(MemoryLayout<UInt32>.size)
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(deviceID, &muteAddr) {
+            AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &muteSize, &muteVal)
+        }
+        return (Double(min(max(vol, 0), 1)), muteVal != 0, canControl)
+    }
+
+    func setAudioOutputVolume(_ deviceID: AudioDeviceID, volume: Double) {
+        let clamped = Float32(min(max(volume, 0.0), 1.0))
+        if let idx = audioOutputs.firstIndex(where: { $0.id == deviceID }) {
+            audioOutputs[idx].volume = Double(clamped)
+            if clamped > 0.01 && audioOutputs[idx].isMuted {
+                audioOutputs[idx].isMuted = false
+            }
+        }
+        var v = clamped
+        let sz = UInt32(MemoryLayout<Float32>.size)
+        var mainAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var wrote = false
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(deviceID, &mainAddr),
+           AudioObjectIsPropertySettable(deviceID, &mainAddr, &settable) == noErr, settable.boolValue {
+            wrote = (AudioObjectSetPropertyData(deviceID, &mainAddr, 0, nil, sz, &v) == noErr)
+        }
+        if !wrote {
+            for ch: UInt32 in [1, 2] {
+                var chAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyVolumeScalar,
+                    mScope: kAudioDevicePropertyScopeOutput,
+                    mElement: ch
+                )
+                var chSettable: DarwinBoolean = false
+                if AudioObjectHasProperty(deviceID, &chAddr),
+                   AudioObjectIsPropertySettable(deviceID, &chAddr, &chSettable) == noErr, chSettable.boolValue {
+                    _ = AudioObjectSetPropertyData(deviceID, &chAddr, 0, nil, sz, &v)
+                }
+            }
+        }
+        if clamped > 0.01 {
+            setAudioOutputMute(deviceID, muted: false, updateLocal: false)
+        }
+    }
+
+    func setAudioOutputMute(_ deviceID: AudioDeviceID, muted: Bool, updateLocal: Bool = true) {
+        if updateLocal, let idx = audioOutputs.firstIndex(where: { $0.id == deviceID }) {
+            audioOutputs[idx].isMuted = muted
+        }
+        var m: UInt32 = muted ? 1 : 0
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(deviceID, &addr) {
+            _ = AudioObjectSetPropertyData(deviceID, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &m)
+        }
     }
 
     func setLockedAudioInput(_ dev: AudioOutputItem?) {
@@ -614,7 +716,7 @@ final class HardwareController {
         if AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev) == noErr {
             DispatchQueue.main.async {
                 self.audioInputs = self.audioInputs.map {
-                    AudioOutputItem(id: $0.id, name: $0.name, isDefault: $0.id == deviceID)
+                    AudioOutputItem(id: $0.id, name: $0.name, isDefault: $0.id == deviceID, volume: $0.volume, isMuted: $0.isMuted, canControlVolume: $0.canControlVolume)
                 }
             }
         }
@@ -656,7 +758,7 @@ final class HardwareController {
         )
         if status == noErr {
             audioOutputs = audioOutputs.map {
-                AudioOutputItem(id: $0.id, name: $0.name, isDefault: $0.id == deviceID)
+                AudioOutputItem(id: $0.id, name: $0.name, isDefault: $0.id == deviceID, volume: $0.volume, isMuted: $0.isMuted, canControlVolume: $0.canControlVolume)
             }
         }
     }

@@ -518,7 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vc.view = hostingView
 
         let size = hostingView.fittingSize
-        let w: CGFloat = 246
+        let w: CGFloat = 276
         let h: CGFloat = max(230, size.height)
 
         let qp = FloatingPanel(

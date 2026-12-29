@@ -81,7 +81,12 @@ final class MonitorStore {
     @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
     @ObservationIgnored private var displayAssertionID: IOPMAssertionID = 0
     @ObservationIgnored private var keepAwakeExpiryItem: DispatchWorkItem?
-    @ObservationIgnored private var lastUpdateCheck: Date = .distantPast
+    @ObservationIgnored private var lastUpdateCheck: Date = {
+        let ts = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : .distantPast
+    }()
+    @ObservationIgnored private let autoUpdateCheckInterval: TimeInterval = 86400 // Match Sparkle/Mole default: 24h
+    @ObservationIgnored private var expectedZipSHA256: String?
     @ObservationIgnored private var lastLedgerScan: Date = .distantPast
     @ObservationIgnored private var lastAppsScan: Date = .distantPast
     @ObservationIgnored private var notifiedVersion: String = ""
@@ -142,6 +147,9 @@ final class MonitorStore {
         PrivacyMonitorService.shared.startEventMonitoring()
 
         startPeriodicMaintenance()
+        bgQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            self?.checkForUpdates(manual: false)
+        }
 
         bgQueue.async { [weak self] in
             let home = NSHomeDirectory()
@@ -206,7 +214,7 @@ final class MonitorStore {
                     self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: summary?.quotas == nil)
                 }
             }
-            if Date().timeIntervalSince(lastUpdateCheck) >= 300 {
+            if Date().timeIntervalSince(lastUpdateCheck) >= autoUpdateCheckInterval {
                 checkForUpdates(manual: false)
             }
         } else {
@@ -648,27 +656,101 @@ final class MonitorStore {
         }
     }
 
-    // Zero-CFNetwork update check via short-lived `/usr/bin/curl` HEAD redirect: keeps CFNetwork/BoringSSL (+18MB RSS) out of PulseBar!
+    private func runStdoutProcess(path: String, args: [String]) -> (Int32, String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        defer { try? pipe.fileHandleForReading.close() }
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        } catch {
+            return (-1, "")
+        }
+    }
+
+    private func systemProxyCurlArgs() -> [String] {
+        let (code, out) = runStdoutProcess(path: "/usr/sbin/scutil", args: ["--proxy"])
+        guard code == 0, !out.isEmpty else { return [] }
+        var map: [String: String] = [:]
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 { map[parts[0]] = parts[1] }
+        }
+        if map["HTTPSEnable"] == "1", let host = map["HTTPSProxy"], let port = map["HTTPSPort"], !host.isEmpty, !port.isEmpty {
+            return ["--proxy", "http://\(host):\(port)"]
+        }
+        if map["HTTPEnable"] == "1", let host = map["HTTPProxy"], let port = map["HTTPPort"], !host.isEmpty, !port.isEmpty {
+            return ["--proxy", "http://\(host):\(port)"]
+        }
+        if map["SOCKSEnable"] == "1", let host = map["SOCKSProxy"], let port = map["SOCKSPort"], !host.isEmpty, !port.isEmpty {
+            return ["--proxy", "socks5h://\(host):\(port)"]
+        }
+        return []
+    }
+
+    // Zero-CFNetwork auto-update check (Sparkle-like launch + periodic check, zero extra framework/RSS):
+    // 1. Primary: GitHub `releases/latest` HEAD redirect (zero API quota)
+    // 2. Fallback: `gaecoli/homebrew-tap` Cask feed (also provides SHA-256 integrity hash!)
     func checkForUpdates(manual: Bool) {
-        if !manual && Date().timeIntervalSince(lastUpdateCheck) < 300 { return }
+        if !manual && Date().timeIntervalSince(lastUpdateCheck) < autoUpdateCheckInterval { return }
         lastUpdateCheck = Date()
+        UserDefaults.standard.set(lastUpdateCheck.timeIntervalSince1970, forKey: "PulseBarLastUpdateCheckAt")
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let (code, finalURL) = self.runQuickProcess(
+            let proxyArgs = self.systemProxyCurlArgs()
+            var detectedVer: String?
+            var detectedTag: String?
+            var detectedSHA: String?
+
+            // 1) Primary: Cask feed gives BOTH version & SHA-256 in a single tiny GET (just like Sparkle appcast.xml!)
+            let (caskCode, caskText) = self.runStdoutProcess(
                 path: "/usr/bin/curl",
-                args: ["-fsSLI", "-m", "6", "-A", "PulseBar/\(self.currentVersion)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"]
+                args: proxyArgs + ["-fsSL", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"]
             )
-            guard code == 0, let range = finalURL.range(of: "/releases/tag/") else {
-                if manual { self.showToast("检查更新失败") }
+            if caskCode == 0 {
+                for line in caskText.split(separator: "\n") {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("version \""), let end = trimmed.dropFirst(9).firstIndex(of: "\"") {
+                        let v = String(trimmed.dropFirst(9)[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                        if !v.isEmpty { detectedVer = v; detectedTag = "v\(v)" }
+                    } else if trimmed.hasPrefix("sha256 \""), let end = trimmed.dropFirst(8).firstIndex(of: "\"") {
+                        let s = String(trimmed.dropFirst(8)[..<end]).trimmingCharacters(in: .whitespaces)
+                        if s.count == 64 { detectedSHA = s }
+                    }
+                }
+            }
+
+            // 2) Fallback: GitHub releases/latest HEAD redirect (zero API quota)
+            if detectedVer == nil {
+                let (code, finalURL) = self.runStdoutProcess(
+                    path: "/usr/bin/curl",
+                    args: proxyArgs + ["-fsSLI", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"]
+                )
+                if code == 0, let range = finalURL.range(of: "/releases/tag/") {
+                    let tag = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\r"))
+                    let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                    if !ver.isEmpty {
+                        detectedTag = tag
+                        detectedVer = ver
+                    }
+                }
+            }
+
+            guard let ver = detectedVer, let tag = detectedTag else {
+                if manual { self.showToast("检查更新失败（请确认网络/代理）") }
                 return
             }
-            let tag = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\r"))
-            let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            guard !ver.isEmpty else { return }
             let zipURL = "https://github.com/gaecoli/pulsebar/releases/download/\(tag)/PulseBar-\(tag)-arm64.zip"
             DispatchQueue.main.async {
                 self.latestVersion = ver
                 self.updateAssetURL = zipURL
+                self.expectedZipSHA256 = detectedSHA
                 AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                 if manual {
                     if self.hasUpdate {
@@ -718,16 +800,25 @@ final class MonitorStore {
                 self.showToast("未找到安装包")
                 return
             }
+            let expectedSHA = self.expectedZipSHA256 ?? ""
+            let proxyFlag = self.systemProxyCurlArgs().joined(separator: " ")
             let script = """
             set -e
             TMP=$(mktemp -d)
-            curl -fsSL "\(dl)" -o "$TMP/PulseBar.zip"
+            trap 'rm -rf "$TMP"' EXIT
+            curl -fsSL \(proxyFlag) "\(dl)" -o "$TMP/PulseBar.zip"
+            if [ -n "\(expectedSHA)" ]; then
+              ACTUAL=$(shasum -a 256 "$TMP/PulseBar.zip" | awk '{print $1}')
+              test "$ACTUAL" = "\(expectedSHA)"
+            fi
             ditto -xk "$TMP/PulseBar.zip" "$TMP/out"
             test -x "$TMP/out/PulseBar.app/Contents/MacOS/PulseBar"
             rm -rf /Applications/PulseBar.app
             mv "$TMP/out/PulseBar.app" /Applications/PulseBar.app
             xattr -dr com.apple.quarantine /Applications/PulseBar.app 2>/dev/null || true
-            rm -rf "$TMP"
+            if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
+              ln -sf /Applications/PulseBar.app/Contents/MacOS/PulseBar /opt/homebrew/bin/pulsebar
+            fi
             """
             let (code, _) = self.runQuickProcess(path: "/bin/bash", args: ["-c", script])
             if code == 0 {

@@ -208,30 +208,76 @@ extension PopoverView {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 5) {
                             ForEach(hw.audioOutputs) { dev in
-                                Button {
-                                    hw.setDefaultAudioOutput(dev.id)
-                                    store.showToast("音频已切至 \(dev.name)")
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: dev.isDefault ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(dev.isDefault ? Color.blue : Color.secondary)
-                                        Text(dev.name)
-                                            .font(.system(size: 11, weight: dev.isDefault ? .semibold : .regular))
-                                            .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 7) {
+                                        Button {
+                                            hw.setDefaultAudioOutput(dev.id)
+                                            store.showToast("音频已切至 \(dev.name)")
+                                        } label: {
+                                            HStack(spacing: 7) {
+                                                Image(systemName: dev.isDefault ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(dev.isDefault ? Color.blue : Color.secondary)
+                                                Text(dev.name)
+                                                    .font(.system(size: 11, weight: dev.isDefault ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
                                         Spacer()
+
+                                        if dev.canControlVolume {
+                                            Button {
+                                                hw.setAudioOutputMute(dev.id, muted: !dev.isMuted)
+                                            } label: {
+                                                Image(systemName: dev.isMuted || dev.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                                    .font(.system(size: 10, weight: .medium))
+                                                    .foregroundStyle(dev.isMuted ? Color.orange : Color.secondary)
+                                                    .frame(width: 18, height: 18)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help(dev.isMuted ? "取消静音" : "静音")
+
+                                            Text(dev.isMuted ? "静音" : "\(Int(round(dev.volume * 100)))%")
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(dev.isMuted ? Color.orange : Color.primary)
+                                                .frame(width: 32, alignment: .trailing)
+                                        } else {
+                                            Text("固定")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .foregroundStyle(.tertiary)
+                                        }
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(dev.isDefault ? Color.blue.opacity(0.14) : Color.primary.opacity(0.05))
-                                    )
-                                    .contentShape(Rectangle())
+
+                                    if dev.canControlVolume {
+                                        Slider(
+                                            value: Binding(
+                                                get: { dev.isMuted ? 0 : dev.volume },
+                                                set: { hw.setAudioOutputVolume(dev.id, volume: $0) }
+                                            ),
+                                            in: 0.0...1.0
+                                        )
+                                        .controlSize(.mini)
+                                        .help("支持滚轮微调音量")
+                                        .modifier(ScrollBrightnessModifier { delta in
+                                            let step = max(-0.08, min(0.08, delta * 0.01))
+                                            if abs(step) > 0.001 {
+                                                hw.setAudioOutputVolume(dev.id, volume: dev.volume + step)
+                                            }
+                                        })
+                                    }
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(dev.isDefault ? Color.blue.opacity(0.14) : Color.primary.opacity(0.05))
+                                )
                             }
                         }
 
