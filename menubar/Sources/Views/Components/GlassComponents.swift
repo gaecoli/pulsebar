@@ -55,8 +55,6 @@ struct CompactRingGauge: View {
     let sub: String
     let icon: String?
     let colors: [Color]
-    var centerText: String? = nil
-    var centerIconOnly: String? = nil
     var isACPower: Bool = false
 
     var body: some View {
@@ -85,12 +83,6 @@ struct CompactRingGauge: View {
                             .scaleEffect(x: -1, y: 1)
                             .foregroundStyle(.cyan)
                     }
-                } else if let bigIcon = centerIconOnly {
-                    Image(systemName: bigIcon)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(
-                            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                        )
                 } else {
                     VStack(spacing: 0) {
                         if let icon {
@@ -98,8 +90,8 @@ struct CompactRingGauge: View {
                                 .font(.system(size: 7.5, weight: .bold))
                                 .foregroundStyle(colors.last ?? .primary)
                         }
-                        Text(centerText ?? String(format: "%.0f%%", pct))
-                            .font(.system(size: centerText != nil ? 10.5 : 11.5, weight: .bold, design: .rounded))
+                        Text(String(format: "%.0f%%", pct))
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                     }
                 }
@@ -117,6 +109,39 @@ struct CompactRingGauge: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+struct ScrollBrightnessModifier: ViewModifier {
+    var onScroll: (Double) -> Void
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside {
+                    if monitor == nil {
+                        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                            let dy = Double(event.scrollingDeltaY)
+                            if abs(dy) > 0.1 {
+                                onScroll(event.hasPreciseScrollingDeltas ? dy * 0.5 : dy * 2.5)
+                                return nil
+                            }
+                            return event
+                        }
+                    }
+                } else {
+                    removeMonitor()
+                }
+            }
+            .onDisappear { removeMonitor() }
+    }
+
+    private func removeMonitor() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
     }
 }
 

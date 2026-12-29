@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension PopoverView {
-    // MARK: - Tab 4: 设备（显示器亮度 / 音频输出 / 蓝牙外设 / 热状态）
+    // MARK: - Tab 3: 设备（显示器 / 音频 / 蓝牙 / 多机协同）
 
     var devicesTab: some View {
         VStack(spacing: DS.Spacing.lg) {
@@ -80,6 +80,13 @@ extension PopoverView {
                                     in: 0.05...1.0
                                 )
                                 .controlSize(.small)
+                                .help("支持滚轮微调亮度")
+                                .modifier(ScrollBrightnessModifier { delta in
+                                    let step = max(-0.08, min(0.08, delta * 0.01))
+                                    if abs(step) > 0.001 {
+                                        hw.setBrightness(displayID: disp.id, value: disp.brightness + step)
+                                    }
+                                })
 
                                 // Dynamically discovered DDC/CI Input Sources (VCP 0x60) — never hardcoded!
                                 if !disp.inputSources.isEmpty {

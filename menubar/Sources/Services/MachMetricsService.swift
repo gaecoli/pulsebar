@@ -538,6 +538,13 @@ final class MachMetricsService {
         return bsd.pbi_uid != getuid()
     }
 
+    static func processPath(pid: Int32?) -> String? {
+        guard let p = pid, p > 0 else { return nil }
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(p, &pathBuf, UInt32(pathBuf.count)) > 0 else { return nil }
+        return String(cString: pathBuf)
+    }
+
     static func safeTerminateProcess(pid: Int32, expectedName: String) -> (ok: Bool, message: String) {
         if isProtectedProcess(pid: pid, name: expectedName) {
             return (false, "受保护进程，已拦截")

@@ -119,6 +119,7 @@ struct PopoverView: View {
             RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9)
         )
+        .background(keyboardShortcutsLayer)
         .onAppear {
             store.setPanelVisible(true)
         }
@@ -136,6 +137,25 @@ struct PopoverView: View {
             }
         }
         .onDisappear { store.setPanelVisible(false) }
+    }
+
+    private var keyboardShortcutsLayer: some View {
+        Group {
+            Button("") { tab = .overview }.keyboardShortcut("1", modifiers: .command)
+            Button("") { tab = .ai }.keyboardShortcut("2", modifiers: .command)
+            Button("") { tab = .devices }.keyboardShortcut("3", modifiers: .command)
+            Button("") { store.triggerRefresh() }.keyboardShortcut("r", modifiers: .command)
+            Button("") {
+                if store.showDoctorSheet {
+                    withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
+                } else {
+                    onClose?()
+                }
+            }.keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
     }
 
     private var doctorOverlayView: some View {
@@ -480,13 +500,6 @@ struct PopoverView: View {
         case "idle": return "闲置"
         default: return "离开"
         }
-    }
-
-    private func shortTime(_ iso: String) -> String {
-        if let idx = iso.firstIndex(of: "T") {
-            return String(iso[iso.index(after: idx)...].prefix(8))
-        }
-        return iso
     }
 
     func fmtSpeed(_ kbps: Double) -> String {

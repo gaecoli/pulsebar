@@ -130,6 +130,36 @@ struct QuickMenuView: View {
                     }
                 }
 
+                if let ext = HardwareController.shared.displays.first(where: { !$0.isBuiltIn && !$0.inputSources.isEmpty }) {
+                    Divider().opacity(0.2)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("外接信号源 · \(ext.name)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            ForEach(ext.inputSources.prefix(4)) { src in
+                                let active = ext.currentInput == src.code
+                                Button {
+                                    HardwareController.shared.setInputSource(displayID: ext.id, code: src.code)
+                                    store.showToast("已切换 \(ext.name) 至 \(src.label)")
+                                } label: {
+                                    Text(src.label)
+                                        .font(.system(size: 9.5, weight: active ? .bold : .medium))
+                                        .foregroundStyle(active ? Color.white : Color.primary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(active ? DS.Palette.accent : Color.white.opacity(0.08))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
                 if store.hasUpdate, let latest = store.latestVersion {
                     Button {
                         onClose()

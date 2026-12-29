@@ -40,6 +40,20 @@ extension PopoverView {
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        var parts = [
+                            String(format: "CPU %.1f%%", store.nativeCPUUsedPct ?? 0),
+                            String(format: "Mem %.1f%% (%.1f/%.0fG)", store.nativeMemUsedPct ?? 0, store.nativeMemUsedGB ?? 0, store.hostMemTotalGB),
+                            String(format: "Disk %.1f%% (%.1fG free)", store.finderDiskUsedPct ?? 0, store.finderDiskFreeGB ?? 0)
+                        ]
+                        if let t = store.hostSoCTempC { parts.append(String(format: "%.0f°C", t)) }
+                        if let w = store.hostBatteryWatts, abs(w) >= 0.2 { parts.append(String(format: "%+.1fW", w)) }
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(parts.joined(separator: " · "), forType: .string)
+                        store.showToast("已复制系统摘要")
+                    }
+                    .help("点击复制当前系统摘要")
                     HStack(spacing: 4) {
                         let cpuPct = store.nativeCPUUsedPct ?? 0
                         let memPct = store.nativeMemUsedPct ?? 0
@@ -326,6 +340,31 @@ extension PopoverView {
                                     hoveredProcID = p.id
                                 } else if hoveredProcID == p.id {
                                     hoveredProcID = nil
+                                }
+                            }
+                            .contextMenu {
+                                if let pid = p.pid {
+                                    Button("复制 PID (\(pid))") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString("\(pid)", forType: .string)
+                                        store.showToast("已复制 PID \(pid)")
+                                    }
+                                    if let path = MachMetricsService.processPath(pid: pid) {
+                                        Button("显示在访达") {
+                                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                        }
+                                        Button("复制路径") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(path, forType: .string)
+                                            store.showToast("已复制进程路径")
+                                        }
+                                    }
+                                    if !isProt {
+                                        Divider()
+                                        Button("停止 \(p.name)", role: .destructive) {
+                                            store.stopProcess(pid: pid, name: p.name)
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${1:-2.0.0}"
+VERSION="${1:-2.1.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 APP="$ROOT/menubar/build/PulseBar.app"
@@ -41,7 +41,7 @@ cask "pulsebar" do
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
-  desc "Open-source single-process macOS menu bar monitor, AI token ledger & Soft-KVM"
+  desc "Tiny single-process macOS monitor: SoC telemetry, AI token ledger & Soft-KVM"
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64

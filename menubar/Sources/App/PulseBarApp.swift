@@ -243,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let btn = item.button {
             btn.image = makeEagleMenuBarIcon()
             btn.imagePosition = .imageLeading
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌘⇧M"
+            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
             btn.target = self
             btn.action = #selector(handleStatusItemClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -375,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let btn = statusItem?.button else { return }
         // Fast idle path: if no menu-bar metrics are enabled and MonitorStore hasn't been touched yet, stay 100% pure AppKit!
         if !prefs.anyBarMetricEnabled && !MonitorStore.isInitialized {
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌘⇧M"
+            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
             btn.attributedTitle = NSAttributedString(string: "")
             btn.image = makeEagleMenuBarIcon()
             return
@@ -386,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if store.hasUpdate, let latest = store.latestVersion {
             btn.toolTip = "PulseBar · 新版本 v\(latest) 可升级"
         } else {
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌘⇧M"
+            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
         }
 
         let cpuPct = store.nativeCPUUsedPct ?? 0
@@ -410,6 +410,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             toggleQuickMenu()
+        } else if event.modifierFlags.contains(.option) {
+            let store = MonitorStore.shared
+            if store.keepAwake {
+                store.stopKeepAwake()
+            } else {
+                store.startKeepAwake(seconds: nil, label: "常亮")
+            }
+            refreshStatusItemBadge()
+        } else if event.modifierFlags.contains(.command) {
+            MonitorStore.shared.flushDNS()
         } else {
             togglePanel()
         }

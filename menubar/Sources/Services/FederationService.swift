@@ -185,14 +185,6 @@ final class FederationService {
         savePeers()
     }
 
-    func setPeerInputMapping(peerID: String, myInput: UInt16?, peerInput: UInt16?) {
-        if let idx = pairedPeers.firstIndex(where: { $0.id == peerID }) {
-            if let m = myInput { pairedPeers[idx].myInputOnMonitor = m }
-            if let p = peerInput { pairedPeers[idx].peerInputOnMonitor = p }
-            savePeers()
-        }
-    }
-
     // MARK: - On-Demand Peer Status & Bi-Directional Soft-KVM Commands (Zero Background Polling)
 
     func refreshPairedStatuses() {

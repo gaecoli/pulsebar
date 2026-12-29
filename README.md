@@ -1,15 +1,17 @@
 # PulseBar
 
-Free & open-source (`MIT`) **100% Pure-Swift Single-Process** macOS Apple Silicon menu bar monitor, AI token ledger, and hardware Soft-KVM (`2.8 MB` total app bundle, `1.4 MB` binary, **1 single process**, `18 MB` idle RAM, `0.0%` idle CPU, `7 KB` `PBL3` binary ledger).
+**One native Swift process. `2.9 MB` app. `13.7 MB` idle footprint. `0.0%` CPU. `0` idle wakes.**
 
-## Architecture & Highlights
+Free & open-source (`MIT`) Apple Silicon macOS menu bar monitor, AI token ledger, privacy guard, and LAN Soft-KVM — zero Electron, zero Go daemon, zero root helper, zero telemetry uploads.
 
-- **Single Native Binary (Zero Background Daemons)**: One stripped `1.4 MB` `arm64` Swift 5.9 `@Observable` executable powers both the Liquid Glass menu bar UI and the zero-AppKit headless CLI (`pulsebar status | doctor | report | once`).
-- **Custom `PBL3` Binary Storage (`ledger.pbl`)**: String-pool interning + `~/` path compaction + LEB128 varints + Apple Silicon hardware `COMPRESSION_LZ4` — shrinks a `261 KB` JSON ledger down to **`~7 KB`** (a single APFS filesystem block) with `< 0.02 ms` load time.
-- **100% Zero-Subprocess Kernel Telemetry**: Direct Mach, Darwin C, IOKit & SQLite3 C APIs (`host_processor_info`, `host_statistics64`, `getifaddrs`, `proc_listallpids`, `proc_pid_rusage`, `IOPowerSources`, `IOPMAssertion`, `sqlite3_open_v2`) — exact Activity Monitor & Finder accuracy with zero `ps`/`netstat` forks.
-- **Real-Time `kqueue` AI Token & Cost Ledger**: Event-driven incremental byte-offset parser for Antigravity, Claude Code, Codex, Copilot, DeepSeek, Muse, and OpenCode with crash-safe `0600` ledger persistence.
-- **Zero-Invasion Environment Isolation**: Launches desktop AI apps, terminals (`cmux` / `iTerm` / `Ghostty` / `Warp` / `Terminal`), and isolated Chrome (`PulseBar AI Shield` MV3) aligned to your proxy egress timezone via `open --env`.
-- **Display DDC/CI, Audio & Multi-Mac Soft-KVM**: External monitor hardware brightness, dynamic VCP `0x60` input switching, dead-pixel tester, Bluetooth peripheral batteries, anti-HFP microphone lock, and optional encrypted Bonjour LAN Soft-KVM.
+## Highlights
+
+- **Single Native Binary (Zero Daemons)**: One stripped `arm64` Swift 5.9 `@Observable` executable powers both the pure-AppKit-entry menu bar UI and the zero-AppKit headless CLI (`pulsebar status | doctor | report | once`).
+- **Custom `PBL3` Binary Ledger (`ledger.pbl`)**: String-pool interning + `~/` path folding + LEB128 varints + Apple Silicon hardware `COMPRESSION_LZ4` — shrinks a `261 KB` JSON ledger down to **`~7 KB`** with `< 0.02 ms` load time.
+- **Zero-Subprocess Kernel Telemetry**: Direct Mach, Darwin C, IOKit & SQLite3 APIs (`host_processor_info`, `host_statistics64`, `getifaddrs`, `proc_listallpids`, `proc_pid_rusage`, `IOHIDEventSystem`, `AppleSmartBattery`, `IOPMAssertion`, `sqlite3_open_v2`) — real **SoC temperature (`°C`)** and **live battery charge/discharge power (`W`)** with zero `ps`/`netstat` forks.
+- **Zero-Polling Privacy & Safety Controls**: Event-driven camera/microphone indicator (`CoreAudio` + lazy `CoreMediaIO`), hover **quick-stop** for runaway processes (with system/network process protection lock), and **clean-screen keyboard/trackpad lock** (hold `ESC` 1.5s to exit).
+- **Real-Time `kqueue` AI Token & Cost Ledger**: Incremental byte-offset tracking for Antigravity, Claude Code, Codex, Copilot, DeepSeek, Muse, and OpenCode with crash-safe `0600` persistence and edge quota/battery alerts.
+- **Display DDC/CI, Audio, Egress TZ & Soft-KVM**: External monitor brightness & dynamic VCP `0x60` input switching, dead-pixel tester, Bluetooth peripheral batteries, anti-HFP mic lock, proxy-aligned isolated launch (`open --env` + `PulseBar AI Shield`), and optional encrypted Bonjour LAN Soft-KVM.
 
 ## Install
 
@@ -27,11 +29,12 @@ brew install --cask --no-quarantine gaecoli/tap/pulsebar
 ## CLI
 
 ```bash
-pulsebar status    # Live host, AI tokens, quotas & egress TZ (~5ms, zero AppKit)
+pulsebar status    # Live host, SoC °C, battery W, AI tokens & egress TZ (~5ms, zero AppKit)
 pulsebar doctor    # Read-only health, ledger & privacy diagnostics
 pulsebar report    # 7-day Markdown usage summary
+pulsebar once      # JSON summary snapshot
 ```
 
 ## License
 
-[MIT](LICENSE) — 100% free & open-source, 100% local, zero telemetry uploads.
+[MIT](LICENSE) — 100% free, open-source, and local-only.
