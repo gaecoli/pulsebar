@@ -23,7 +23,11 @@ Or via Homebrew:
 
 ```bash
 brew tap gaecoli/tap
-brew install --cask --no-quarantine gaecoli/tap/pulsebar
+brew install --cask gaecoli/tap/pulsebar
+# Upgrade later:
+brew update && brew upgrade --cask gaecoli/tap/pulsebar
+# If macOS Gatekeeper blocks first launch (ad-hoc signed):
+xattr -dr com.apple.quarantine /Applications/PulseBar.app
 ```
 
 ## CLI

@@ -8,7 +8,7 @@ cask "pulsebar" do
   homepage "https://github.com/gaecoli/pulsebar"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "PulseBar.app"
   binary "#{appdir}/PulseBar.app/Contents/MacOS/PulseBar", target: "pulsebar"
