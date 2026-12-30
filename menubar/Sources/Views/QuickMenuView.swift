@@ -321,11 +321,15 @@ struct QuickMenuView: View {
                     }
                 }
 
-                // 4. Control-Center Style 4-Tile Action Grid (Symmetrical, Zero Wrapping!)
-                HStack(spacing: 6) {
+                // 4. Control-Center Style 5-Tile Action Grid (Symmetrical, Zero Wrapping!)
+                HStack(spacing: 5) {
                     actionTile(L("面板", "Panel"), icon: "macwindow") {
                         onClose()
                         onOpenMain()
+                    }
+                    actionTile(L("图标", "Icons"), icon: "menubar.rectangle") {
+                        onClose()
+                        AppDelegate.sharedDelegate?.toggleMenuBarFinder()
                     }
                     actionTile(L("维护", "Clean"), icon: "wrench.and.screwdriver") {
                         onClose()

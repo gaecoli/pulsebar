@@ -295,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
     private var quickPanel: FloatingPanel?
+    private var finderPanel: FloatingPanel?
     private var outsideClickMonitor: Any?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -674,6 +675,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hidePanel()
             }
         }
+    }
+
+    func hideFinderPanel() {
+        guard let fp = finderPanel else { return }
+        fp.orderOut(nil)
+        fp.contentViewController = nil
+        self.finderPanel = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    func toggleMenuBarFinder() {
+        if let fp = finderPanel, fp.isVisible {
+            hideFinderPanel()
+            return
+        }
+        hideQuickMenu()
+        hidePanel()
+        let view = MenuBarFinderView(onClose: { [weak self] in self?.hideFinderPanel() })
+        let hosting = FirstMouseHostingView(rootView: view)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.layer?.cornerRadius = 16
+        hosting.layer?.cornerCurve = .continuous
+        hosting.layer?.masksToBounds = true
+        let vc = NSViewController()
+        vc.view = hosting
+
+        let w: CGFloat = 320
+        let h: CGFloat = 420
+        let fp = FloatingPanel(
+            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        fp.onDismiss = { [weak self] in self?.hideFinderPanel() }
+        fp.contentViewController = vc
+        fp.isOpaque = false
+        fp.backgroundColor = .clear
+        fp.hasShadow = true
+        fp.level = .floating
+        fp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if let sf = NSScreen.main?.visibleFrame {
+            fp.setFrameOrigin(NSPoint(x: sf.midX - w / 2, y: sf.maxY - h - 24))
+        }
+        fp.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.finderPanel = fp
     }
 
     func hideQuickMenu() {
