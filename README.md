@@ -2,30 +2,49 @@
 
 # PulseBar
 
-**A native, single-process macOS menu bar cockpit for system health, disk hygiene, hardware control, and AI usage.**
+**A native, single-process macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
 
-Pure Swift · Zero background daemons · **~16 MB RAM** · **~2.1 MB binary** · **0 leaks** · **English & 简体中文**
+Pure Swift · Zero background daemons · **`16 MB` RAM** · **`0.0%` CPU** · **`0` leaks** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
 
-[Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
+[Screenshots](#screenshots) · [Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
+
+<br />
+
+<img src="docs/assets/overview-light.png" alt="PulseBar Overview (Light)" width="720" />
 
 </div>
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><b>Dark Mode (English)</b><br /><img src="docs/assets/overview-dark.png" width="380" alt="PulseBar Dark Mode" /></td>
+    <td align="center"><b>AI Trend, Quotas &amp; Budget</b><br /><img src="docs/assets/ai-quotas.png" width="380" alt="PulseBar AI Usage & Quotas" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>System Health &amp; Listening Ports</b><br /><img src="docs/assets/health-ports.png" width="380" alt="PulseBar Health & Ports" /></td>
+    <td align="center"><b>Right-Click Quick Menu</b><br /><img src="docs/assets/quick-menu.png" width="210" alt="PulseBar Quick Menu" /></td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
-- **System Overview** — Real-time CPU, memory, disk, network throughput chart, SoC temperature, uptime, MacBook battery health/cycle count/power draw, Top 6 processes, and Bluetooth battery badges.
-- **AI Usage & Quotas** — Local incremental ledger across **Claude, Codex, Antigravity, Copilot, DeepSeek, Muse, and OpenCode** with 7d/30d bar + line trend chart, cache-hit savings, live quota bars (`5h` / `7d` / `AIC` / `Chat` / `Completions`), DeepSeek prepaid balance, and configurable **daily budget alerts**.
-- **Disk Space Lens & Cleaner** — Pure POSIX (`opendir`/`readdir`/`fstatat`) streaming directory scanner with breadcrumb navigation, LRU caching, safe cache cleaning, installer cleanup, and project build artifact purging (`node_modules`, `target`, `.build`, `dist`).
-- **Smart App Uninstaller** — Batch-uninstall apps together with user leftovers to Trash (reversible), with live size bars and running-app indicators.
-- **System Health & Startup** — Reversible `LaunchAgents` toggles, one-click safe maintenance, and a 9-point local system doctor.
-- **Hardware Control** — External display physical port detection (`HDMI`, `USB-C`, `DP`), DDC/CI input switching & brightness, dead-pixel test overlay, clean-screen keyboard lock, CoreAudio output switching, and microphone lock.
-- **Menu Bar Customization & Alerts** — Toggle CPU / Memory / Disk / Network / Battery in stacked or inline mode, global hotkey (`⌘⇧M`), keep-awake timer, optional **threshold alerts** (CPU, memory, low disk, low battery, AI budget, 6h cooldown), and instant **English / 简体中文** switching.
-- **100% Local & Private** — Zero telemetry, zero analytics, zero background reporting.
+- **System Overview** — Real-time CPU, memory (click ring for **Active / Wired / Compressed / Swap** breakdown), disk, network chart + on-demand **local IPv4**, SoC temperature, uptime, MacBook battery health/cycles/watts, Top 6 processes, and Bluetooth battery badges.
+- **AI Usage & Quotas** — Local incremental ledger across **Claude, Codex, Antigravity, Copilot, Cursor, Gemini CLI, Windsurf, Cline / Roo Code, DeepSeek, Muse, and OpenCode** with 7d/30d bar + line trend chart (`Token / $` toggle), cache-hit savings, live quota bars with relative reset countdowns (`5h` / `7d` / `AIC` / `Chat` / `Completions`), DeepSeek balance, daily budget alerts, and **CSV / Markdown export**.
+- **Disk Space Lens & Duplicate Finder** — Pure POSIX (`opendir`/`readdir`/`fstatat`, `AT_SYMLINK_NOFOLLOW`) streaming directory scanner with interactive **DaisyDisk-style segmented bar**, breadcrumb navigation, LRU cache, **Top 20 large files**, **3-stage duplicate large file detector** (size → 4KB prefix → SHA-256), safe cache cleaning with dry-run preview, and project artifact purging.
+- **Smart App Uninstaller** — Multi-core parallel scanning (`DispatchQueue.concurrentPerform`), batch-uninstall apps + leftovers to Trash (reversible).
+- **System Health & Ports** — Reversible `LaunchAgents` toggles, on-demand **listening TCP ports** inspector (safe `SIGTERM`), and a 9-point local system doctor running in **`~9 ms`**.
+- **Hardware Control** — External display physical port detection (`HDMI`, `USB-C`, `DP`), DDC/CI input switching & brightness, dead-pixel test overlay, clean-screen keyboard lock, CoreAudio output switching, and mic lock.
+- **Menu Bar Customization & Alerts** — Toggle CPU / Memory / Disk / Network / Battery / **`AI$`** with presets (`Min / Dev / Bat`), **custom global hotkey** (`⌘⇧M` / `⌥Space` / `⌃⌥M` / `Off`), **Appearance** (`Auto / Light / Dark`), **threshold alerts** (6h cooldown), remembers last tab & disk path, and instant **English / 简体中文** switching.
+- **100% Local & Private** — Zero telemetry, zero analytics, zero cloud reporting, zero `/bin/bash` / `/bin/sh` execution, `CryptoKit.SHA256`-verified self-upgrade.
 
 ## Install
 
-### One-line `curl` installer (Apple Silicon, macOS 14+)
+### One-line `curl` installer (Apple Silicon M1–M4)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash
@@ -37,55 +56,61 @@ curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/insta
 brew install --cask gaecoli/tap/pulsebar
 ```
 
-To upgrade:
+To upgrade an existing Homebrew installation:
 
 ```bash
-brew upgrade --cask pulsebar
+brew update && brew upgrade --cask gaecoli/tap/pulsebar
 ```
+
+### Releases (arm64 + Universal)
+
+Download either the lean **`arm64`** DMG (`2.7 MB`, M1–M4) or the **`universal`** DMG (`3.8 MB`, Intel + Apple Silicon) from [GitHub Releases](https://github.com/gaecoli/pulsebar/releases).
 
 ### Build from source
 
 ```bash
 git clone https://github.com/gaecoli/pulsebar.git
 cd pulsebar
-make test
-make install-menubar
+make test              # 32 unit tests
+make install-menubar   # builds & installs /Applications/PulseBar.app
 ```
 
 ## CLI
 
-PulseBar ships the headless CLI inside the same single binary (`pulsebar`):
-
 ```bash
 pulsebar status            # Snapshot system metrics
-pulsebar doctor            # Run 9-point local health diagnostics
-pulsebar doctor --clean    # Clean stale caches and leftovers
+pulsebar ai [--csv|--md]   # Today's AI usage, estimated cost & quotas
+pulsebar doctor            # 9-point local health diagnostics (~9 ms)
+pulsebar doctor --clean    # Clean stale caches and leftovers, then diagnose
 pulsebar analyze ~         # Fast POSIX disk usage breakdown
 pulsebar startup           # List user LaunchAgents
-pulsebar uninstall list    # List installed apps & leftovers
+pulsebar uninstall list    # Multi-core parallel app & leftover scan
 pulsebar purge --dry-run   # Preview rebuildable build artifacts
-```
-
-Force a UI language at launch:
-
-```bash
-PULSEBAR_LANG=en /Applications/PulseBar.app/Contents/MacOS/PulseBar
-PULSEBAR_LANG=zh /Applications/PulseBar.app/Contents/MacOS/PulseBar
 ```
 
 ## Performance
 
-Measured on Apple Silicon (macOS 14+, Release build):
+Measured on Apple Silicon (macOS 14+, Release build, **`0 warnings`**):
 
-| Metric | Result |
+| Metric | PulseBar |
 |---|---|
-| Idle CPU | `0.0%` |
-| Physical memory (`phys_footprint`) | `16 MB` |
-| Memory leaks (`leaks`) | `0 leaks / 0 bytes` |
-| Binary / App bundle size | `2.1 MB` / `3.5 MB` |
-| `pulsebar analyze ~/Downloads` | `~5 ms` |
-| `pulsebar analyze ~/Library` | `~58 ms` |
-| `pulsebar startup` | `~9 ms` |
+| Idle CPU | **`0.0%`** |
+| Physical memory (`phys_footprint`) | **`16 MB`** (Peak `16 MB`) |
+| Memory leaks (`leaks`) | **`0 leaks / 0 bytes`** |
+| App bundle (`arm64` / `universal`) | **`3.7 MB`** / **`6.2 MB`** |
+| Shell execution calls | **`0`** (pure Swift + POSIX) |
+| Unit tests (`make test`) | **`32 passed, 0 failed`** |
+
+| CLI Benchmark *(includes ~5 ms macOS process spawn)* | Time |
+|---|---|
+| `pulsebar analyze /tmp` | **`6.3 ms`** |
+| `pulsebar ai --md` | **`6.5 ms`** |
+| `pulsebar ai --csv` | **`6.6 ms`** |
+| `pulsebar purge --dry-run` | **`7.5 ms`** |
+| `pulsebar startup` | **`9.1 ms`** |
+| `pulsebar doctor` (9 checks, zero network) | **`9.3 ms`** |
+| `pulsebar analyze ~` | **`61.6 ms`** |
+| `pulsebar uninstall list` (multi-core) | **`~88–128 ms`** |
 
 ## License
 
@@ -95,20 +120,14 @@ MIT © [gaecoli](https://github.com/gaecoli)
 
 ## 中文说明
 
-**PulseBar** 是一款原生、单进程的 macOS 菜单栏系统控制台，集 **系统监控、AI 用量与配额、磁盘空间透视、空间清理、应用卸载、系统体检、显示器/音频/蓝牙控制** 于一体。
+**PulseBar** 是一款原生、单进程的 macOS 菜单栏控制台，集 **系统监控、AI 用量与配额、POSIX 磁盘透视、重复大文件、空间清理、应用卸载、监听端口、显示器/音频/蓝牙控制** 于一体。
 
-- **极致轻量**：纯 Swift 单二进制，无后台守护进程，常态内存约 **`16 MB`**、CPU **`0.0%`**、`0` 内存泄漏、整包仅 **`3.5 MB`**。
-- **100% 本地隐私**：无任何埋点、遥测或数据上报。
-- **双语切换**：自动跟随系统语言，也可在菜单栏右键面板一键切换 **自动 / 中 / EN**。
-- **自定义菜单栏与告警**：支持在顶部状态栏自由组合 CPU / 内存 / 磁盘 / 网速 / 电池（堆叠或分栏），并内置 CPU、内存、低磁盘、低电量及 AI 日预算告警（6 小时冷却防打扰）。
-- **支持多种 AI 工具**：本地增量统计 Claude、Codex、Antigravity、Copilot、DeepSeek、Muse、OpenCode 用量与费用（支持 GPT-4o / GPT-4.1 / GPT-5 / o3 / Gemini / DeepSeek-R1 等模型定价），实时展示配额进度条（`5h` / `7d` / `AIC` / `Chat` / `Completions`）与预付余额。
-
-### 快速安装
-
-```bash
-# 一键安装（推荐，Apple Silicon / macOS 14+）
-curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash
-
-# 或使用 Homebrew
-brew install --cask gaecoli/tap/pulsebar
-```
+- **极致轻量与省电**：纯 Swift 单二进制，零后台守护进程，常态 **`16 MB`** 内存、**`0.0%`** CPU、**`0`** 泄漏、**`0`** 遥测。
+- **双架构发布**：每次发版同时提供 **M 系轻量 `arm64` 包（`2.7 MB DMG`）** 与 **Intel + M 通用 `universal` 包（`3.8 MB DMG`）**。
+- **安全第一**：全仓库 **0 处 `/bin/bash` / `/bin/sh` 调用**，`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与导出强制 `0600` 权限。
+- **一键安装**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash
+  # 或
+  brew install --cask gaecoli/tap/pulsebar
+  ```
