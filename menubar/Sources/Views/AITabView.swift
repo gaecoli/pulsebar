@@ -39,8 +39,8 @@ extension PopoverView {
                 tokenTrendChartCard
             }
 
-            modelBreakdownCard
             quotasCard
+            modelBreakdownCard
         }
     }
 
@@ -344,8 +344,20 @@ extension PopoverView {
     private struct QuotaMeterRow: Identifiable {
         let id: String
         let title: String
+        let resetHint: String?
         let isActive: Bool
         let pct: Double
+    }
+
+    private static let quotaResetFmt: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "M/d HH:mm"
+        return df
+    }()
+
+    private static func fmtResetMs(_ ms: Int64?) -> String? {
+        guard let ms, ms > 0 else { return nil }
+        return "\(quotaResetFmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))) 重置"
     }
 
     private var quotasCard: some View {
@@ -356,24 +368,33 @@ extension PopoverView {
 
         for q in quotas {
             let isActive = q.status.hasPrefix("active:")
-            let acct = q.account.isEmpty ? q.provider : q.account
+            let baseAcct = q.account.isEmpty ? q.provider : q.account
+            let acct = (q.planType != nil && !q.planType!.isEmpty) ? "\(baseAcct) \(q.planType!)" : baseAcct
             if q.balanceCNY != nil {
+                continue
+            }
+            if let buckets = q.buckets, !buckets.isEmpty {
+                for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
+                    let is5h = k.lowercased().contains("five hour") || k.lowercased().contains("5h")
+                    let hint = Self.fmtResetMs(is5h ? q.fiveHourReset : q.weeklyReset)
+                    meters.append(QuotaMeterRow(
+                        id: "\(q.id)-\(k)",
+                        title: "\(q.provider) · \(acct) · \(k)",
+                        resetHint: hint,
+                        isActive: isActive,
+                        pct: v
+                    ))
+                }
                 continue
             }
             var added = false
             if let fh = q.fiveHourUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-5h", title: "\(q.provider) · \(acct) · 5h", isActive: isActive, pct: fh))
+                meters.append(QuotaMeterRow(id: "\(q.id)-5h", title: "\(q.provider) · \(acct) · 5h", resetHint: Self.fmtResetMs(q.fiveHourReset), isActive: isActive, pct: fh))
                 added = true
             }
             if let wk = q.weeklyUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-7d", title: "\(q.provider) · \(acct) · 7d", isActive: isActive, pct: wk))
+                meters.append(QuotaMeterRow(id: "\(q.id)-7d", title: "\(q.provider) · \(acct) · 7d", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
                 added = true
-            }
-            if let buckets = q.buckets, !buckets.isEmpty {
-                for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
-                    meters.append(QuotaMeterRow(id: "\(q.id)-\(k)", title: "\(q.provider) · \(acct) · \(k)", isActive: isActive, pct: v))
-                    added = true
-                }
             }
             if !added {
                 idleQuotaIDs.insert(q.id)
@@ -401,6 +422,12 @@ extension PopoverView {
                                     Text(m.title)
                                         .font(.system(size: 10.5, weight: .medium))
                                         .lineLimit(1)
+                                    if let hint = m.resetHint {
+                                        Text(hint)
+                                            .font(.system(size: 8.8, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                     if m.isActive {
                                         Text("当前")
                                             .font(.system(size: 8.2, weight: .semibold))
@@ -413,6 +440,7 @@ extension PopoverView {
                                     Text(String(format: "%.0f%% 已用", m.pct))
                                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                         .foregroundStyle(col)
+                                        .fixedSize()
                                 }
                                 GeometryReader { geo in
                                     let w = max(geo.size.width, 1)
