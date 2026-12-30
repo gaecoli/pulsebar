@@ -35,6 +35,20 @@
     th, td { padding:10px 14px; border-bottom:1px solid var(--line); text-align:left; }
     th { font-weight:600; color:var(--muted); }
     tr:last-child td { border-bottom:none; }
+    .bench-box { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; margin-top:24px; }
+    .bench-box h2 { margin:0 0 4px; font-size:18px; letter-spacing:-0.01em; }
+    .bench-sub { margin:0 0 18px; font-size:13px; color:var(--muted); }
+    .bar-row { display:grid; grid-template-columns:180px 1fr 78px; align-items:center; gap:12px; margin:10px 0; font-size:13px; }
+    .bar-lbl { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .bar-track { height:16px; background:color-mix(in srgb, var(--line) 65%, transparent); border-radius:999px; overflow:hidden; position:relative; }
+    .bar-fill { height:100%; border-radius:999px; background:linear-gradient(90deg,var(--accent),#5698ff); }
+    .bar-fill.fast { background:linear-gradient(90deg,var(--green),#38b87c); }
+    .bar-fill.old { background:linear-gradient(90deg,#d9534f,#ef726e); }
+    .bar-fill.mem { background:linear-gradient(90deg,#8b95a7,#a5afbf); }
+    .bar-val { text-align:right; font-variant-numeric:tabular-nums; font-weight:700; font-size:12.5px; }
+    .bar-val.green { color:var(--green); }
+    .two-col { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; margin-top:16px; }
+    @media (max-width:600px) { .bar-row { grid-template-columns:125px 1fr 64px; gap:8px; } }
     a { color:var(--accent); text-decoration:none; }
     footer { margin-top:48px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:18px; }
   </style>
@@ -76,17 +90,34 @@
       <div class="card"><h3>Hardware Control</h3><p>External display port detection, DDC/CI input switching, dead-pixel test, audio routing &amp; mic lock.</p></div>
     </section>
 
-    <table>
-      <thead><tr><th>Benchmark (CLI incl. ~5 ms process spawn)</th><th>Result</th></tr></thead>
-      <tbody>
-        <tr><td><code>pulsebar analyze /tmp</code></td><td><b>6.3 ms</b></td></tr>
-        <tr><td><code>pulsebar ai --md</code> / <code>--csv</code></td><td><b>6.5 ms / 6.6 ms</b></td></tr>
-        <tr><td><code>pulsebar purge --dry-run</code></td><td><b>7.5 ms</b></td></tr>
-        <tr><td><code>pulsebar startup</code></td><td><b>9.1 ms</b></td></tr>
-        <tr><td><code>pulsebar doctor</code> (9 checks, zero network)</td><td><b>9.3 ms</b></td></tr>
-        <tr><td><code>pulsebar analyze ~</code></td><td><b>61.6 ms</b></td></tr>
-      </tbody>
-    </table>
+    <section class="bench-box">
+      <h2>Measured Latency Benchmarks</h2>
+      <p class="bench-sub">Real Apple Silicon measurements (CLI timings include ~5 ms macOS process spawn overhead; in-process GUI calls are even faster). Scale: 0–130 ms.</p>
+      <div class="bar-row"><span class="bar-lbl">analyze /tmp</span><div class="bar-track"><div class="bar-fill fast" style="width:4.8%"></div></div><span class="bar-val green">6.3 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">ai --md</span><div class="bar-track"><div class="bar-fill fast" style="width:5.0%"></div></div><span class="bar-val green">6.5 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">ai --csv</span><div class="bar-track"><div class="bar-fill fast" style="width:5.1%"></div></div><span class="bar-val green">6.6 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">purge --dry-run</span><div class="bar-track"><div class="bar-fill fast" style="width:5.8%"></div></div><span class="bar-val green">7.5 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">startup</span><div class="bar-track"><div class="bar-fill fast" style="width:7.0%"></div></div><span class="bar-val green">9.1 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">doctor (9 checks)</span><div class="bar-track"><div class="bar-fill fast" style="width:7.2%"></div></div><span class="bar-val green">9.3 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">analyze ~ (full home)</span><div class="bar-track"><div class="bar-fill" style="width:47.4%"></div></div><span class="bar-val">61.6 ms</span></div>
+      <div class="bar-row"><span class="bar-lbl">uninstall list (multi-core)</span><div class="bar-track"><div class="bar-fill" style="width:67.5%"></div></div><span class="bar-val">87.8 ms</span></div>
+    </section>
+
+    <div class="two-col">
+      <section class="bench-box" style="margin-top:0">
+        <h2>Doctor Optimization</h2>
+        <p class="bench-sub">Eliminated accidental network call during local diagnostics.</p>
+        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Before</span><div class="bar-track"><div class="bar-fill old" style="width:100%"></div></div><span class="bar-val">3171.8 ms</span></div>
+        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Now</span><div class="bar-track"><div class="bar-fill fast" style="width:1.2%"></div></div><span class="bar-val green">6.9–9.3 ms</span></div>
+      </section>
+
+      <section class="bench-box" style="margin-top:0">
+        <h2>Idle Memory Footprint</h2>
+        <p class="bench-sub">Single pure-Swift binary vs. typical Electron/daemon apps.</p>
+        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">PulseBar</span><div class="bar-track"><div class="bar-fill fast" style="width:5.3%"></div></div><span class="bar-val green">16 MB</span></div>
+        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Typical Electron</span><div class="bar-track"><div class="bar-fill mem" style="width:100%"></div></div><span class="bar-val">~300 MB</span></div>
+      </section>
+    </div>
 
     <footer>
       <a href="https://github.com/gaecoli/pulsebar">GitHub</a> ·
