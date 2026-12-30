@@ -227,7 +227,7 @@ extension PopoverView {
                                     }
                                 }
 
-                                // Silky smooth cubic Bezier trend curve (PulseBar signature style)
+                                // Crisp amber trend polyline connecting active days
                                 let trendPts: [CGPoint] = days.enumerated().compactMap { idx, d in
                                     guard d.total.total > 0 else { return nil }
                                     return CGPoint(x: xCenter(idx), y: yFor(Double(d.total.total)))
@@ -235,19 +235,12 @@ extension PopoverView {
                                 if trendPts.count >= 2 {
                                     Path { p in
                                         p.move(to: trendPts[0])
-                                        for i in 1..<trendPts.count {
-                                            let prev = trendPts[i - 1]
-                                            let cur = trendPts[i]
-                                            let midX = (prev.x + cur.x) * 0.5
-                                            p.addCurve(
-                                                to: cur,
-                                                control1: CGPoint(x: midX, y: prev.y),
-                                                control2: CGPoint(x: midX, y: cur.y)
-                                            )
+                                        for pt in trendPts.dropFirst() {
+                                            p.addLine(to: pt)
                                         }
                                     }
                                     .stroke(DS.Palette.warning, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                                    .shadow(color: DS.Palette.warning.opacity(0.28), radius: 3, x: 0, y: 1.5)
+                                    .shadow(color: DS.Palette.warning.opacity(0.22), radius: 2.5, x: 0, y: 1)
                                     .allowsHitTesting(false)
                                 }
                                 ForEach(Array(trendPts.enumerated()), id: \.offset) { _, pt in
