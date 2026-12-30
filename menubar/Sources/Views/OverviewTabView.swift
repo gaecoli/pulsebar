@@ -517,22 +517,29 @@ extension PopoverView {
                     .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.20), lineWidth: 0.6))
                     .help(L("当前 AI 出口区域：\(info.tz)", "Current AI egress timezone: \(info.tz)"))
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     isolatedTerminalMenu(label: L("隔离启动", "Launch Isolated"))
+                        .frame(maxWidth: .infinity)
 
                     Button(action: { store.launchIsolatedChrome() }) {
-                        Label(L("隔离浏览器", "Isolated Browser"), systemImage: "safari")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(DS.Palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.24), lineWidth: 0.6))
-                            .foregroundStyle(DS.Palette.accent)
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        HStack(spacing: 5) {
+                            Image(systemName: "safari")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(L("隔离浏览器", "Isolated Browser"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background(DS.Palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.24), lineWidth: 0.6))
+                        .foregroundStyle(DS.Palette.accent)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
                 }
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     quickMiniBtn(L("清 DNS", "Flush DNS"), icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
                     quickMiniBtn(L("清洁", "Wipe"), icon: "sparkles") { store.startCleanScreen() }
                     quickMiniBtn(L("维护", "Clean"), icon: "wrench.and.screwdriver") { store.openMaintenanceTab() }
@@ -572,9 +579,9 @@ extension PopoverView {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "bolt.shield")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                 Text(label)
                     .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
@@ -583,13 +590,14 @@ extension PopoverView {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .frame(height: 30)
             .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
     }
 
     // Smooth monotone cubic Bezier spline (horizontal tangents = silky curves with zero below-zero overshoot).
