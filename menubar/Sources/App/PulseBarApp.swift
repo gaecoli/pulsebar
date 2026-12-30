@@ -581,6 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hideFinderPanel()
         hideQuickMenu()
         hidePanel()
         if let hk = hotKeyRef {
@@ -659,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if btnRect.contains(loc) { return }
             }
             if let qp = self.quickPanel, qp.isVisible, qp.frame.contains(loc) { return }
+            if let fp = self.finderPanel, fp.isVisible, fp.frame.contains(loc) { return }
             if let mp = self.panel, mp.isVisible, mp.frame.contains(loc) { return }
             if self.isClickInSystemPermissionDialog(loc) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
@@ -670,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return
             }
+            self.hideFinderPanel()
             self.hideQuickMenu()
             if !MonitorStore.shared.pinWindow {
                 self.hidePanel()
@@ -725,6 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fp.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.finderPanel = fp
+        installOutsideClickMonitor()
     }
 
     func hideQuickMenu() {

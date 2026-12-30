@@ -492,7 +492,7 @@ final class AITokenLedgerService {
         "Cache", "Code Cache", "GPUCache", ".user_uploaded", "artifacts", "media", "attachments", "tmp"
     ]
     private static let maxWalkDepth = 5
-    private static let allProviders = ["antigravity", "claude", "cline", "codex", "copilot", "cursor", "deepseek", "gemini", "muse", "opencode", "windsurf"]
+    private static let allProviders = ["aider", "antigravity", "claude", "cline", "codex", "copilot", "cursor", "deepseek", "gemini", "kiro", "muse", "opencode", "windsurf", "zed"]
 
     private let home: String
     let cacheDir: URL
@@ -746,6 +746,7 @@ final class AITokenLedgerService {
 
     private var lineTargets: [ScanTarget] {
         [
+            ScanTarget(provider: "aider", root: "\(home)/.aider/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "antigravity", root: "\(home)/.gemini/antigravity-cli/brain", suffix: "transcript.jsonl"),
             ScanTarget(provider: "antigravity", root: "\(home)/.gemini/antigravity/brain", suffix: "transcript.jsonl"),
             ScanTarget(provider: "antigravity", root: "\(home)/Library/Application Support/orca/agy-sessions", suffix: "transcript.jsonl"),
@@ -760,8 +761,10 @@ final class AITokenLedgerService {
             ScanTarget(provider: "deepseek", root: "\(home)/.local/share/dsh/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "deepseek", root: "\(home)/.deepseek/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "gemini", root: "\(home)/.gemini/tmp", suffix: ".jsonl"),
+            ScanTarget(provider: "kiro", root: "\(home)/.kiro/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "muse", root: "\(home)/.local/share/muse/sessions", suffix: ".jsonl"),
-            ScanTarget(provider: "windsurf", root: "\(home)/.codeium/windsurf", suffix: ".jsonl")
+            ScanTarget(provider: "windsurf", root: "\(home)/.codeium/windsurf", suffix: ".jsonl"),
+            ScanTarget(provider: "zed", root: "\(home)/Library/Application Support/Zed/threads", suffix: ".jsonl")
         ]
     }
 
@@ -1162,7 +1165,7 @@ final class AITokenLedgerService {
             if let id = rec.id, !id.isEmpty, !fc.markSeenID(id) { return }
             state.addBucket(day: isoDay(rec.timestamp ?? rec.created_at), tool: "deepseek", model: rec.model ?? "deepseek-chat", delta: TokenBucket(input: inp, output: out, cacheRead: cr, events: 1))
 
-        case "cursor", "gemini", "windsurf", "cline":
+        case "cursor", "gemini", "windsurf", "cline", "aider", "kiro", "zed":
             guard data.range(of: Data("token".utf8)) != nil || data.range(of: Data("usage".utf8)) != nil else { return }
             struct GenericEntry: Decodable {
                 struct U: Decodable {

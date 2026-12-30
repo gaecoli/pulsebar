@@ -68,6 +68,7 @@ struct PopoverView: View {
     @State var showMemDetail: Bool = false
     @State var showCPUDetail: Bool = false
     @State var showNetInfo: Bool = false
+    @State var confirmCleanCaches: Bool = false
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?

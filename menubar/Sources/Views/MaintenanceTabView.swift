@@ -133,7 +133,7 @@ extension PopoverView {
                     .help(L("免 sudo 安全优化：清理旧残留 + 刷新 DNS/Surge + QuickLook 缩略图 + 堆内存回收", "No-sudo optimize: clean stale caches + flush DNS + refresh QuickLook + reclaim memory"))
 
                     Button {
-                        store.runSafeClean(includeInstallers: false)
+                        confirmCleanCaches = true
                     } label: {
                         let txt = safeBytes > 0 ? L("清理 \(PulseBarHygiene.fmtBytes(safeBytes))", "Clean \(PulseBarHygiene.fmtBytes(safeBytes))") : L("清理缓存", "Clean Caches")
                         Label(txt, systemImage: "trash")
@@ -145,6 +145,16 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || safeBytes == 0)
+                    .confirmationDialog(
+                        L("确认清理 \(PulseBarHygiene.fmtBytes(safeBytes)) 安全缓存？", "Clean \(PulseBarHygiene.fmtBytes(safeBytes)) of safe caches?"),
+                        isPresented: $confirmCleanCaches,
+                        titleVisibility: .visible
+                    ) {
+                        Button(L("立即清理", "Clean Now"), role: .destructive) {
+                            store.runSafeClean(includeInstallers: false)
+                        }
+                        Button(L("取消", "Cancel"), role: .cancel) {}
+                    }
 
                     Button {
                         store.runSafeClean(includeInstallers: true)
