@@ -3,20 +3,9 @@ import AppKit
 
 // MARK: - Native macOS Liquid Glass Backdrop & Components
 
-private final class DraggableVisualEffectView: NSVisualEffectView {
-    override var mouseDownCanMoveWindow: Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        if window?.isMovableByWindowBackground == true {
-            window?.performDrag(with: event)
-        } else {
-            super.mouseDown(with: event)
-        }
-    }
-}
-
 struct WindowDragArea: NSViewRepresentable {
     private final class DragNSView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
         override func mouseDown(with event: NSEvent) {
             window?.performDrag(with: event)
         }
@@ -30,7 +19,7 @@ struct VisualEffectBackdrop: NSViewRepresentable {
     var blending: NSVisualEffectView.BlendingMode = .behindWindow
 
     func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = DraggableVisualEffectView()
+        let v = NSVisualEffectView()
         v.material = material
         v.blendingMode = blending
         v.state = .active

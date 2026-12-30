@@ -129,6 +129,11 @@ struct PopoverView: View {
             }
         }
         .frame(width: DS.Size.panelWidth, height: DS.Size.panelHeight)
+        // Perimeter edge drag handles (top/bottom/left/right margins only; zero hit-test overlap with main content)
+        .overlay(alignment: .top) { WindowDragArea().frame(height: 10) }
+        .overlay(alignment: .bottom) { WindowDragArea().frame(height: 10) }
+        .overlay(alignment: .leading) { WindowDragArea().frame(width: 8) }
+        .overlay(alignment: .trailing) { WindowDragArea().frame(width: 8) }
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
                 .strokeBorder(
