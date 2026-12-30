@@ -2,8 +2,16 @@ import { Action, ActionPanel, Detail } from "@raycast/api";
 import { useEffect, useState } from "react";
 import { runPulseBar } from "./utils";
 
-export function PulseBarCommandView({ title, args }: { title: string; args: string[] }) {
-  const [markdown, setMarkdown] = useState<string>(`Running \`pulsebar ${args.join(" ")}\`…`);
+export function PulseBarCommandView({
+  title,
+  args,
+}: {
+  title: string;
+  args: string[];
+}) {
+  const [markdown, setMarkdown] = useState<string>(
+    `Running \`pulsebar ${args.join(" ")}\`…`,
+  );
   const [raw, setRaw] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -26,9 +34,18 @@ export function PulseBarCommandView({ title, args }: { title: string; args: stri
       markdown={markdown}
       actions={
         <ActionPanel>
-          <Action title="Refresh" shortcut={{ modifiers: ["cmd"], key: "r" }} onAction={refresh} />
-          {raw ? <Action.CopyToClipboard title="Copy Output" content={raw} /> : null}
-          <Action.OpenInBrowser title="PulseBar Releases" url="https://github.com/gaecoli/pulsebar/releases" />
+          <Action
+            title="Refresh"
+            shortcut={{ modifiers: ["cmd"], key: "r" }}
+            onAction={refresh}
+          />
+          {raw ? (
+            <Action.CopyToClipboard title="Copy Output" content={raw} />
+          ) : null}
+          <Action.OpenInBrowser
+            title="Pulsebar Releases"
+            url="https://github.com/gaecoli/pulsebar/releases"
+          />
         </ActionPanel>
       }
     />

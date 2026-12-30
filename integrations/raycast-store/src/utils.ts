@@ -35,13 +35,18 @@ export function findPulseBarBin(): string | null {
   return null;
 }
 
-export async function runPulseBar(args: string[]): Promise<{ ok: boolean; markdown: string; raw: string }> {
+export async function runPulseBar(
+  args: string[],
+): Promise<{ ok: boolean; markdown: string; raw: string }> {
   const bin = findPulseBarBin();
   if (!bin) {
     return { ok: false, markdown: INSTALL_GUIDE_MD, raw: "" };
   }
   try {
-    const { stdout } = await execFileAsync(bin, args, { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(bin, args, {
+      timeout: 10_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
     const raw = stdout.trim();
     return {
       ok: true,

@@ -5,9 +5,14 @@
   "description": "Inspect macOS system health, AI coding usage & quotas, 9-point local diagnostics, and rebuildable build artifacts via the native PulseBar CLI.",
   "icon": "extension-icon.png",
   "author": "gaecoli",
-  "categories": ["System", "Developer Tools"],
+  "categories": [
+    "System",
+    "Developer Tools"
+  ],
   "license": "MIT",
-  "platforms": ["macOS"],
+  "platforms": [
+    "macOS"
+  ],
   "commands": [
     {
       "name": "status",
@@ -40,7 +45,7 @@
   "devDependencies": {
     "@raycast/eslint-config": "^1.0.11",
     "@types/node": "^20.8.10",
-    "@types/react": "^18.3.3",
+    "@types/react": "^19.3.4",
     "eslint": "^8.57.0",
     "prettier": "^3.3.3",
     "typescript": "^5.6.2"
