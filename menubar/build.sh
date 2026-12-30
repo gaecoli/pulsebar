@@ -65,8 +65,6 @@ swiftc -O -whole-module-optimization \
   -framework Carbon \
   -framework IOKit \
   -framework CoreAudio \
-  -framework Network \
-  -framework CryptoKit \
   -framework ServiceManagement \
   "${SWIFT_SOURCES[@]}" \
   -o "$BIN"

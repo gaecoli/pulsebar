@@ -42,15 +42,12 @@ enum ProcSort {
 struct PopoverView: View {
     var store: MonitorStore
     var hw = HardwareController.shared
-    @Bindable var fed = FederationService.shared
     var onClose: (() -> Void)? = nil
     @State var range: TokenRange = .today
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?
     @State var hoveredProcID: String?
-    @State var pairCodeInput: String = ""
-    @State var pairingTargetID: String?
     @State var uninstallSearch: String = ""
     @State var expandedAppID: String?
     @State var showAllApps: Bool = false
@@ -161,7 +158,6 @@ struct PopoverView: View {
                 store.refreshMaintenance(force: false)
             } else if newTab == .devices {
                 hw.refreshOnOpen()
-                fed.refreshPairedStatuses()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                     for bt in hw.btBatteries {
                         if let p = bt.percent, p > 0 && p <= 15 {
