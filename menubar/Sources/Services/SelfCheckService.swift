@@ -439,16 +439,16 @@ enum PulseBarHygiene {
         let tb: Int64 = 1024 * 1024 * 1024 * 1024
         let gb: Int64 = 1024 * 1024 * 1024
         let mb: Int64 = 1024 * 1024
-        if bytes >= tb {
+        if bytes >= 1000 * gb {
             return String(format: "%.2f TB", Double(bytes) / Double(tb))
         }
-        if bytes >= gb {
+        if bytes >= 1000 * mb {
             return String(format: "%.2f GB", Double(bytes) / Double(gb))
         }
-        if bytes >= mb {
+        if bytes >= 1000 * 1024 {
             return String(format: "%.1f MB", Double(bytes) / Double(mb))
         }
-        if bytes >= 1024 {
+        if bytes >= 1000 {
             return String(format: "%.1f KB", Double(bytes) / 1024.0)
         }
         return "\(bytes) B"

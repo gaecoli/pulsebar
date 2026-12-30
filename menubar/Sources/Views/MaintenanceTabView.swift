@@ -493,7 +493,7 @@ extension PopoverView {
 
                 if !selectedApps.isEmpty {
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark.square.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(.red)
                         VStack(alignment: .leading, spacing: 1) {
@@ -589,8 +589,8 @@ extension PopoverView {
                         }
                     }
                 } label: {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 15, weight: .medium))
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(isSelected ? Color.red : (app.isRemovable ? Color.secondary.opacity(0.65) : Color.secondary.opacity(0.25)))
                         .frame(width: 20, height: 20)
                         .contentShape(Rectangle())
