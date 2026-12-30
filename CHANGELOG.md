@@ -2,6 +2,17 @@
 
 All notable changes to PulseBar are documented here.
 
+## [v2.2.10] - 2026-12-31
+
+### Added
+- **Universal Binary (`arm64 + x86_64`)**: Release artifacts now support both Apple Silicon and Intel Macs.
+- **Remember Last Position**: Persists the last selected tab and Disk Lens directory across restarts (validated on launch).
+- **AI Cost Trend & Markdown Copy**: Toggle between `Token` and `$` on 7d/30d trend charts, plus one-click copy Markdown button.
+- **Menu Bar AI `$` & Custom Global Hotkey**: Toggle today's AI spend in the menu bar (`AI$`) and switch global hotkey between `⌘⇧M`, `⌥Space`, `⌃⌥M`, or `Off` (via Carbon, zero Accessibility permission needed).
+- **Top 20 Large Files Scanner**: On-demand pure-POSIX scanner (`≥50 MB`, `AT_SYMLINK_NOFOLLOW`, TCC-safe, 450ms hard deadline) with Finder reveal & move-to-Trash.
+- **Listening TCP Ports Inspector**: On-demand `lsof -nP -iTCP -sTCP:LISTEN` viewer with safe `SIGTERM` termination (`pid > 1 && pid != getpid()`).
+- **Dry-Run Preview**: Copy safe cache cleanup item list before deleting.
+
 ## [v2.2.9] - 2026-12-31
 
 ### Added

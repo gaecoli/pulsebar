@@ -75,7 +75,25 @@ final class MonitorStore {
     var latestVersion: String?
     var updateAssetURL: String?
     var isUpdating = false
-    var selectedTab: MonitorTab = .overview
+    var selectedTab: MonitorTab = {
+        if let raw = UserDefaults.standard.string(forKey: "PulseBarLastTab"),
+           let tab = MonitorTab(rawValue: raw) {
+            return tab
+        }
+        return .overview
+    }() {
+        didSet { UserDefaults.standard.set(selectedTab.rawValue, forKey: "PulseBarLastTab") }
+    }
+    var lastDiskPath: String = {
+        let saved = UserDefaults.standard.string(forKey: "PulseBarLastDiskPath") ?? NSHomeDirectory()
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: saved, isDirectory: &isDir), isDir.boolValue {
+            return saved
+        }
+        return NSHomeDirectory()
+    }() {
+        didSet { UserDefaults.standard.set(lastDiskPath, forKey: "PulseBarLastDiskPath") }
+    }
     var pinWindow: Bool = UserDefaults.standard.bool(forKey: "PulseBarPinWindow") {
         didSet { UserDefaults.standard.set(pinWindow, forKey: "PulseBarPinWindow") }
     }
@@ -85,6 +103,10 @@ final class MonitorStore {
     var installedAppsForUninstall: [PulseBarUninstaller.InstalledApp] = []
     var purgeArtifacts: [PulseBarPurge.Artifact] = []
     var diskAnalysis: PulseBarDiskAnalyzer.DirectoryReport?
+    var largeFiles: [PulseBarDiskAnalyzer.Entry] = []
+    var isScanningLargeFiles = false
+    var listeningPorts: [PulseBarSystemOps.ListeningPort] = []
+    var isScanningPorts = false
     var isScanningDisk = false
     var isScanningApps = false
     var isScanningPurge = false
@@ -710,7 +732,7 @@ final class MonitorStore {
         refreshUninstallApps(force: force)
         refreshPurgeArtifacts(force: force)
         if force || diskAnalysis == nil {
-            scanDiskSpace(path: diskAnalysis?.rootPath ?? NSHomeDirectory(), force: force)
+            scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
             prewarmQuickDiskScopes()
         }
         let now = Date()
@@ -734,6 +756,7 @@ final class MonitorStore {
 
     func scanDiskSpace(path: String, force: Bool = false) {
         let target = (path as NSString).standardizingPath
+        lastDiskPath = target
         diskLock.lock()
         diskScanGen &+= 1
         let myGen = diskScanGen
@@ -980,6 +1003,50 @@ final class MonitorStore {
                     self.showToast(L("无法打开终端", "Could not open Terminal"))
                 }
             }
+        }
+    }
+
+    func copyAIUsageMarkdown() {
+        let md = ledger.exportUsageMarkdown()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        showToast(L("已复制 AI 用量 Markdown", "Copied AI usage Markdown"))
+    }
+
+    func refreshLargeFiles() {
+        guard !isScanningLargeFiles else { return }
+        isScanningLargeFiles = true
+        let root = diskAnalysis?.rootPath ?? lastDiskPath
+        diskQueue.async {
+            let files = PulseBarDiskAnalyzer.scanTopLargeFiles(root: root)
+            DispatchQueue.main.async {
+                MonitorStore.shared.largeFiles = files
+                MonitorStore.shared.isScanningLargeFiles = false
+            }
+        }
+    }
+
+    func refreshListeningPorts() {
+        guard !isScanningPorts else { return }
+        isScanningPorts = true
+        bgQueue.async {
+            let ports = PulseBarSystemOps.listListeningPorts()
+            DispatchQueue.main.async {
+                MonitorStore.shared.listeningPorts = ports
+                MonitorStore.shared.isScanningPorts = false
+            }
+        }
+    }
+
+    func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
+        let ok = PulseBarSystemOps.stopListeningPort(pid: port.pid)
+        if ok {
+            showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                self.refreshListeningPorts()
+            }
+        } else {
+            showToast(L("无法终止 PID \(port.pid)", "Could not stop PID \(port.pid)"))
         }
     }
 

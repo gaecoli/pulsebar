@@ -64,6 +64,7 @@ struct PopoverView: View {
     var hw = HardwareController.shared
     var onClose: (() -> Void)? = nil
     @State var range: TokenRange = .today
+    @State var aiChartUSD: Bool = false
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?

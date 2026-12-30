@@ -98,6 +98,7 @@ struct QuickMenuView: View {
                             if store.hostBatteryPct >= 0 {
                                 metricChip(L("电池", "BAT"), isOn: prefs.showBarBattery) { prefs.showBarBattery.toggle() }
                             }
+                            metricChip("AI$", isOn: prefs.showBarAIUSD) { prefs.showBarAIUSD.toggle() }
                         }
 
                         HStack(spacing: 4) {
@@ -244,6 +245,25 @@ struct QuickMenuView: View {
                                 layoutChip(L("自动", "Auto"), active: prefs.appearance == .system) { prefs.appearance = .system }
                                 layoutChip(L("浅", "Light"), active: prefs.appearance == .light) { prefs.appearance = .light }
                                 layoutChip(L("深", "Dark"), active: prefs.appearance == .dark) { prefs.appearance = .dark }
+                            }
+                            .padding(2)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                        Divider().opacity(0.14)
+                        HStack(spacing: 7) {
+                            Image(systemName: "keyboard")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16)
+                            Text(L("快捷键", "Hotkey"))
+                                .font(.system(size: 11, weight: .medium))
+                            Spacer()
+                            HStack(spacing: 2) {
+                                ForEach(HotKeyPreset.allCases) { p in
+                                    layoutChip(p == .optSpace ? "⌥␣" : p.label, active: prefs.hotKeyPreset == p) {
+                                        prefs.hotKeyPreset = p
+                                    }
+                                }
                             }
                             .padding(2)
                             .background(Color.primary.opacity(0.08), in: Capsule())

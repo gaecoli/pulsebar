@@ -38,6 +38,33 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum HotKeyPreset: String, CaseIterable, Identifiable {
+    case cmdShiftM = "cmd_shift_m"
+    case optSpace = "opt_space"
+    case ctrlOptM = "ctrl_opt_m"
+    case off = "off"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .cmdShiftM: return "⌘⇧M"
+        case .optSpace: return "⌥Space"
+        case .ctrlOptM: return "⌃⌥M"
+        case .off: return L("关", "Off")
+        }
+    }
+
+    var keyCodeAndMods: (UInt32, UInt32)? {
+        switch self {
+        case .cmdShiftM: return (UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey))
+        case .optSpace: return (UInt32(kVK_Space), UInt32(optionKey))
+        case .ctrlOptM: return (UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey))
+        case .off: return nil
+        }
+    }
+}
+
 @Observable
 final class MenuBarPreferences {
     static let shared = MenuBarPreferences()
@@ -45,6 +72,8 @@ final class MenuBarPreferences {
     private static let hideDockKey = "PulseBarHideDockIcon"
     private static let autoGuardAIKey = "PulseBarAutoGuardAITZ"
     private static let appearanceKey = "PulseBarAppearance"
+    private static let hotKeyPresetKey = "PulseBarHotKeyPreset"
+    private static let mbAIUSDKey = "PulseBarMenuShowAIUSD"
     private static let mbCPUKey = "PulseBarMenuShowCPU"
     private static let mbMemKey = "PulseBarMenuShowMem"
     private static let mbDiskKey = "PulseBarMenuShowDisk"
@@ -155,6 +184,20 @@ final class MenuBarPreferences {
         }
     }
 
+    var showBarAIUSD: Bool = UserDefaults.standard.bool(forKey: mbAIUSDKey) {
+        didSet {
+            UserDefaults.standard.set(showBarAIUSD, forKey: Self.mbAIUSDKey)
+            notifyBarChanged()
+        }
+    }
+
+    var hotKeyPreset: HotKeyPreset = HotKeyPreset(rawValue: UserDefaults.standard.string(forKey: hotKeyPresetKey) ?? HotKeyPreset.cmdShiftM.rawValue) ?? .cmdShiftM {
+        didSet {
+            UserDefaults.standard.set(hotKeyPreset.rawValue, forKey: Self.hotKeyPresetKey)
+            AppDelegate.sharedDelegate?.reregisterGlobalHotKey()
+        }
+    }
+
     var thresholdAlertsEnabled: Bool = {
         if UserDefaults.standard.object(forKey: alertsEnabledKey) == nil { return true }
         return UserDefaults.standard.bool(forKey: alertsEnabledKey)
@@ -205,7 +248,7 @@ final class MenuBarPreferences {
     }
 
     var anyBarMetricEnabled: Bool {
-        showBarCPU || showBarMem || showBarDisk || showBarNet || showBarBattery
+        showBarCPU || showBarMem || showBarDisk || showBarNet || showBarBattery || showBarAIUSD
     }
 
     private func notifyBarChanged() {
@@ -356,7 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return String(format: "%.0fK", max(0, kbps))
     }
 
-    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, batteryPct: Int, netRxKBps: Double, netTxKBps: Double) -> NSImage {
+    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, batteryPct: Int, aiTodayUSD: Double, netRxKBps: Double, netTxKBps: Double) -> NSImage {
         let eagle = makeEagleMenuBarIcon()
         let eagleW: CGFloat = 18
         let barH: CGFloat = 22
@@ -379,6 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if prefs.showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memPct))) }
         if prefs.showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
         if prefs.showBarBattery && batteryPct >= 0 { sys.append(("B", "BAT", "\(batteryPct)%")) }
+        if prefs.showBarAIUSD { sys.append(("A", "AI", String(format: "$%.2f", aiTodayUSD))) }
         let rxVal = fmtBarSpeed(netRxKBps)
         let txVal = fmtBarSpeed(netTxKBps)
 
@@ -499,6 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             memPct: memPct,
             diskPct: diskPct,
             batteryPct: store.hostBatteryPct,
+            aiTodayUSD: store.live?.costToday.todayUSD ?? 0,
             netRxKBps: store.nativeNetRxKBps,
             netTxKBps: store.nativeNetTxKBps
         )
@@ -556,8 +601,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return noErr
         }
         InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, nil, &hotKeyHandler)
+        reregisterGlobalHotKey()
+    }
+
+    func reregisterGlobalHotKey() {
+        if let hk = hotKeyRef {
+            UnregisterEventHotKey(hk)
+            hotKeyRef = nil
+        }
+        guard let (code, mods) = prefs.hotKeyPreset.keyCodeAndMods else { return }
         let hotKeyID = EventHotKeyID(signature: OSType(0x4D555345), id: 1)
-        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        RegisterEventHotKey(code, mods, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
     private static let systemAlertOwners: Set<String> = [

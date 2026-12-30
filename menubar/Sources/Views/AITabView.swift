@@ -107,9 +107,17 @@ extension PopoverView {
     private var tokenTrendChartCard: some View {
         let days = (range == .d7 ? store.summary?.last7Days : store.summary?.last30Days) ?? []
         let hoveredDay = hoveredDayDate.flatMap { dt in days.first(where: { $0.shortDate == dt }) }
+        let totalSum = max(1.0, days.reduce(0.0) { $0 + Double($1.total.total) })
+        let rangeUSD = currentRangeStats.usd
+        let metricVal: (DaySummary) -> Double = { d in
+            aiChartUSD ? (rangeUSD * (Double(d.total.total) / totalSum)) : Double(d.total.total)
+        }
+        let fmtVal: (Double) -> String = { v in
+            aiChartUSD ? String(format: "$%.2f", v) : fmtTok(Int64(v))
+        }
         let activeDays = days.filter { $0.total.total > 0 }
-        let avgTok: Double = activeDays.isEmpty ? 0 : Double(activeDays.reduce(Int64(0)) { $0 + $1.total.total }) / Double(activeDays.count)
-        let maxTot = max(1.0, days.map { Double($0.total.total) }.max() ?? 1.0)
+        let avgTok: Double = activeDays.isEmpty ? 0 : activeDays.reduce(0.0) { $0 + metricVal($1) } / Double(activeDays.count)
+        let maxTot = max(aiChartUSD ? 0.01 : 1.0, days.map { metricVal($0) }.max() ?? 1.0)
         let yMax = maxTot * 1.16 // headroom for top value labels & dots
 
         return LiquidGlassCard(padding: 11) {
@@ -117,11 +125,36 @@ extension PopoverView {
                 HStack(spacing: 6) {
                     Text(range == .d7 ? L("近 7 天趋势 · 柱 + 折线", "7-Day Trend · Bar + Line") : L("近 30 天趋势 · 柱 + 折线", "30-Day Trend · Bar + Line"))
                         .font(DS.Typography.sectionTitle)
+                    HStack(spacing: 2) {
+                        Button {
+                            aiChartUSD = false
+                        } label: {
+                            Text("Token")
+                                .font(.system(size: 8.5, weight: !aiChartUSD ? .semibold : .regular))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(!aiChartUSD ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            aiChartUSD = true
+                        } label: {
+                            Text("$")
+                                .font(.system(size: 8.5, weight: aiChartUSD ? .semibold : .regular))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(aiChartUSD ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(1.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
                     Spacer()
                     if let hd = hoveredDay {
-                        let diffPct = avgTok > 0 ? ((Double(hd.total.total) - avgTok) / avgTok * 100.0) : 0
+                        let hv = metricVal(hd)
+                        let diffPct = avgTok > 0 ? ((hv - avgTok) / avgTok * 100.0) : 0
                         let diffStr = avgTok > 0 ? String(format: L(" · 较日均 %+.0f%%", " · %+.0f%% vs avg"), diffPct) : ""
-                        Text("\(hd.shortDate) · \(fmtTok(hd.total.total))\(diffStr)")
+                        Text("\(hd.shortDate) · \(fmtVal(hv))\(diffStr)")
                             .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(DS.Palette.accent)
@@ -137,7 +170,7 @@ extension PopoverView {
                 HStack(spacing: 12) {
                     HStack(spacing: 4) {
                         Circle().fill(DS.Palette.accent).frame(width: 6.5, height: 6.5)
-                        Text(L("每日 Token", "Daily Tokens"))
+                        Text(aiChartUSD ? L("每日花费", "Daily Cost") : L("每日 Token", "Daily Tokens"))
                     }
                     HStack(spacing: 4) {
                         Capsule().fill(DS.Palette.warning).frame(width: 11, height: 2.2)
@@ -155,7 +188,7 @@ extension PopoverView {
                                     }
                                     .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2]))
                                 )
-                            Text(L("日均 \(fmtTok(Int64(avgTok)))", "Avg \(fmtTok(Int64(avgTok)))"))
+                            Text(L("日均 \(fmtVal(avgTok))", "Avg \(fmtVal(avgTok))"))
                         }
                     }
                     Spacer()
@@ -167,9 +200,9 @@ extension PopoverView {
                 HStack(alignment: .bottom, spacing: 6) {
                     // Left Y-axis labels
                     VStack(alignment: .trailing) {
-                        Text(fmtTok(Int64(maxTot)))
+                        Text(fmtVal(maxTot))
                         Spacer()
-                        Text(fmtTok(Int64(maxTot / 2.0)))
+                        Text(fmtVal(maxTot / 2.0))
                         Spacer()
                         Text("0")
                     }
@@ -217,12 +250,13 @@ extension PopoverView {
                                     ForEach(Array(days.enumerated()), id: \.element.id) { _, d in
                                         let isHov = hoveredDay?.shortDate == d.shortDate
                                         let hasVal = d.total.total > 0
-                                        let barTopY = yFor(Double(d.total.total))
+                                        let dv = metricVal(d)
+                                        let barTopY = yFor(dv)
                                         let barH = hasVal ? max(4, h - barTopY) : 2.5
                                         ZStack(alignment: .bottom) {
                                             VStack(spacing: 2) {
                                                 if range == .d7 && hasVal {
-                                                    Text(fmtTok(d.total.total))
+                                                    Text(fmtVal(dv))
                                                         .font(.system(size: 8.8, weight: .medium))
                                                         .monospacedDigit()
                                                         .foregroundStyle(isHov ? DS.Palette.accent : .primary)
@@ -252,7 +286,7 @@ extension PopoverView {
                                 // Crisp amber trend polyline connecting active days
                                 let trendPts: [CGPoint] = days.enumerated().compactMap { idx, d in
                                     guard d.total.total > 0 else { return nil }
-                                    return CGPoint(x: xCenter(idx), y: yFor(Double(d.total.total)))
+                                    return CGPoint(x: xCenter(idx), y: yFor(metricVal(d)))
                                 }
                                 if trendPts.count >= 2 {
                                     Path { p in
@@ -326,6 +360,15 @@ extension PopoverView {
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                    Button {
+                        store.copyAIUsageMarkdown()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("复制 AI 用量 Markdown", "Copy AI usage Markdown"))
                     Button {
                         store.exportAIUsageCSV()
                     } label: {

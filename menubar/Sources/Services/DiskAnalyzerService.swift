@@ -438,4 +438,81 @@ enum PulseBarDiskAnalyzer {
         }
         return (total, false)
     }
+
+    /// Pure-POSIX bounded scan returning the largest files (never follows symlinks, skips TCC-sensitive dirs).
+    static func scanTopLargeFiles(
+        root: String = NSHomeDirectory(),
+        home: String = NSHomeDirectory(),
+        limit: Int = 20,
+        minBytes: Int64 = 50 * 1024 * 1024,
+        maxMs: Int = 450
+    ) -> [Entry] {
+        let stdRoot = (root as NSString).standardizingPath
+        let sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        let (whitelist, _) = PulseBarHygiene.loadWhitelist(home: home)
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(maxMs) * 1_000_000
+
+        var stack: [String] = [stdRoot]
+        var top: [Entry] = []
+        top.reserveCapacity(limit + 1)
+        var threshold = minBytes
+        var seenInodes = Set<UInt64>()
+        var ticks = 0
+
+        while let dir = stack.popLast() {
+            ticks += 1
+            if (ticks & 63) == 0 && DispatchTime.now().uptimeNanoseconds >= deadline { break }
+            if sensitiveAbs.contains(dir) { continue }
+            guard let dirp = Darwin.opendir(dir) else { continue }
+            let dfd = Darwin.dirfd(dirp)
+
+            while let ent = Darwin.readdir(dirp) {
+                let c0 = ent.pointee.d_name.0
+                if c0 == 0x2E {
+                    let c1 = ent.pointee.d_name.1
+                    if c1 == 0 || (c1 == 0x2E && ent.pointee.d_name.2 == 0) { continue }
+                }
+                if Int32(ent.pointee.d_type) == DT_LNK { continue }
+
+                var st = stat()
+                let ok: Bool = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                    ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { cname in
+                        Darwin.fstatat(dfd, cname, &st, AT_SYMLINK_NOFOLLOW) == 0
+                    }
+                }
+                guard ok else { continue }
+
+                let ftype = st.st_mode & S_IFMT
+                if ftype == S_IFDIR {
+                    let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                        ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+                    }
+                    if name == ".Trash" || name == ".git" { continue }
+                    let full = "\(dir)/\(name)"
+                    if !sensitiveAbs.contains(full) { stack.append(full) }
+                } else if ftype == S_IFREG {
+                    let blkBytes = Int64(st.st_blocks) * 512
+                    let size = blkBytes > 0 ? blkBytes : Int64(st.st_size)
+                    guard size >= threshold else { continue }
+                    if st.st_nlink > 1 {
+                        let key = (UInt64(UInt32(bitPattern: st.st_dev)) << 32) ^ UInt64(st.st_ino)
+                        if !seenInodes.insert(key).inserted { continue }
+                    }
+                    let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                        ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+                    }
+                    let full = ("\(dir)/\(name)" as NSString).standardizingPath
+                    let canTrash = !PulseBarHygiene.isPathWhitelisted(full, entries: whitelist) && FileManager.default.isDeletableFile(atPath: full)
+                    top.append(Entry(id: full, name: name, path: full, isDirectory: false, bytes: size, truncated: false, canTrash: canTrash, isSizing: false))
+                    top.sort { $0.bytes > $1.bytes }
+                    if top.count > limit {
+                        top.removeLast()
+                        threshold = top.last?.bytes ?? minBytes
+                    }
+                }
+            }
+            Darwin.closedir(dirp)
+        }
+        return top
+    }
 }

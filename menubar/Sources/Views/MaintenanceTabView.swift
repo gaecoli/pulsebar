@@ -37,6 +37,7 @@ extension PopoverView {
         VStack(spacing: DS.Spacing.md) {
             maintenanceHeroCard
             maintenanceDiskAnalyzerCard
+            maintenanceLargeFilesCard
             maintenanceCleanCard
             maintenancePurgeCard
         }
@@ -51,6 +52,7 @@ extension PopoverView {
     var startupDoctorStage: some View {
         VStack(spacing: 8) {
             maintenanceStartupCard
+            maintenancePortsCard
             maintenanceDoctorCard
         }
     }
@@ -478,6 +480,22 @@ extension PopoverView {
                         Text(L("白名单 \(rep.whitelistCount)", "Protected \(rep.whitelistCount)"))
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
+                    }
+                    if let rep = store.analyzeReport, rep.safeCleanBytes > 0 {
+                        Button {
+                            let preview = rep.categories.filter { $0.cleanableByDefault }
+                                .map { "• \($0.label): \(PulseBarHygiene.fmtBytes($0.bytes))" }
+                                .joined(separator: "\n")
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(preview, forType: .string)
+                            store.showToast(L("已复制清理预览清单（Dry-Run）", "Copied dry-run clean list"))
+                        } label: {
+                            Label(L("预览", "Dry-Run"), systemImage: "eye")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(DS.Palette.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("复制将要清理的安全项清单（不删除任何文件）", "Copy safe cleanable item list without deleting"))
                     }
                 }
 
@@ -1016,6 +1034,124 @@ extension PopoverView {
     }
 
     // MARK: - 5. 系统自检（宽屏 2 列网格）
+
+    private var maintenanceLargeFilesCard: some View {
+        LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.badge.gearshape")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Palette.warning)
+                    Text(L("大文件排行（≥50 MB）", "Top Large Files (≥50 MB)"))
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Button {
+                        store.refreshLargeFiles()
+                    } label: {
+                        Label(store.isScanningLargeFiles ? L("扫描中…", "Scanning…") : L("扫描大文件", "Scan"), systemImage: "magnifyingglass")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isScanningLargeFiles)
+                }
+
+                if store.largeFiles.isEmpty {
+                    Text(L("点击「扫描大文件」按需查找当前目录下 ≥50 MB 的文件（零后台开销）", "Click Scan to find files ≥50 MB under the current folder (zero background cost)"))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.largeFiles.prefix(12)) { f in
+                        HStack(spacing: 6) {
+                            Text(f.name)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(PulseBarHygiene.fmtBytes(f.bytes))
+                                .font(.system(size: 10, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.warning)
+                            Button {
+                                store.revealInFinder(path: f.path)
+                            } label: {
+                                Image(systemName: "arrow.up.forward.square")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            if f.canTrash {
+                                Button {
+                                    store.trashDiskEntry(f)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(DS.Palette.danger)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .help(f.path)
+                    }
+                }
+            }
+        }
+    }
+
+    private var maintenancePortsCard: some View {
+        LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "network")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                    Text(L("本地监听端口", "Listening TCP Ports"))
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Button {
+                        store.refreshListeningPorts()
+                    } label: {
+                        Label(store.isScanningPorts ? L("检测中…", "Checking…") : L("刷新端口", "Refresh"), systemImage: "arrow.clockwise")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isScanningPorts)
+                }
+
+                if store.listeningPorts.isEmpty {
+                    Text(L("点击「刷新端口」按需查看本机 LISTEN 端口与进程（零后台轮询）", "Click Refresh to inspect local LISTEN ports on demand (zero polling)"))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.listeningPorts.prefix(15)) { p in
+                        HStack(spacing: 6) {
+                            Text(":\(p.port)")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(DS.Palette.accent)
+                                .frame(width: 48, alignment: .leading)
+                            Text(p.process)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                            Text("PID \(p.pid)")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if p.pid > 1 && p.pid != getpid() {
+                                Button(L("终止", "Stop")) {
+                                    store.stopListeningPort(p)
+                                }
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(DS.Palette.danger)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 1.5)
+                    }
+                }
+            }
+        }
+    }
 
     private var maintenanceDoctorCard: some View {
         let warns = store.doctorLines.filter { !$0.ok }.count

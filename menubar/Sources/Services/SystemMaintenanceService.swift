@@ -292,4 +292,45 @@ enum PulseBarSystemOps {
         }
         return (exitCode, String(data: output, encoding: .utf8) ?? "")
     }
+
+    // MARK: - On-Demand Local Listening TCP Ports (Zero background polling, safe PID termination)
+
+    struct ListeningPort: Identifiable, Hashable {
+        var id: String { "\(pid):\(port)" }
+        let pid: Int32
+        let process: String
+        let port: Int
+        let address: String
+    }
+
+    static func listListeningPorts() -> [ListeningPort] {
+        let lsof = "/usr/sbin/lsof"
+        guard FileManager.default.isExecutableFile(atPath: lsof) else { return [] }
+        let (code, out) = runProcess(path: lsof, args: ["-nP", "-iTCP", "-sTCP:LISTEN"])
+        guard code == 0, !out.isEmpty else { return [] }
+
+        var seen = Set<String>()
+        var result: [ListeningPort] = []
+        for (idx, rawLine) in out.split(separator: "\n").enumerated() {
+            if idx == 0 { continue } // header
+            let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 9, let pid = Int32(parts[1]) else { continue }
+            let cmd = String(parts[0]).replacingOccurrences(of: "\\x20", with: " ")
+            let nameField = String(parts[8])
+            guard let colonIdx = nameField.lastIndex(of: ":") else { continue }
+            let portStr = String(nameField[nameField.index(after: colonIdx)...])
+            guard let port = Int(portStr) else { continue }
+            let addr = String(nameField[..<colonIdx])
+            let key = "\(pid):\(port)"
+            if seen.insert(key).inserted {
+                result.append(ListeningPort(pid: pid, process: cmd, port: port, address: addr))
+            }
+        }
+        return result.sorted { $0.port < $1.port }
+    }
+
+    static func stopListeningPort(pid: Int32) -> Bool {
+        guard pid > 1, pid != getpid() else { return false }
+        return Darwin.kill(pid, SIGTERM) == 0
+    }
 }
