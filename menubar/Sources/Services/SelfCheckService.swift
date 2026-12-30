@@ -409,8 +409,17 @@ enum PulseBarHygiene {
     }
 
     static func fmtBytes(_ bytes: Int64) -> String {
-        if bytes >= 1024 * 1024 {
-            return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+        let tb: Int64 = 1024 * 1024 * 1024 * 1024
+        let gb: Int64 = 1024 * 1024 * 1024
+        let mb: Int64 = 1024 * 1024
+        if bytes >= tb {
+            return String(format: "%.2f TB", Double(bytes) / Double(tb))
+        }
+        if bytes >= gb {
+            return String(format: "%.2f GB", Double(bytes) / Double(gb))
+        }
+        if bytes >= mb {
+            return String(format: "%.1f MB", Double(bytes) / Double(mb))
         }
         if bytes >= 1024 {
             return String(format: "%.1f KB", Double(bytes) / 1024.0)
