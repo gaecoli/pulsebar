@@ -89,67 +89,203 @@ extension PopoverView {
     private var tokenTrendChartCard: some View {
         let days = (range == .d7 ? store.summary?.last7Days : store.summary?.last30Days) ?? []
         let hoveredDay = hoveredDayDate.flatMap { dt in days.first(where: { $0.shortDate == dt }) }
-        return LiquidGlassCard {
+        let activeDays = days.filter { $0.total.total > 0 }
+        let avgTok: Double = activeDays.isEmpty ? 0 : Double(activeDays.reduce(Int64(0)) { $0 + $1.total.total }) / Double(activeDays.count)
+        let maxTot = max(1.0, days.map { Double($0.total.total) }.max() ?? 1.0)
+        let yMax = maxTot * 1.16 // headroom for top value labels & dots
+
+        return LiquidGlassCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
+                HStack(spacing: 6) {
+                    Text(range == .d7 ? "近 7 天趋势 · 柱 + 折线" : "近 30 天趋势 · 柱 + 折线")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
                     if let hd = hoveredDay {
-                        Text("\(hd.shortDate) · \(fmtTok(hd.total.total)) · 命中\(String(format: "%.0f%%", hd.cacheHitRatePct)) · \(hd.total.events)次")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        let diffPct = avgTok > 0 ? ((Double(hd.total.total) - avgTok) / avgTok * 100.0) : 0
+                        let diffStr = avgTok > 0 ? String(format: " · 较日均 %+.0f%%", diffPct) : ""
+                        Text("\(hd.shortDate) · \(fmtTok(hd.total.total))\(diffStr)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.Palette.accent)
                     } else {
-                        Text(range == .d7 ? "7 天走势" : "30 天走势")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Spacer()
-                        Text("\(days.filter { $0.total.total > 0 }.count) 天活跃")
+                        Text("\(activeDays.count) 天活跃")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                 }
-                // Pure SwiftUI bar chart (zero Charts.framework overhead)
-                let maxTot = max(1.0, days.map { Double($0.total.total) }.max() ?? 1.0)
-                VStack(spacing: 4) {
-                    GeometryReader { geo in
-                        let barH = max(geo.size.height, 1)
-                        HStack(alignment: .bottom, spacing: range == .d7 ? 8 : 3) {
-                            ForEach(days) { d in
-                                let isHov = hoveredDay?.shortDate == d.shortDate
-                                let hasVal = d.total.total > 0
-                                let frac = CGFloat(Double(d.total.total) / maxTot)
-                                ZStack(alignment: .bottom) {
-                                    RoundedRectangle(cornerRadius: range == .d7 ? 5 : 2.5, style: .continuous)
-                                        .fill(
-                                            !hasVal
-                                            ? LinearGradient(colors: [Color.primary.opacity(0.08), Color.primary.opacity(0.08)], startPoint: .bottom, endPoint: .top)
-                                            : (isHov
-                                               ? LinearGradient(colors: [DS.Palette.indigo, DS.Palette.accent], startPoint: .bottom, endPoint: .top)
-                                               : LinearGradient(colors: [DS.Palette.accentSoft.opacity(0.85), DS.Palette.accent], startPoint: .bottom, endPoint: .top))
-                                        )
-                                        .opacity(hoveredDay == nil || isHov ? 1.0 : 0.42)
-                                        .frame(width: range == .d7 ? 20 : 8, height: hasVal ? max(4, frac * barH) : 2.5)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .frame(height: 96)
 
-                    if !days.isEmpty {
-                        HStack {
-                            Text(days.first?.shortDate ?? "")
-                            Spacer()
-                            if days.count > 2 {
-                                Text(days[days.count / 2].shortDate)
-                                Spacer()
-                            }
-                            Text(days.last?.shortDate ?? "")
+                // Legend row (每日 Token + 趋势折线 + 日均虚线)
+                HStack(spacing: 12) {
+                    HStack(spacing: 4) {
+                        Circle().fill(DS.Palette.accent).frame(width: 6.5, height: 6.5)
+                        Text("每日 Token")
+                    }
+                    HStack(spacing: 4) {
+                        Capsule().fill(DS.Palette.warning).frame(width: 11, height: 2.2)
+                        Text("趋势折线")
+                    }
+                    if avgTok > 0 {
+                        HStack(spacing: 4) {
+                            Rectangle()
+                                .fill(Color.clear)
+                                .frame(width: 11, height: 2)
+                                .overlay(
+                                    Path { p in
+                                        p.move(to: CGPoint(x: 0, y: 1))
+                                        p.addLine(to: CGPoint(x: 11, y: 1))
+                                    }
+                                    .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2]))
+                                )
+                            Text("日均 \(fmtTok(Int64(avgTok)))")
                         }
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+                // Pure SwiftUI Bar + Trend Line + Daily Average Dashed Line (zero Charts.framework overhead)
+                HStack(alignment: .bottom, spacing: 6) {
+                    // Left Y-axis labels
+                    VStack(alignment: .trailing) {
+                        Text(fmtTok(Int64(maxTot)))
+                        Spacer()
+                        Text(fmtTok(Int64(maxTot / 2.0)))
+                        Spacer()
+                        Text("0")
+                    }
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, height: 116, alignment: .trailing)
+                    .padding(.bottom, 16)
+
+                    VStack(spacing: 4) {
+                        GeometryReader { geo in
+                            let w = max(geo.size.width, 1)
+                            let h = max(geo.size.height, 1)
+                            let n = max(days.count, 1)
+                            let colW = w / CGFloat(n)
+                            let barW: CGFloat = range == .d7 ? min(26, max(14, colW * 0.42)) : min(9, max(4, colW * 0.56))
+                            let xCenter: (Int) -> CGFloat = { i in colW * (CGFloat(i) + 0.5) }
+                            let yFor: (Double) -> CGFloat = { val in
+                                h - CGFloat(min(max(val / yMax, 0), 1)) * (h - 14) - 2
+                            }
+                            let avgY = yFor(avgTok)
+
+                            ZStack(alignment: .topLeading) {
+                                // Subtle horizontal grid lines
+                                ForEach([0.0, 0.5, 1.0], id: \.self) { frac in
+                                    let gy = yFor(maxTot * frac)
+                                    Path { p in
+                                        p.move(to: CGPoint(x: 0, y: gy))
+                                        p.addLine(to: CGPoint(x: w, y: gy))
+                                    }
+                                    .stroke(DS.Palette.hairline, lineWidth: 0.6)
+                                }
+
+                                // Daily average dashed reference line
+                                if avgTok > 0 {
+                                    Path { p in
+                                        p.move(to: CGPoint(x: 0, y: avgY))
+                                        p.addLine(to: CGPoint(x: w, y: avgY))
+                                    }
+                                    .stroke(Color.secondary.opacity(0.65), style: StrokeStyle(lineWidth: 1.1, dash: [4, 3]))
+                                }
+
+                                // Bars + hover hit areas + 7d value labels
+                                HStack(alignment: .bottom, spacing: 0) {
+                                    ForEach(Array(days.enumerated()), id: \.element.id) { _, d in
+                                        let isHov = hoveredDay?.shortDate == d.shortDate
+                                        let hasVal = d.total.total > 0
+                                        let barTopY = yFor(Double(d.total.total))
+                                        let barH = hasVal ? max(4, h - barTopY) : 2.5
+                                        ZStack(alignment: .bottom) {
+                                            VStack(spacing: 2) {
+                                                if range == .d7 && hasVal {
+                                                    Text(fmtTok(d.total.total))
+                                                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                                        .foregroundStyle(isHov ? DS.Palette.accent : .primary)
+                                                        .lineLimit(1)
+                                                        .fixedSize()
+                                                }
+                                                RoundedRectangle(cornerRadius: range == .d7 ? 5 : 2, style: .continuous)
+                                                    .fill(
+                                                        !hasVal
+                                                        ? LinearGradient(colors: [Color.primary.opacity(0.08), Color.primary.opacity(0.08)], startPoint: .bottom, endPoint: .top)
+                                                        : (isHov
+                                                           ? LinearGradient(colors: [DS.Palette.indigo, DS.Palette.accent], startPoint: .bottom, endPoint: .top)
+                                                           : LinearGradient(colors: [DS.Palette.accentSoft.opacity(0.88), DS.Palette.accent], startPoint: .bottom, endPoint: .top))
+                                                    )
+                                                    .frame(width: barW, height: barH)
+                                            }
+                                        }
+                                        .opacity(hoveredDay == nil || isHov ? 1.0 : 0.45)
+                                        .frame(width: colW, height: h, alignment: .bottom)
+                                        .contentShape(Rectangle())
+                                        .onHover { inside in
+                                            hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
+                                        }
+                                    }
+                                }
+
+                                // Silky smooth cubic Bezier trend curve (PulseBar signature style)
+                                let trendPts: [CGPoint] = days.enumerated().compactMap { idx, d in
+                                    guard d.total.total > 0 else { return nil }
+                                    return CGPoint(x: xCenter(idx), y: yFor(Double(d.total.total)))
+                                }
+                                if trendPts.count >= 2 {
+                                    Path { p in
+                                        p.move(to: trendPts[0])
+                                        for i in 1..<trendPts.count {
+                                            let prev = trendPts[i - 1]
+                                            let cur = trendPts[i]
+                                            let midX = (prev.x + cur.x) * 0.5
+                                            p.addCurve(
+                                                to: cur,
+                                                control1: CGPoint(x: midX, y: prev.y),
+                                                control2: CGPoint(x: midX, y: cur.y)
+                                            )
+                                        }
+                                    }
+                                    .stroke(DS.Palette.warning, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+                                    .shadow(color: DS.Palette.warning.opacity(0.28), radius: 3, x: 0, y: 1.5)
+                                    .allowsHitTesting(false)
+                                }
+                                ForEach(Array(trendPts.enumerated()), id: \.offset) { _, pt in
+                                    Circle()
+                                        .fill(DS.Palette.warning)
+                                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                                        .frame(width: range == .d7 ? 7 : 4.5, height: range == .d7 ? 7 : 4.5)
+                                        .position(pt)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                        .frame(height: 116)
+
+                        if !days.isEmpty {
+                            if range == .d7 {
+                                HStack(spacing: 0) {
+                                    ForEach(days) { d in
+                                        Text(d.shortDate.replacingOccurrences(of: "-", with: "/"))
+                                            .font(.system(size: 8.5, design: .monospaced))
+                                            .foregroundStyle(hoveredDay?.shortDate == d.shortDate ? DS.Palette.accent : .secondary)
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                }
+                            } else {
+                                HStack {
+                                    Text((days.first?.shortDate ?? "").replacingOccurrences(of: "-", with: "/"))
+                                    Spacer()
+                                    if days.count > 2 {
+                                        Text(days[days.count / 2].shortDate.replacingOccurrences(of: "-", with: "/"))
+                                        Spacer()
+                                    }
+                                    Text((days.last?.shortDate ?? "").replacingOccurrences(of: "-", with: "/"))
+                                }
+                                .font(.system(size: 8.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
@@ -212,86 +348,140 @@ extension PopoverView {
         }
     }
 
+    private struct QuotaMeterRow: Identifiable {
+        let id: String
+        let title: String
+        let isActive: Bool
+        let pct: Double
+    }
+
     private var quotasCard: some View {
         let quotas = store.summary?.quotas ?? []
+        var meters: [QuotaMeterRow] = []
+        let balanceQuotas = quotas.filter { $0.balanceCNY != nil }
+        var idleQuotaIDs = Set<String>()
+
+        for q in quotas {
+            let isActive = q.status.hasPrefix("active:")
+            let acct = q.account.isEmpty ? q.provider : q.account
+            if q.balanceCNY != nil {
+                continue
+            }
+            var added = false
+            if let fh = q.fiveHourUsed {
+                meters.append(QuotaMeterRow(id: "\(q.id)-5h", title: "\(q.provider) · \(acct) · 5h", isActive: isActive, pct: fh))
+                added = true
+            }
+            if let wk = q.weeklyUsed {
+                meters.append(QuotaMeterRow(id: "\(q.id)-7d", title: "\(q.provider) · \(acct) · 7d", isActive: isActive, pct: wk))
+                added = true
+            }
+            if let buckets = q.buckets, !buckets.isEmpty {
+                for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
+                    meters.append(QuotaMeterRow(id: "\(q.id)-\(k)", title: "\(q.provider) · \(acct) · \(k)", isActive: isActive, pct: v))
+                    added = true
+                }
+            }
+            if !added {
+                idleQuotaIDs.insert(q.id)
+            }
+        }
+        let idleQuotas = quotas.filter { idleQuotaIDs.contains($0.id) }
+
         return Group {
             if !quotas.isEmpty {
-                LiquidGlassCard {
-                    VStack(alignment: .leading, spacing: 7) {
+                LiquidGlassCard(padding: 11) {
+                    VStack(alignment: .leading, spacing: 9) {
                         HStack {
-                            Text("已登录账号与配额").font(.system(size: 11.5, weight: .semibold))
+                            Text("配额水位")
+                                .font(.system(size: 11.5, weight: .semibold))
                             Spacer()
-                            Text("\(quotas.count) 个")
+                            Text("\(quotas.count) 个账号")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
-                        ForEach(quotas) { q in
-                            let isActive = q.status.hasPrefix("active:")
-                            let displayName = q.account.isEmpty ? q.provider.capitalized : q.account
-                            VStack(alignment: .leading, spacing: 3.5) {
+
+                        ForEach(meters) { m in
+                            let col: Color = m.pct >= 85 ? DS.Palette.danger : (m.pct >= 60 ? DS.Palette.warning : DS.Palette.success)
+                            VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 5) {
-                                    Text(q.provider.capitalized)
-                                        .font(.system(size: 8.8, weight: .semibold))
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(DS.Palette.accent.opacity(0.10), in: Capsule())
-                                        .foregroundStyle(DS.Palette.accent)
-                                    Text(displayName)
+                                    Text(m.title)
                                         .font(.system(size: 10.5, weight: .medium))
                                         .lineLimit(1)
-                                    if isActive {
-                                        Text("使用中")
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(DS.Palette.success.opacity(0.12), in: Capsule())
-                                            .foregroundStyle(DS.Palette.success)
+                                    if m.isActive {
+                                        Text("当前")
+                                            .font(.system(size: 8.2, weight: .semibold))
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1)
+                                            .background(DS.Palette.accent.opacity(0.11), in: Capsule())
+                                            .foregroundStyle(DS.Palette.accent)
                                     }
-                                    Spacer(minLength: 4)
-                                    if let bal = q.balanceCNY {
-                                        if let st = q.spentTodayCNY {
-                                            Text(String(format: "今日-¥%.2f", st))
-                                                .font(.system(size: 9.5, design: .monospaced))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Text(String(format: "¥%.2f", bal))
-                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(bal < 5 ? DS.Palette.danger : DS.Palette.success)
-                                    } else if q.fiveHourUsed != nil || q.weeklyUsed != nil {
-                                        Text(String(format: "5h %.0f%% · 7d %.0f%%", q.fiveHourUsed ?? 0, q.weeklyUsed ?? 0))
-                                            .font(.system(size: 9.8, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    } else if (q.buckets ?? [:]).isEmpty {
-                                        Text("已登录 · 待刷新")
-                                            .font(.system(size: 9.2))
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    Spacer(minLength: 6)
+                                    Text(String(format: "%.0f%% 已用", m.pct))
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(col)
                                 }
-
-                                if let fh = q.fiveHourUsed {
-                                    ProgressView(value: min(max(fh / 100.0, 0), 1.0))
-                                        .tint(fh >= 80 ? DS.Palette.danger : DS.Palette.accent)
-                                }
-
-                                if let buckets = q.buckets, !buckets.isEmpty {
-                                    ForEach(buckets.sorted(by: { $0.key < $1.key }), id: \.key) { k, v in
-                                        HStack(spacing: 6) {
-                                            Text(k)
-                                                .font(.system(size: 9, design: .monospaced))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            ProgressView(value: min(max(v / 100.0, 0), 1))
-                                                .tint(v >= 80 ? DS.Palette.danger : DS.Palette.accent)
-                                                .frame(width: 68)
-                                            Text(String(format: "%.0f%%", v))
-                                                .font(.system(size: 9, design: .monospaced))
-                                                .frame(width: 28, alignment: .trailing)
+                                GeometryReader { geo in
+                                    let w = max(geo.size.width, 1)
+                                    let fillW = m.pct > 0 ? max(5, w * CGFloat(min(max(m.pct / 100.0, 0), 1))) : 4
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(DS.Palette.surfaceSubtle)
+                                        Capsule()
+                                            .fill(col)
+                                            .frame(width: fillW)
+                                        // Subtle 25% / 50% / 75% tick marks
+                                        ForEach([0.25, 0.5, 0.75], id: \.self) { t in
+                                            Rectangle()
+                                                .fill(Color.white.opacity(0.55))
+                                                .frame(width: 1, height: 6)
+                                                .offset(x: w * CGFloat(t))
                                         }
                                     }
+                                }
+                                .frame(height: 6)
+                            }
+                        }
+
+                        ForEach(idleQuotas) { q in
+                            let acct = q.account.isEmpty ? q.provider : q.account
+                            HStack(spacing: 6) {
+                                Text("\(q.provider) · \(acct)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("已登录 · 待刷新")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 1)
+                        }
+
+                        if !balanceQuotas.isEmpty {
+                            HStack(spacing: 8) {
+                                ForEach(balanceQuotas) { q in
+                                    let bal = q.balanceCNY ?? 0
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(q.provider) · 预付余额")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                            Text(String(format: "¥%.2f", bal))
+                                                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(bal < 5 ? DS.Palette.danger : .primary)
+                                            if let st = q.spentTodayCNY, st > 0 {
+                                                Text(String(format: "今日 -¥%.2f", st))
+                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                                 }
                             }
-                            .padding(.vertical, 2)
                         }
                     }
                 }
