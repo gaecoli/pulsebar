@@ -365,15 +365,16 @@ extension PopoverView {
                                     .font(.system(size: 11.5, weight: item.isSizing ? .regular : .semibold))
                                     .foregroundStyle(item.isSizing ? .secondary : .primary)
                                     .monospacedDigit()
-                                    .frame(width: 68, alignment: .trailing)
+                                    .lineLimit(1)
+                                    .frame(width: 72, alignment: .trailing)
 
                                 if item.isDirectory {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundStyle(isHov ? DS.Palette.accent : .secondary.opacity(0.65))
-                                        .frame(width: 12)
+                                        .frame(width: 12, height: 12)
                                 } else {
-                                    Spacer().frame(width: 12)
+                                    Color.clear.frame(width: 12, height: 12)
                                 }
 
                                 Button {
@@ -403,6 +404,9 @@ extension PopoverView {
                                     .buttonStyle(.plain)
                                     .disabled(store.isMaintaining)
                                     .help("移入废纸篓（可随时还原）")
+                                } else {
+                                    // Keep fixed trailing slot so progress bars & size columns stay pixel-aligned
+                                    Color.clear.frame(width: 26, height: 26)
                                 }
                             }
                             .padding(.horizontal, 11)
