@@ -327,6 +327,81 @@ extension PopoverView {
                         .padding(.vertical, 10)
                 } else if let rep, !rep.entries.isEmpty {
                     let denom = max(Double(rep.totalBytes), 1.0)
+                    let segPalette: [Color] = [
+                        DS.Palette.accent,
+                        DS.Palette.indigo,
+                        DS.Palette.teal,
+                        DS.Palette.success,
+                        DS.Palette.warning,
+                        DS.Palette.danger
+                    ]
+                    let sizedTop = Array(rep.entries.filter { $0.bytes > 0 }.prefix(6))
+                    if !sizedTop.isEmpty && rep.totalBytes > 0 {
+                        VStack(alignment: .leading, spacing: 5) {
+                            GeometryReader { geo in
+                                let totalW = max(1, geo.size.width - CGFloat(max(0, sizedTop.count - 1)) * 2)
+                                let sumTop = sizedTop.reduce(0.0) { $0 + Double($1.bytes) }
+                                let rem = max(0.0, denom - sumTop)
+                                HStack(spacing: 2) {
+                                    ForEach(Array(sizedTop.enumerated()), id: \.element.id) { idx, item in
+                                        let frac = Double(item.bytes) / denom
+                                        let col = segPalette[idx % segPalette.count]
+                                        let isHov = hoveredDiskEntryID == item.id
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(col.opacity(hoveredDiskEntryID == nil || isHov ? 1.0 : 0.35))
+                                            .frame(width: max(6, totalW * CGFloat(frac)))
+                                            .onHover { inside in
+                                                hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
+                                            }
+                                            .onTapGesture {
+                                                if item.isDirectory {
+                                                    hoveredDiskEntryID = nil
+                                                    store.scanDiskSpace(path: item.path)
+                                                }
+                                            }
+                                            .help("\(item.name) · \(PulseBarHygiene.fmtBytes(item.bytes)) (\(Int(round(frac * 100)))%)")
+                                    }
+                                    if rem / denom > 0.015 {
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(DS.Palette.trackBg)
+                                            .frame(maxWidth: .infinity)
+                                            .help(L("其余项目 · \(PulseBarHygiene.fmtBytes(Int64(rem)))", "Other · \(PulseBarHygiene.fmtBytes(Int64(rem)))"))
+                                    }
+                                }
+                            }
+                            .frame(height: 18)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                            // Interactive legend chips (click to drill down!)
+                            HStack(spacing: 8) {
+                                ForEach(Array(sizedTop.prefix(4).enumerated()), id: \.element.id) { idx, item in
+                                    let col = segPalette[idx % segPalette.count]
+                                    let isHov = hoveredDiskEntryID == item.id
+                                    Button {
+                                        if item.isDirectory {
+                                            hoveredDiskEntryID = nil
+                                            store.scanDiskSpace(path: item.path)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Circle().fill(col).frame(width: 6, height: 6)
+                                            Text(item.name)
+                                                .font(.system(size: 9.5, weight: isHov ? .semibold : .regular))
+                                                .foregroundStyle(isHov ? .primary : .secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { inside in
+                                        hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
                     VStack(spacing: 6) {
                         ForEach(rep.entries.prefix(12)) { item in
                             let ratio = min(1.0, max(0.04, Double(item.bytes) / Double(maxBytes)))
