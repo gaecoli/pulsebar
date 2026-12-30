@@ -24,6 +24,12 @@ final class MachMetricsService {
         let ipv4: String
     }
 
+    struct ComputeBreakdown {
+        let perfCores: Int
+        let effCores: Int
+        let gpuUtilPct: Int? // nil when unavailable
+    }
+
     struct DiskSample {
         let freeGB: Double
         let totalGB: Double
@@ -297,6 +303,38 @@ final class MachMetricsService {
             cur = e.ifa_next
         }
         return fallback
+    }
+
+    /// Reads Apple Silicon P/E core topology + IOKit GPU utilization in <0.4ms (strictly on-demand).
+    func sampleComputeBreakdown() -> ComputeBreakdown {
+        func sysctlInt(_ name: String) -> Int {
+            var val: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            return sysctlbyname(name, &val, &size, nil, 0) == 0 ? Int(val) : 0
+        }
+        let pCores = sysctlInt("hw.perflevel0.physicalcpu")
+        let eCores = sysctlInt("hw.perflevel1.physicalcpu")
+
+        var gpuPct: Int? = nil
+        var iter: io_iterator_t = 0
+        if IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) == KERN_SUCCESS {
+            defer { IOObjectRelease(iter) }
+            var svc = IOIteratorNext(iter)
+            while svc != 0 {
+                defer { IOObjectRelease(svc) }
+                if let cfProp = IORegistryEntryCreateCFProperty(svc, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any] {
+                    if let util = cfProp["Device Utilization %"] as? Int {
+                        gpuPct = util
+                        break
+                    } else if let util = cfProp["GPU Activity(%)"] as? Int {
+                        gpuPct = util
+                        break
+                    }
+                }
+                svc = IOIteratorNext(iter)
+            }
+        }
+        return ComputeBreakdown(perfCores: pCores, effCores: eCores, gpuUtilPct: gpuPct)
     }
 
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).

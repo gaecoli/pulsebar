@@ -65,9 +65,15 @@ enum PulseBarHygiene {
 
     private static let devCacheCandidates: [(label: String, relPath: String)] = [
         ("Xcode DerivedData", "Library/Developer/Xcode/DerivedData"),
+        ("Xcode Archives", "Library/Developer/Xcode/Archives"),
+        ("iOS Simulators", "Library/Developer/CoreSimulator/Devices"),
         ("Xcode Caches", "Library/Caches/com.apple.dt.Xcode"),
+        ("Docker Data", "Library/Containers/com.docker.docker/Data/vms"),
+        ("OrbStack", ".orbstack"),
+        ("Homebrew Cache", "Library/Caches/Homebrew"),
         ("npm Cache", ".npm/_cacache"),
         ("pnpm Store", "Library/pnpm/store"),
+        ("Bun Cache", ".bun/install/cache"),
         ("pip Cache", "Library/Caches/pip"),
         ("uv Cache", ".cache/uv"),
         ("Yarn Cache", "Library/Caches/Yarn"),

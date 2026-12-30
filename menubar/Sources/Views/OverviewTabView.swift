@@ -85,6 +85,14 @@ extension PopoverView {
                             icon: nil,
                             colors: gaugeColors(cpuPct, defaultPair: [DS.Palette.accentSoft, DS.Palette.accent])
                         )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                showCPUDetail.toggle()
+                                if showCPUDetail { store.refreshComputeBreakdown() }
+                            }
+                        }
+                        .help(L("点击展开 P/E 核与 GPU 详情", "Click for P/E cores & GPU"))
                         CompactRingGauge(
                             title: L("内存", "Memory"),
                             pct: memPct,
@@ -136,6 +144,32 @@ extension PopoverView {
                                 isACPower: true
                             )
                         }
+                    }
+
+                    if showCPUDetail, let cb = store.computeBreakdown {
+                        Divider().opacity(0.18)
+                        HStack(spacing: 10) {
+                            if cb.perfCores > 0 || cb.effCores > 0 {
+                                HStack(spacing: 4) {
+                                    Circle().fill(DS.Palette.accent).frame(width: 5.5, height: 5.5)
+                                    Text(L("性能核 \(cb.perfCores)P", "\(cb.perfCores)P"))
+                                        .font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
+                                    Text("·").foregroundStyle(.tertiary)
+                                    Circle().fill(DS.Palette.teal).frame(width: 5.5, height: 5.5)
+                                    Text(L("能效核 \(cb.effCores)E", "\(cb.effCores)E"))
+                                        .font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
+                                }
+                            }
+                            Spacer()
+                            if let gpu = cb.gpuUtilPct {
+                                HStack(spacing: 4) {
+                                    Circle().fill(DS.Palette.indigo).frame(width: 5.5, height: 5.5)
+                                    Text("GPU \(gpu)%")
+                                        .font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     if showMemDetail, let mb = store.memBreakdown {

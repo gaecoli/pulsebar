@@ -109,6 +109,7 @@ final class MonitorStore {
     var duplicateGroups: [PulseBarDiskAnalyzer.DuplicateGroup] = []
     var isScanningDuplicates = false
     var memBreakdown: MachMetricsService.MemoryBreakdown?
+    var computeBreakdown: MachMetricsService.ComputeBreakdown?
     var localNetInfo: MachMetricsService.LocalNetworkInfo?
     var listeningPorts: [PulseBarSystemOps.ListeningPort] = []
     var isScanningPorts = false
@@ -1020,6 +1021,10 @@ final class MonitorStore {
 
     func refreshMemoryBreakdown() {
         memBreakdown = machService.sampleMemoryBreakdown()
+    }
+
+    func refreshComputeBreakdown() {
+        computeBreakdown = machService.sampleComputeBreakdown()
     }
 
     func refreshLocalNetworkInfo() {

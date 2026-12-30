@@ -66,6 +66,7 @@ struct PopoverView: View {
     @State var range: TokenRange = .today
     @State var aiChartUSD: Bool = false
     @State var showMemDetail: Bool = false
+    @State var showCPUDetail: Bool = false
     @State var showNetInfo: Bool = false
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
