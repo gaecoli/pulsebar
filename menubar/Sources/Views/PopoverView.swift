@@ -319,8 +319,10 @@ struct PopoverView: View {
                 .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
 
                 HStack {
-                    Text("v\(store.currentVersion) · ⌘⇧M")
-                        .font(.system(size: 9, design: .monospaced))
+                    let hk = MenuBarPreferences.shared.hotKeyPreset
+                    let hkText = hk == .off ? "" : " · \(hk.label)"
+                    Text("v\(store.currentVersion)\(hkText)")
+                        .font(DS.Typography.code)
                         .foregroundStyle(.secondary.opacity(0.75))
                         .lineLimit(1)
                     Spacer()
@@ -450,69 +452,9 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(L("收起 (⌘⇧M)", "Close (⌘⇧M)"))
+                .help(L("收起", "Close"))
             }
         }
-    }
-
-    private var glassTabBar: some View {
-        HStack(spacing: 3) {
-            ForEach(MonitorTab.allCases, id: \.self) { t in
-                let isSelected = store.selectedTab == t
-                Button {
-                    store.selectedTab = t
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: t.icon)
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text(t.rawValue)
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(Color.white.opacity(0.22))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
-                                .matchedGeometryEffect(id: "activeTab", in: tabNS)
-                        }
-                    }
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3.5)
-        .background(Color.black.opacity(0.12), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
-    }
-
-
-
-    private var footerBar: some View {
-        HStack(spacing: 12) {
-            Button(action: { store.checkForUpdates(manual: true) }) {
-                Label(store.hasUpdate ? "立即升级" : "检查更新", systemImage: "arrow.down.circle")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
-            .help("当前版本 v\(store.currentVersion)")
-
-            Spacer()
-
-            Text("v\(store.currentVersion) · ⌘⇧M")
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.secondary.opacity(0.75))
-
-            Button("退出") { NSApplication.shared.terminate(nil) }
-                .font(.system(size: 11))
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 4)
     }
 
     // MARK: - Helpers

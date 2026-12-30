@@ -9,6 +9,9 @@ test:
 	swiftc -parse-as-library \
 		menubar/Sources/Theme/Localization.swift \
 		menubar/Sources/Models/AlertPolicy.swift \
+		menubar/Sources/Services/SelfCheckService.swift \
+		menubar/Sources/Services/SystemMaintenanceService.swift \
+		menubar/Sources/Services/DiskAnalyzerService.swift \
 		tests/run_tests.swift \
 		-o menubar/build/pulsebar-tests
 	./menubar/build/pulsebar-tests

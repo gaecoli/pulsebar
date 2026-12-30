@@ -3,6 +3,7 @@ import AppKit
 import Observation
 import IOKit.pwr_mgt
 import UniformTypeIdentifiers
+import CryptoKit
 
 // MARK: - Single-Process @Observable Store (100% Pure Swift: Zero Background Daemons, Zero IPC, Zero Subprocesses)
 
@@ -1292,44 +1293,83 @@ final class MonitorStore {
                 self.showToast("未找到安装包")
                 return
             }
-            let expectedSHA = self.expectedZipSHA256 ?? ""
-            let proxyFlag = self.systemProxyCurlArgs().joined(separator: " ")
-            let script = """
-            set -e
-            TMP=$(mktemp -d)
-            trap 'rm -rf "$TMP"' EXIT
-            curl -fsSL \(proxyFlag) "\(dl)" -o "$TMP/PulseBar.zip"
-            if [ -n "\(expectedSHA)" ]; then
-              ACTUAL=$(shasum -a 256 "$TMP/PulseBar.zip" | awk '{print $1}')
-              test "$ACTUAL" = "\(expectedSHA)"
-            fi
-            ditto -xk "$TMP/PulseBar.zip" "$TMP/out"
-            test -x "$TMP/out/PulseBar.app/Contents/MacOS/PulseBar"
-            for label in com.peter.muse-monitor com.peter.muse-exporter com.peter.pulsebar dev.gaecoli.pulsebar; do
-              launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-            done
-            pkill -x pulsebar-daemon 2>/dev/null || true
-            rm -rf /Applications/PulseBar.app
-            mv "$TMP/out/PulseBar.app" /Applications/PulseBar.app
-            xattr -dr com.apple.quarantine /Applications/PulseBar.app 2>/dev/null || true
-            if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
-              ln -sf /Applications/PulseBar.app/Contents/MacOS/PulseBar /opt/homebrew/bin/pulsebar
-            fi
-            """
-            let (code, _) = self.runQuickProcess(path: "/bin/bash", args: ["-c", script])
-            if code == 0 {
-                _ = PulseBarHygiene.cleanup()
-                self.relaunchApp()
-            } else {
+            let expectedSHA = (self.expectedZipSHA256 ?? "").lowercased()
+            let fm = FileManager.default
+            let tmpDir = fm.temporaryDirectory.appendingPathComponent("pulsebar-upgrade-\(UUID().uuidString)", isDirectory: true)
+            let zipURL = tmpDir.appendingPathComponent("PulseBar.zip")
+            let outDir = tmpDir.appendingPathComponent("out", isDirectory: true)
+            defer { try? fm.removeItem(at: tmpDir) }
+
+            do {
+                try fm.createDirectory(at: outDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            } catch {
                 DispatchQueue.main.async { self.isUpdating = false }
-                self.showToast("升级失败，请试 brew upgrade --cask pulsebar")
+                self.showToast(L("创建临时目录失败", "Could not create temp folder"))
+                return
             }
+
+            // 1. Download via curl with explicit argument array (zero shell interpolation)
+            var curlArgs = ["-fsSL"]
+            curlArgs.append(contentsOf: self.systemProxyCurlArgs())
+            curlArgs.append(contentsOf: ["--", dl, "-o", zipURL.path])
+            let (dlCode, _) = self.runQuickProcess(path: "/usr/bin/curl", args: curlArgs)
+            guard dlCode == 0, let zipData = try? Data(contentsOf: zipURL), !zipData.isEmpty else {
+                DispatchQueue.main.async { self.isUpdating = false }
+                self.showToast(L("下载失败，请试 brew upgrade --cask gaecoli/tap/pulsebar", "Download failed — try brew upgrade --cask gaecoli/tap/pulsebar"))
+                return
+            }
+
+            // 2. Verify SHA-256 strictly in-process with CryptoKit (fail closed on mismatch)
+            if !expectedSHA.isEmpty {
+                let actualSHA = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+                guard actualSHA == expectedSHA else {
+                    DispatchQueue.main.async { self.isUpdating = false }
+                    self.showToast(L("SHA-256 校验失败，已中止升级", "SHA-256 mismatch — upgrade aborted"))
+                    return
+                }
+            }
+
+            // 3. Extract via ditto with explicit arguments
+            let (uzCode, _) = self.runQuickProcess(path: "/usr/bin/ditto", args: ["-xk", zipURL.path, outDir.path])
+            let newAppURL = outDir.appendingPathComponent("PulseBar.app")
+            let newBinURL = newAppURL.appendingPathComponent("Contents/MacOS/PulseBar")
+            guard uzCode == 0, fm.isExecutableFile(atPath: newBinURL.path) else {
+                DispatchQueue.main.async { self.isUpdating = false }
+                self.showToast(L("解压校验失败", "Archive extraction failed"))
+                return
+            }
+
+            // 4. Clean legacy LaunchAgents directly without shell
+            let uid = getuid()
+            for label in ["com.peter.muse-monitor", "com.peter.muse-exporter", "com.peter.pulsebar", "dev.gaecoli.pulsebar"] {
+                _ = self.runQuickProcess(path: "/bin/launchctl", args: ["bootout", "gui/\(uid)/\(label)"])
+            }
+            _ = self.runQuickProcess(path: "/usr/bin/pkill", args: ["-x", "pulsebar-daemon"])
+
+            // 5. Replace /Applications/PulseBar.app safely
+            let destURL = URL(fileURLWithPath: "/Applications/PulseBar.app")
+            try? fm.removeItem(at: destURL)
+            do {
+                try fm.moveItem(at: newAppURL, to: destURL)
+            } catch {
+                DispatchQueue.main.async { self.isUpdating = false }
+                self.showToast(L("替换应用失败，请检查权限", "Could not replace app bundle"))
+                return
+            }
+            _ = self.runQuickProcess(path: "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", destURL.path])
+            if fm.isWritableFile(atPath: "/opt/homebrew/bin") {
+                let linkPath = "/opt/homebrew/bin/pulsebar"
+                try? fm.removeItem(atPath: linkPath)
+                try? fm.createSymbolicLink(atPath: linkPath, withDestinationPath: "/Applications/PulseBar.app/Contents/MacOS/PulseBar")
+            }
+            _ = PulseBarHygiene.cleanup()
+            self.relaunchApp()
         }
     }
 
     private func relaunchApp() {
         ledger.flushState(force: true)
-        showToast("升级完成，正在重启…")
+        showToast(L("升级完成，正在重启…", "Upgrade complete — relaunching…"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")

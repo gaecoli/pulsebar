@@ -61,6 +61,35 @@ enum PulseBarTests {
         let safeModel = rawModel.replacingOccurrences(of: "\"", with: "\"\"")
         expect(safeModel == "claude-\"\"opus\"\"", "CSV quote escaping doubles embedded quotes")
 
+        // 6. Real PulseBarHygiene byte formatting
+        expect(PulseBarHygiene.fmtBytes(512) == "512 B", "fmtBytes formats bytes")
+        expect(PulseBarHygiene.fmtBytes(2048).contains("KB"), "fmtBytes formats KB")
+        expect(PulseBarHygiene.fmtBytes(5 * 1024 * 1024).contains("MB"), "fmtBytes formats MB")
+        expect(PulseBarHygiene.fmtBytes(3 * 1024 * 1024 * 1024).contains("GB"), "fmtBytes formats GB")
+
+        // 7. Real PulseBarHygiene whitelist path matching
+        let rules = ["/tmp/pb_keep", "/tmp/pb_dir"]
+        expect(PulseBarHygiene.isPathWhitelisted("/tmp/pb_keep", entries: rules), "Whitelist exact match")
+        expect(PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir/sub/file", entries: rules), "Whitelist nested child match")
+        expect(!PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir_other/file", entries: rules), "Whitelist does not falsely match sibling prefix")
+
+        // 8. Real PulseBarSystemOps PID safety guard
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 0), "Refuses to kill PID 0")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 1), "Refuses to kill launchd PID 1")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: getpid()), "Refuses to kill self PID")
+
+        // 9. Real PulseBarDiskAnalyzer POSIX symlink safety
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("pb_test_\(UUID().uuidString)")
+        try? fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+        let symPath = tmpDir.appendingPathComponent("link_to_etc").path
+        try? fm.createSymbolicLink(atPath: symPath, withDestinationPath: "/etc")
+        let quick = PulseBarDiskAnalyzer.quickListDirectory(tmpDir.path)
+        expect(!quick.entries.contains(where: { $0.path == symPath }), "POSIX analyzer skips symlinks")
+        let large = PulseBarDiskAnalyzer.scanTopLargeFiles(root: tmpDir.path, minBytes: 1024)
+        expect(large.isEmpty, "Large file scan returns empty for symlink-only dir")
+
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

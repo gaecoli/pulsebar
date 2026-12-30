@@ -138,22 +138,26 @@ extension PopoverView {
                                 .foregroundStyle(store.hostBatteryHealthPct >= 80 ? DS.Palette.success : DS.Palette.warning)
                             if store.hostBatteryHealthPct > 0 {
                                 Text(L("健康度 \(store.hostBatteryHealthPct)%", "Health \(store.hostBatteryHealthPct)%"))
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monospacedDigit()
                             }
                             if store.hostBatteryCycles > 0 {
                                 Text(L("· 循环 \(store.hostBatteryCycles) 次", "· \(store.hostBatteryCycles) cycles"))
-                                    .font(.system(size: 10, design: .monospaced))
+                                    .font(.system(size: 10))
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             if let aw = store.hostAdapterWatts, store.hostCharging {
                                 Text(L("\(aw)W 电源", "\(aw)W AC"))
-                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .font(.system(size: 9.5))
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                             if let w = store.hostBatteryWatts, abs(w) >= 0.2 {
                                 Text(w > 0 ? String(format: "+%.1fW", w) : String(format: "%.1fW", w))
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monospacedDigit()
                                     .foregroundStyle(w > 0 ? DS.Palette.success : .secondary)
                             }
                         }
@@ -205,11 +209,13 @@ extension PopoverView {
                                         }
                                         if let detail = bt.detail {
                                             Text(detail)
-                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .monospacedDigit()
                                                 .foregroundStyle(pctCol)
                                         } else if let pct = bt.percent {
                                             Text("\(pct)%")
-                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .monospacedDigit()
                                                 .foregroundStyle(pctCol)
                                         } else {
                                             Text(L("已连", "On"))

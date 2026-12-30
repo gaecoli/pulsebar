@@ -85,7 +85,8 @@ extension PopoverView {
                                     .buttonStyle(.plain)
                                     .help(L("在「\(disp.name)」全屏启动坏点与均匀度检测（左键/空格切换，ESC/右键退出）", "Run dead-pixel test on \(disp.name) (Click/Space next, ESC/Right-click exit)"))
                                     Text("\(Int(round(disp.brightness * 100)))%")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 11, weight: .bold))
+                                        .monospacedDigit()
                                         .frame(width: 34, alignment: .trailing)
                                 }
                                 Slider(
@@ -169,7 +170,8 @@ extension PopoverView {
                                 } label: {
                                     VStack(spacing: 1) {
                                         Text("\(Int(round(val * 100)))%")
-                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .monospacedDigit()
                                         Text(label)
                                             .font(.system(size: 8.5, weight: .medium))
                                             .foregroundStyle(isActive ? Color.blue : Color.secondary)
@@ -253,7 +255,8 @@ extension PopoverView {
                                             .help(dev.isMuted ? L("取消静音", "Unmute") : L("静音", "Mute"))
 
                                             Text(dev.isMuted ? L("静音", "Muted") : "\(Int(round(dev.volume * 100)))%")
-                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .monospacedDigit()
                                                 .foregroundStyle(dev.isMuted ? Color.orange : Color.primary)
                                                 .frame(width: 32, alignment: .trailing)
                                         } else {
@@ -414,7 +417,8 @@ extension PopoverView {
                                             .tint(pctColor)
                                             .frame(width: 68)
                                         Text("\(pct)%")
-                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .monospacedDigit()
                                             .foregroundStyle(pct <= 20 ? pctColor : .primary)
                                             .frame(width: 34, alignment: .trailing)
                                     } else {

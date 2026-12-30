@@ -517,9 +517,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func refreshStatusItemBadge() {
         guard let btn = statusItem?.button else { return }
+        let hkHint = prefs.hotKeyPreset == .off ? "" : " · \(prefs.hotKeyPreset.label)"
         // Fast idle path: if no menu-bar metrics are enabled and MonitorStore hasn't been touched yet, stay 100% pure AppKit!
         if !prefs.anyBarMetricEnabled && !MonitorStore.isInitialized {
-            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS · ⌘⇧M")
+            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
             btn.attributedTitle = NSAttributedString(string: "")
             btn.image = makeEagleMenuBarIcon()
             return
@@ -530,7 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if store.hasUpdate, let latest = store.latestVersion {
             btn.toolTip = L("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
         } else {
-            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS · ⌘⇧M")
+            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
         }
 
         let cpuPct = store.nativeCPUUsedPct ?? 0

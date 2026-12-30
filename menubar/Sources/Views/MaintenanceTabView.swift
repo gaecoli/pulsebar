@@ -710,7 +710,7 @@ extension PopoverView {
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(store.isMaintaining)
-                                .help("移入废纸篓（可随时还原）")
+                                .help(L("移入废纸篓（可随时还原）", "Move to Trash (reversible)"))
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
