@@ -282,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let rxVal = fmtBarSpeed(netRxKBps)
         let txVal = fmtBarSpeed(netTxKBps)
 
-        let startX: CGFloat = eagleW + (hasUpdate ? 7 : 3.5)
+        let startX: CGFloat = eagleW + (hasUpdate ? 6 : 2.5)
 
         func measure(_ s: String, _ f: NSFont) -> CGFloat {
             ceil(NSAttributedString(string: s, attributes: [.font: f]).size().width)
@@ -296,29 +296,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !prefs.barTwoLine {
-            let f = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            let f = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
             var parts: [String] = sys.map { "\($0.full) \($0.val)" }
             if prefs.showBarNet { parts.append("↓\(rxVal) ↑\(txVal)") }
             let text = parts.joined(separator: " · ")
             let textW = measure(text, f)
             let totalW = startX + textW + 1
             let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { _ in
-                eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+                eagle.draw(in: NSRect(x: 0, y: 2.5, width: eagleW, height: eagleW))
                 if hasUpdate {
                     NSColor.black.setFill()
-                    NSBezierPath(ovalIn: NSRect(x: eagleW + 1.5, y: 13, width: 4, height: 4)).fill()
+                    NSBezierPath(ovalIn: NSRect(x: eagleW + 1, y: 13.5, width: 3.5, height: 3.5)).fill()
                 }
-                drawText(text, f, x: startX, y: 4.5)
+                drawText(text, f, x: startX, y: 5.0)
                 return true
             }
             img.isTemplate = true
             return img
         }
 
-        let fLbl = NSFont.systemFont(ofSize: 8.8, weight: .bold)
-        let fVal = NSFont.monospacedDigitSystemFont(ofSize: 10.2, weight: .bold)
-        let fNet = NSFont.monospacedDigitSystemFont(ofSize: 8.6, weight: .semibold)
-        let colGap: CGFloat = 5.5
+        let fLbl = NSFont.systemFont(ofSize: 7.8, weight: .bold)
+        let fVal = NSFont.monospacedDigitSystemFont(ofSize: 9.4, weight: .bold)
+        let fNet = NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
+        let colGap: CGFloat = 4.0
 
         struct ColSpec {
             let width: CGFloat
@@ -514,7 +514,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             self.hideQuickMenu()
-            self.hidePanel()
+            if !MonitorStore.shared.pinWindow {
+                self.hidePanel()
+            }
         }
     }
 
@@ -622,9 +624,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vc.view = hostingView
 
         let screen = statusItem?.button?.window?.screen ?? NSScreen.main
-        let panelW: CGFloat = DS.Size.panelWidth
-        let maxH = (screen?.visibleFrame.height ?? 800) - 24
-        let panelH: CGFloat = min(DS.Size.panelHeight, max(560, maxH))
+        let sf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let panelW: CGFloat = min(DS.Size.panelWidth, max(620, sf.width - 40))
+        let panelH: CGFloat = min(DS.Size.panelHeight, max(480, sf.height - 60))
 
         let p = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH),
@@ -637,17 +639,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.isMovableByWindowBackground = false
+        p.isMovableByWindowBackground = true
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        if let btn = statusItem?.button, let bw = btn.window, let sf = (bw.screen ?? screen)?.visibleFrame {
-            let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
-            let x = min(max(btnRect.midX - panelW / 2, sf.minX + 10), sf.maxX - panelW - 10)
-            p.setFrameOrigin(NSPoint(x: x, y: sf.maxY - panelH - 12))
-        } else if let sf = screen?.visibleFrame {
-            p.setFrameOrigin(NSPoint(x: sf.maxX - panelW - 20, y: sf.maxY - panelH - 16))
-        }
+        // Center on screen (Mole desktop feel) and freely draggable anywhere
+        let cx = sf.minX + floor((sf.width - panelW) / 2)
+        let cy = sf.minY + floor((sf.height - panelH) / 2) + 12
+        p.setFrameOrigin(NSPoint(x: cx, y: min(cy, sf.maxY - panelH - 12)))
 
         p.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

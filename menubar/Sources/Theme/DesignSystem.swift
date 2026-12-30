@@ -23,8 +23,9 @@ enum DS {
     }
 
     enum Size {
-        static let panelWidth: CGFloat = 580
-        static let panelHeight: CGFloat = 700
+        static let panelWidth: CGFloat = 720
+        static let panelHeight: CGFloat = 560
+        static let sidebarWidth: CGFloat = 152
         static let ringGauge: CGFloat = 48
         static let ringStroke: CGFloat = 4.5
     }

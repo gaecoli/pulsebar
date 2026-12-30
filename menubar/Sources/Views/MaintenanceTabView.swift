@@ -2,22 +2,25 @@ import SwiftUI
 import AppKit
 
 extension PopoverView {
-    // MARK: - Tab 3: 维护 (Wide 580px Mole-Style Command Center — Zero Nested Sub-Tabs!)
+    // MARK: - 3 Dedicated Top-Level Mole Stages (清理优化 / 软件卸载 / 启动与自检)
 
-    var maintenanceTab: some View {
+    var cleanOptimizeStage: some View {
         VStack(spacing: 8) {
             maintenanceHeroCard
-
-            // Wide side-by-side row: Space Cleanup Analysis | Startup LaunchAgents
-            HStack(alignment: .top, spacing: 8) {
-                maintenanceCleanCard
-                    .frame(maxWidth: .infinity)
-                maintenanceStartupCard
-                    .frame(maxWidth: .infinity)
-            }
-
+            maintenanceCleanCard
             maintenancePurgeCard
+        }
+    }
+
+    var uninstallStage: some View {
+        VStack(spacing: 8) {
             maintenanceUninstallCard
+        }
+    }
+
+    var startupDoctorStage: some View {
+        VStack(spacing: 8) {
+            maintenanceStartupCard
             maintenanceDoctorCard
         }
     }

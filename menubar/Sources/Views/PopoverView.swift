@@ -5,17 +5,25 @@ import AppKit
 
 enum MonitorTab: String, CaseIterable {
     case overview = "概览"
-    case ai = "AI"
-    case maintenance = "维护"
-    case devices = "设备"
+    case ai = "AI 算力"
+    case clean = "清理优化"
+    case uninstall = "软件卸载"
+    case startup = "启动与自检"
+    case devices = "外设互联"
 
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .ai: return "sparkles"
-        case .maintenance: return "wrench.and.screwdriver"
+        case .clean: return "wand.and.stars"
+        case .uninstall: return "trash.square"
+        case .startup: return "power.circle"
         case .devices: return "display.2"
         }
+    }
+
+    var isMaintenance: Bool {
+        self == .clean || self == .uninstall || self == .startup
     }
 }
 
@@ -55,53 +63,57 @@ struct PopoverView: View {
             DS.Palette.windowScrim
                 .ignoresSafeArea()
 
-            VStack(spacing: 8) {
-                headerBar
-                if store.hasUpdate, let latest = store.latestVersion {
-                    Button(action: { store.performSelfUpgrade() }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: store.isUpdating ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
-                                .font(.system(size: 11, weight: .bold))
-                            Text(store.isUpdating ? "正在升级 v\(latest)…" : "新版本 v\(latest) · 一键升级")
-                                .font(.system(size: 11, weight: .semibold))
-                            Spacer()
-                            Text("v\(store.currentVersion) → v\(latest)")
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .opacity(0.85)
+            HStack(spacing: 0) {
+                sidebarRail
+                Divider().opacity(0.18)
+                VStack(spacing: 8) {
+                    headerBar
+                    if store.hasUpdate, let latest = store.latestVersion {
+                        Button(action: { store.performSelfUpgrade() }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: store.isUpdating ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(store.isUpdating ? "正在升级 v\(latest)…" : "新版本 v\(latest) · 一键升级")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Spacer()
+                                Text("v\(store.currentVersion) → v\(latest)")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .opacity(0.85)
+                            }
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.blue.opacity(0.38), lineWidth: 0.8))
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .foregroundStyle(.blue)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.blue.opacity(0.38), lineWidth: 0.8))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .buttonStyle(.plain)
+                        .disabled(store.isUpdating)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.isUpdating)
-                }
-                glassTabBar
 
-                if store.selectedTab == .ai {
-                    aiRangeBar
-                }
+                    if store.selectedTab == .ai {
+                        aiRangeBar
+                    }
 
-                ScrollView(.vertical, showsIndicators: true) {
-                    Group {
-                        switch store.selectedTab {
-                        case .overview: overviewTab
-                        case .ai: aiTab
-                        case .maintenance: maintenanceTab
-                        case .devices: devicesTab
+                    ScrollView(.vertical, showsIndicators: true) {
+                        Group {
+                            switch store.selectedTab {
+                            case .overview: overviewTab
+                            case .ai: aiTab
+                            case .clean: cleanOptimizeStage
+                            case .uninstall: uninstallStage
+                            case .startup: startupDoctorStage
+                            case .devices: devicesTab
+                            }
                         }
+                        .padding(.vertical, 2)
+                        .padding(.trailing, 4)
                     }
-                    .padding(.vertical, 2)
-                    .padding(.trailing, 2)
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(height: store.selectedTab == .ai ? 536 : 570)
-
-                footerBar
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(12)
 
             if let toast = store.toastText {
                 Text(toast)
@@ -110,11 +122,11 @@ struct PopoverView: View {
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
-                    .padding(.bottom, 42)
+                    .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(width: DS.Size.panelWidth)
+        .frame(width: DS.Size.panelWidth, height: DS.Size.panelHeight)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9)
@@ -122,12 +134,12 @@ struct PopoverView: View {
         .background(keyboardShortcutsLayer)
         .onAppear {
             store.setPanelVisible(true)
-            if store.selectedTab == .maintenance {
+            if store.selectedTab.isMaintenance {
                 store.refreshMaintenance(force: false)
             }
         }
         .onChange(of: store.selectedTab) { _, newTab in
-            if newTab == .maintenance {
+            if newTab.isMaintenance {
                 store.refreshMaintenance(force: false)
             } else if newTab == .devices {
                 hw.refreshOnOpen()
@@ -148,10 +160,12 @@ struct PopoverView: View {
         Group {
             Button("") { store.selectedTab = .overview }.keyboardShortcut("1", modifiers: .command)
             Button("") { store.selectedTab = .ai }.keyboardShortcut("2", modifiers: .command)
-            Button("") { store.openMaintenanceTab() }.keyboardShortcut("3", modifiers: .command)
-            Button("") { store.selectedTab = .devices }.keyboardShortcut("4", modifiers: .command)
+            Button("") { store.openMaintenanceTab(.clean) }.keyboardShortcut("3", modifiers: .command)
+            Button("") { store.openMaintenanceTab(.uninstall) }.keyboardShortcut("4", modifiers: .command)
+            Button("") { store.openMaintenanceTab(.startup) }.keyboardShortcut("5", modifiers: .command)
+            Button("") { store.selectedTab = .devices }.keyboardShortcut("6", modifiers: .command)
             Button("") {
-                if store.selectedTab == .maintenance {
+                if store.selectedTab.isMaintenance {
                     store.refreshMaintenance(force: true)
                 } else {
                     store.triggerRefresh()
@@ -164,6 +178,121 @@ struct PopoverView: View {
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
+    }
+
+    private var sidebarRail: some View {
+        let hs = store.healthScore
+        let hCol: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
+        let warns = store.doctorLines.filter { !$0.ok }.count
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Brand header (drag handle area)
+            HStack(spacing: 7) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DS.Palette.accent)
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text("PulseBar")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("v\(store.currentVersion)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 2)
+                Text("\(hs.score)")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(hCol)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(hCol.opacity(0.16), in: Capsule())
+                    .help("系统健康分：\(hs.score)（\(hs.label)）")
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+
+            Divider().opacity(0.18)
+
+            VStack(spacing: 3) {
+                ForEach(MonitorTab.allCases, id: \.self) { t in
+                    let isSelected = store.selectedTab == t
+                    let badgeText: String? = {
+                        switch t {
+                        case .uninstall:
+                            return store.installedAppsForUninstall.isEmpty ? nil : "\(store.installedAppsForUninstall.count)"
+                        case .startup:
+                            return warns > 0 ? "\(warns)!" : (store.startupItems.isEmpty ? nil : "\(store.startupItems.count)")
+                        default:
+                            return nil
+                        }
+                    }()
+                    Button {
+                        store.selectedTab = t
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: t.icon)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(width: 16)
+                                .foregroundStyle(isSelected ? DS.Palette.accent : .secondary)
+                            Text(t.rawValue)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            Spacer(minLength: 2)
+                            if let b = badgeText {
+                                Text(b)
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background((b.hasSuffix("!") ? Color.orange : Color.white).opacity(0.16), in: Capsule())
+                                    .foregroundStyle(b.hasSuffix("!") ? .orange : .secondary)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.white.opacity(0.18))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7))
+                                    .matchedGeometryEffect(id: "activeTab", in: tabNS)
+                            }
+                        }
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            Divider().opacity(0.18)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: { store.checkForUpdates(manual: true) }) {
+                    Label(store.hasUpdate ? "立即升级" : "检查更新", systemImage: "arrow.down.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
+
+                HStack {
+                    Text("⌘⇧M · 可拖动")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary.opacity(0.75))
+                    Spacer()
+                    Button("退出") { NSApplication.shared.terminate(nil) }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .padding(10)
+        .frame(width: DS.Size.sidebarWidth)
+        .frame(maxHeight: .infinity)
+        .background(Color.black.opacity(0.10))
     }
 
     private var headerBar: some View {
@@ -241,8 +370,30 @@ struct PopoverView: View {
             .fixedSize()
             .help(store.keepAwake ? "常亮中 (\(store.keepAwakeBadge ?? "持续"))" : "保持常亮")
 
+            // Pin window toggle (keep open on outside click)
+            Button(action: {
+                store.pinWindow.toggle()
+                store.showToast(store.pinWindow ? "窗口已固定（点外部不关闭）" : "已取消固定")
+            }) {
+                Image(systemName: store.pinWindow ? "pin.fill" : "pin")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(store.pinWindow ? .orange : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(store.pinWindow ? Color.orange.opacity(0.20) : Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(store.pinWindow ? "窗口已固定（点击取消）" : "固定窗口（点外部不关闭）")
+
             // Manual refresh
-            Button(action: { store.triggerRefresh() }) {
+            Button(action: {
+                if store.selectedTab.isMaintenance {
+                    store.refreshMaintenance(force: true)
+                } else {
+                    store.triggerRefresh()
+                }
+            }) {
                 Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
                     .font(.system(size: 11, weight: .semibold))
                     .frame(width: 24, height: 24)

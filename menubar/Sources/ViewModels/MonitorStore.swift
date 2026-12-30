@@ -64,6 +64,9 @@ final class MonitorStore {
     var updateAssetURL: String?
     var isUpdating = false
     var selectedTab: MonitorTab = .overview
+    var pinWindow: Bool = UserDefaults.standard.bool(forKey: "PulseBarPinWindow") {
+        didSet { UserDefaults.standard.set(pinWindow, forKey: "PulseBarPinWindow") }
+    }
     var doctorLines: [(ok: Bool, label: String, detail: String)] = []
     var analyzeReport: PulseBarHygiene.AnalyzeReport?
     var startupItems: [PulseBarSystemOps.StartupItem] = []
@@ -634,8 +637,8 @@ final class MonitorStore {
         }
     }
 
-    func openMaintenanceTab() {
-        selectedTab = .maintenance
+    func openMaintenanceTab(_ tab: MonitorTab = .clean) {
+        selectedTab = tab
         refreshMaintenance(force: false)
     }
 
@@ -673,7 +676,7 @@ final class MonitorStore {
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
                 if !silent {
-                    self.selectedTab = .maintenance
+                    self.selectedTab = .startup
                     let warns = parsed.filter { !$0.ok }.count
                     self.showToast(warns == 0 ? "自检通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
                 }
