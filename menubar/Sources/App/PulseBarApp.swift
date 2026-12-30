@@ -503,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prefs: prefs,
             onOpenMain: { [weak self] in self?.togglePanel() },
             onOpenMaintenance: { [weak self] in
-                MonitorStore.shared.openMaintenanceTab(section: .optimize)
+                MonitorStore.shared.openMaintenanceTab()
                 self?.togglePanel()
             },
             onClose: { [weak self] in self?.hideQuickMenu() }

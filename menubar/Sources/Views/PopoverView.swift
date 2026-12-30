@@ -45,6 +45,7 @@ struct PopoverView: View {
     @State var pairingTargetID: String?
     @State var uninstallSearch: String = ""
     @State var expandedAppID: String?
+    @State var showAllApps: Bool = false
     @Namespace var tabNS
 
     var body: some View {
@@ -122,12 +123,12 @@ struct PopoverView: View {
         .onAppear {
             store.setPanelVisible(true)
             if store.selectedTab == .maintenance {
-                store.refreshMaintenanceSection(force: false)
+                store.refreshMaintenance(force: false)
             }
         }
         .onChange(of: store.selectedTab) { _, newTab in
             if newTab == .maintenance {
-                store.refreshMaintenanceSection(force: false)
+                store.refreshMaintenance(force: false)
             } else if newTab == .devices {
                 hw.refreshOnOpen()
                 fed.refreshPairedStatuses()
@@ -151,7 +152,7 @@ struct PopoverView: View {
             Button("") { store.selectedTab = .devices }.keyboardShortcut("4", modifiers: .command)
             Button("") {
                 if store.selectedTab == .maintenance {
-                    store.refreshMaintenanceSection(force: true)
+                    store.refreshMaintenance(force: true)
                 } else {
                     store.triggerRefresh()
                 }

@@ -38,7 +38,7 @@ extension PopoverView {
                         let hs = store.healthScore
                         let hCol: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
                         Button {
-                            store.openMaintenanceTab(section: .optimize)
+                            store.openMaintenanceTab()
                         } label: {
                             Text("\(hs.score)分")
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))

@@ -63,15 +63,7 @@ final class MonitorStore {
     var latestVersion: String?
     var updateAssetURL: String?
     var isUpdating = false
-    enum MaintenanceSection: String, CaseIterable {
-        case optimize = "优化"
-        case clean = "清理"
-        case uninstall = "卸载"
-        case startup = "启动项"
-    }
-
     var selectedTab: MonitorTab = .overview
-    var maintenanceSection: MaintenanceSection = .optimize
     var doctorLines: [(ok: Bool, label: String, detail: String)] = []
     var analyzeReport: PulseBarHygiene.AnalyzeReport?
     var startupItems: [PulseBarSystemOps.StartupItem] = []
@@ -639,28 +631,16 @@ final class MonitorStore {
         }
     }
 
-    func openMaintenanceTab(section: MaintenanceSection = .optimize) {
+    func openMaintenanceTab() {
         selectedTab = .maintenance
-        maintenanceSection = section
-        refreshMaintenanceSection(force: false)
+        refreshMaintenance(force: false)
     }
 
-    // 5-second throttled lazy loader for the Maintenance tab
-    func refreshMaintenanceSection(force: Bool = false) {
-        let sec = maintenanceSection
-        if sec == .uninstall {
-            refreshUninstallApps(force: force)
-            return
-        }
+    // 5-second throttled lazy loader: loads all 4 maintenance cards concurrently (doctor+analyze+startup ~4ms, apps ~190ms)
+    func refreshMaintenance(force: Bool = false) {
+        refreshUninstallApps(force: force)
         let now = Date()
-        if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 {
-            if sec == .startup && startupItems.isEmpty {
-                refreshStartupItems()
-            } else if sec == .clean && analyzeReport == nil {
-                refreshAnalyze()
-            } else if sec == .optimize && doctorLines.isEmpty {
-                runDoctorCheck(silent: true)
-            }
+        if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
             return
         }
         lastMaintenanceScan = now
@@ -669,13 +649,11 @@ final class MonitorStore {
             _ = self.ledger.scanIncremental()
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
-            let startups = (sec == .startup || !self.startupItems.isEmpty)
-                ? PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
-                : nil
+            let startups = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
             DispatchQueue.main.async {
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
-                if let startups { self.startupItems = startups }
+                self.startupItems = startups
             }
         }
     }
@@ -692,7 +670,6 @@ final class MonitorStore {
                 self.analyzeReport = analysis
                 if !silent {
                     self.selectedTab = .maintenance
-                    self.maintenanceSection = .optimize
                     let warns = parsed.filter { !$0.ok }.count
                     self.showToast(warns == 0 ? "自检通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
                 }
