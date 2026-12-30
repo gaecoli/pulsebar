@@ -143,6 +143,7 @@ struct PopoverView: View {
         .background(keyboardShortcutsLayer)
         .onAppear {
             store.setPanelVisible(true)
+            hw.refreshBluetoothBatteriesFast()
             if store.selectedTab.isMaintenance {
                 store.refreshMaintenance(force: false)
             }

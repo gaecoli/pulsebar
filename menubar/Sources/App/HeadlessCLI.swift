@@ -102,6 +102,16 @@ enum HeadlessCLI {
         let wattsStr = bat.watts.map { String(format: ", %+.1fW", $0) } ?? ""
         let batDesc = bat.pct >= 0 ? "\(bat.pct)% (charging=\(bat.charging)\(wattsStr), health=\(bat.healthPct)%)" : "AC Power"
         print(String(format: "Net/Power: ↓ %.1f KB/s  ↑ %.1f KB/s | %@", net.rxKBps, net.txKBps, batDesc))
+        let btAccs = HardwareController.shared.probeAccessoryPowerSources()
+        if !btAccs.isEmpty {
+            let btSummary = btAccs.map { bt -> String in
+                let chg = bt.isCharging ? "⚡" : ""
+                if let d = bt.detail { return "\(bt.name) \(d)\(chg)" }
+                if let p = bt.percent { return "\(bt.name) \(p)%\(chg)" }
+                return "\(bt.name)"
+            }.joined(separator: " | ")
+            print("Bluetooth: \(btSummary)")
+        }
         if let tz = sum.network?.aiExitTZ {
             print("Egress TZ: \(tz.country ?? "") \(tz.city ?? "") · \(tz.tz ?? "") (\(tz.node ?? "direct"))")
         }

@@ -55,9 +55,10 @@ final class HardwareController {
     struct BTPeripheralItem: Identifiable, Equatable {
         let id: String
         let name: String
-        let kind: String // "keyboard", "mouse", "headphones", "speaker", "other"
+        let kind: String // "keyboard", "mouse", "trackpad", "headphones", "speaker", "gamepad", "other"
         let percent: Int?
-        let detail: String? // e.g. "L 90% · R 85%" for AirPods
+        let detail: String? // e.g. "L 90% · R 85% · 盒 70%" for AirPods
+        var isCharging: Bool = false
     }
 
     var displays: [DisplayItem] = []
@@ -91,12 +92,14 @@ final class HardwareController {
     private typealias IOAVCreateFn = @convention(c) (CFAllocator?, io_service_t) -> UnsafeMutableRawPointer?
     private typealias IOAVWriteI2CFn = @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
     private typealias IOAVReadI2CFn = @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
+    private typealias IOPSCopyByTypeFn = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
 
     @ObservationIgnored private let dsGetBrightness: DSGetBrightnessFn?
     @ObservationIgnored private let dsSetBrightness: DSSetBrightnessFn?
     @ObservationIgnored private let ioavCreate: IOAVCreateFn?
     @ObservationIgnored private let ioavWriteI2C: IOAVWriteI2CFn?
     @ObservationIgnored private let ioavReadI2C: IOAVReadI2CFn?
+    @ObservationIgnored private let iopsCopyByType: IOPSCopyByTypeFn?
 
     private init() {
         if let dsHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) {
@@ -110,10 +113,25 @@ final class HardwareController {
             ioavCreate = dlsym(ioHandle, "IOAVServiceCreateWithService").map { unsafeBitCast($0, to: IOAVCreateFn.self) }
             ioavWriteI2C = dlsym(ioHandle, "IOAVServiceWriteI2C").map { unsafeBitCast($0, to: IOAVWriteI2CFn.self) }
             ioavReadI2C = dlsym(ioHandle, "IOAVServiceReadI2C").map { unsafeBitCast($0, to: IOAVReadI2CFn.self) }
+            iopsCopyByType = dlsym(ioHandle, "IOPSCopyPowerSourcesByType").map { unsafeBitCast($0, to: IOPSCopyByTypeFn.self) }
         } else {
             ioavCreate = nil
             ioavWriteI2C = nil
             ioavReadI2C = nil
+            iopsCopyByType = nil
+        }
+    }
+
+    // Ultra-fast (<1ms, 0 subprocess, 0 TCC popup) Bluetooth accessory battery refresh for Overview tab.
+    func refreshBluetoothBatteriesFast() {
+        hwQueue.async { [weak self] in
+            guard let self else { return }
+            let fast = self.probeAccessoryPowerSources()
+            DispatchQueue.main.async {
+                if !fast.isEmpty || self.btBatteries.isEmpty {
+                    self.btBatteries = fast
+                }
+            }
         }
     }
 
@@ -763,30 +781,85 @@ final class HardwareController {
         }
     }
 
-    // MARK: - Bluetooth Connected Devices & Batteries (IOKit.ps PowerSources + IOKit HID + SPBluetoothDataType)
+    // MARK: - Bluetooth Connected Devices & Batteries (IOPSCopyPowerSourcesByType(Accessories) + IOKit HID + SPBluetoothDataType)
+
+    // Native macOS Battery Widget data source: IOPSCopyPowerSourcesByType(4 = Accessories).
+    // Reads BLE mice (Logitech M240/MX), AirPods (L/R/Case), Magic peripherals, gamepads in <0.5ms with 0 TCC popups.
+    func probeAccessoryPowerSources() -> [BTPeripheralItem] {
+        guard let fn = iopsCopyByType,
+              let blob = fn(4)?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
+            return []
+        }
+
+        struct GroupAcc {
+            var name: String
+            var kind: String
+            var mainPct: Int?
+            var leftPct: Int?
+            var rightPct: Int?
+            var casePct: Int?
+            var isCharging: Bool
+        }
+
+        var groups: [String: GroupAcc] = [:]
+        for ps in list {
+            guard let d = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
+            let psType = (d[kIOPSTypeKey as String] as? String) ?? ""
+            if psType == (kIOPSInternalBatteryType as String) { continue }
+            guard let rawName = d[kIOPSNameKey as String] as? String, !rawName.isEmpty else { continue }
+            let cap = d[kIOPSCurrentCapacityKey as String] as? Int
+            let validCap: Int? = (cap != nil && cap! >= 0 && cap! <= 100) ? cap : nil
+            let category = (d["Accessory Category"] as? String) ?? psType
+            let part = ((d["Part Identifier"] as? String) ?? "").lowercased()
+            let charging = (d[kIOPSIsChargingKey as String] as? Bool) ?? false
+            let accID = (d["Accessory Identifier"] as? String) ?? ""
+
+            // Group multi-part AirPods/Beats by Accessory Identifier when present, else by normalized name
+            let groupKey = (!part.isEmpty && !accID.isEmpty) ? accID.lowercased() : Self.normBTKey(rawName)
+            let kind = Self.inferBTKind(name: rawName, minorType: category, usage: 0)
+
+            var g = groups[groupKey] ?? GroupAcc(name: rawName, kind: kind, mainPct: nil, leftPct: nil, rightPct: nil, casePct: nil, isCharging: false)
+            if charging { g.isCharging = true }
+            if part == "left" {
+                g.leftPct = validCap
+                if g.kind == "other" { g.kind = "headphones" }
+            } else if part == "right" {
+                g.rightPct = validCap
+                if g.kind == "other" { g.kind = "headphones" }
+            } else if part == "case" {
+                g.casePct = validCap
+                if g.kind == "other" { g.kind = "headphones" }
+            } else {
+                if let c = validCap { g.mainPct = c }
+            }
+            groups[groupKey] = g
+        }
+
+        return groups.values.map { g in
+            var parts: [String] = []
+            if let l = g.leftPct { parts.append("L \(l)%") }
+            if let r = g.rightPct { parts.append("R \(r)%") }
+            if let c = g.casePct { parts.append("盒 \(c)%") }
+            let detail = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            let pct = g.mainPct ?? ([g.leftPct, g.rightPct].compactMap { $0 }.min()) ?? g.casePct
+            return BTPeripheralItem(id: g.name, name: g.name, kind: g.kind, percent: pct, detail: detail, isCharging: g.isCharging)
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
 
     private func probeBluetoothBatteries() -> [BTPeripheralItem] {
         var batteryByName: [String: Int] = [:]
+        var byKey: [String: BTPeripheralItem] = [:]
         var hidDevices: [(name: String, kind: String, pct: Int?)] = []
 
-        // 0. Apple official Battery Widget API (IOPSCopyPowerSourcesInfo): catches BLE mice (Logitech M240/MX), AirPods, Magic peripherals, etc.
-        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-           let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
-            for ps in list {
-                guard let d = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
-                let psType = (d[kIOPSTypeKey as String] as? String) ?? ""
-                if psType == (kIOPSInternalBatteryType as String) { continue }
-                guard let name = d[kIOPSNameKey as String] as? String, !name.isEmpty else { continue }
-                if let cap = d[kIOPSCurrentCapacityKey as String] as? Int, cap >= 0, cap <= 100 {
-                    let norm = Self.normBTKey(name)
-                    batteryByName[norm] = cap
-                    hidDevices.append((name, Self.inferBTKind(name: name, minorType: psType, usage: 0), cap))
-                }
-            }
+        // 0. Native macOS Accessory PowerSources (IOPSCopyPowerSourcesByType(4)) — catches BLE mice, AirPods L/R/Case, Magic peripherals, gamepads!
+        for acc in probeAccessoryPowerSources() {
+            let norm = Self.normBTKey(acc.name)
+            byKey[norm] = acc
+            if let p = acc.percent { batteryByName[norm] = p }
         }
 
-        // 0b. Opt-in legacy IOBluetoothDevice scan only: IOKit + IOPS + SPBluetoothDataType already cover
-        // keyboards, mice, AirPods & speakers with ZERO macOS Bluetooth TCC permission prompts!
+        // 0b. Opt-in legacy IOBluetoothDevice scan only (0 TCC popups by default)
         if UserDefaults.standard.bool(forKey: "PulseBarEnableLegacyIOBluetooth") {
             _ = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
             if let cls = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
@@ -843,7 +916,6 @@ final class HardwareController {
         }
 
         // 2. SPBluetoothDataType -json for complete connected Bluetooth list (BLE keyboards, mice, AirPods, speakers)
-        var byKey: [String: BTPeripheralItem] = [:]
         if let json = Self.runSPBluetoothJSON() {
             for entry in json {
                 guard let connected = entry["device_connected"] as? [[String: Any]] else { continue }
@@ -853,6 +925,7 @@ final class HardwareController {
                         let minor = (info["device_minorType"] as? String) ?? ""
                         let kind = Self.inferBTKind(name: name, minorType: minor, usage: 0)
                         let norm = Self.normBTKey(name)
+                        let prev = byKey[norm]
                         var spMain = Self.parsePct(info["device_batteryLevelMain"] as? String)
                             ?? Self.parsePct(info["device_batteryLevelSingle"] as? String)
                         if spMain == nil {
@@ -860,7 +933,7 @@ final class HardwareController {
                                 if let p = Self.parsePct(v as? String) { spMain = p; break }
                             }
                         }
-                        let mainPct = spMain ?? batteryByName[norm] ?? batteryByName.first(where: { $0.key.contains(norm) || norm.contains($0.key) })?.value
+                        let mainPct = spMain ?? prev?.percent ?? batteryByName[norm] ?? batteryByName.first(where: { $0.key.contains(norm) || norm.contains($0.key) })?.value
                         let leftPct = Self.parsePct(info["device_batteryLevelLeft"] as? String)
                         let rightPct = Self.parsePct(info["device_batteryLevelRight"] as? String)
                         let casePct = Self.parsePct(info["device_batteryLevelCase"] as? String)
@@ -868,9 +941,16 @@ final class HardwareController {
                         if let l = leftPct { parts.append("L \(l)%") }
                         if let r = rightPct { parts.append("R \(r)%") }
                         if let c = casePct { parts.append("盒 \(c)%") }
-                        let detail = parts.isEmpty ? nil : parts.joined(separator: " · ")
+                        let detail = parts.isEmpty ? prev?.detail : parts.joined(separator: " · ")
                         let effectivePct = mainPct ?? ([leftPct, rightPct].compactMap { $0 }.min())
-                        byKey[norm] = BTPeripheralItem(id: name, name: name, kind: kind, percent: effectivePct, detail: detail)
+                        byKey[norm] = BTPeripheralItem(
+                            id: name,
+                            name: name,
+                            kind: kind == "other" ? (prev?.kind ?? "other") : kind,
+                            percent: effectivePct,
+                            detail: detail,
+                            isCharging: prev?.isCharging ?? false
+                        )
                     }
                 }
             }
@@ -881,10 +961,10 @@ final class HardwareController {
             let norm = Self.normBTKey(h.name)
             if let existing = byKey[norm] {
                 if existing.percent == nil, let p = h.pct ?? batteryByName[norm] {
-                    byKey[norm] = BTPeripheralItem(id: existing.id, name: existing.name, kind: existing.kind, percent: p, detail: existing.detail)
+                    byKey[norm] = BTPeripheralItem(id: existing.id, name: existing.name, kind: existing.kind, percent: p, detail: existing.detail, isCharging: existing.isCharging)
                 }
             } else {
-                byKey[norm] = BTPeripheralItem(id: h.name, name: h.name, kind: h.kind, percent: h.pct ?? batteryByName[norm], detail: nil)
+                byKey[norm] = BTPeripheralItem(id: h.name, name: h.name, kind: h.kind, percent: h.pct ?? batteryByName[norm], detail: nil, isCharging: false)
             }
         }
 
@@ -921,25 +1001,23 @@ final class HardwareController {
 
     private static func inferBTKind(name: String, minorType: String, usage: Int) -> String {
         let lower = (name + " " + minorType).lowercased()
+        if lower.contains("trackpad") { return "trackpad" }
         if lower.contains("keyboard") || usage == 6 { return "keyboard" }
-        if lower.contains("mouse") || lower.contains("trackpad") || usage == 2 { return "mouse" }
-        if lower.contains("airpod") || lower.contains("headphone") || lower.contains("earbud") || lower.contains("buds") { return "headphones" }
+        if lower.contains("mouse") || usage == 2 { return "mouse" }
+        if lower.contains("airpod") || lower.contains("headphone") || lower.contains("earbud") || lower.contains("buds") || lower.contains("beats") || lower.contains("audio battery case") { return "headphones" }
+        if lower.contains("controller") || lower.contains("gamepad") || lower.contains("xbox") || lower.contains("dualsense") { return "gamepad" }
         if lower.contains("speaker") || lower.contains("audio") { return "speaker" }
         return "other"
     }
 
     private static func runSPBluetoothJSON() -> [[String: Any]]? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        proc.arguments = ["SPBluetoothDataType", "-json"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-        guard (try? proc.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0,
+        let (code, text) = PulseBarSystemOps.runProcess(
+            path: "/usr/sbin/system_profiler",
+            args: ["SPBluetoothDataType", "-json"],
+            mergeStderr: false
+        )
+        guard code == 0,
+              let data = text.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let arr = root["SPBluetoothDataType"] as? [[String: Any]] else {
             return nil

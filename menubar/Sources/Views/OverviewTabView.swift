@@ -126,6 +126,78 @@ extension PopoverView {
                 }
             }
 
+            if !hw.btBatteries.isEmpty {
+                LiquidGlassCard(padding: 8) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.batteryblock.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.mint)
+                            Text("蓝牙电量")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(hw.btBatteries) { bt in
+                                    let iconName: String = {
+                                        switch bt.kind {
+                                        case "keyboard": return "keyboard.fill"
+                                        case "mouse": return "computermouse.fill"
+                                        case "trackpad": return "rectangle.and.hand.point.up.left.filled"
+                                        case "headphones": return "airpodspro"
+                                        case "gamepad": return "gamecontroller.fill"
+                                        case "speaker": return "hifispeaker.fill"
+                                        default: return "wave.3.right.circle.fill"
+                                        }
+                                    }()
+                                    let pctCol: Color = {
+                                        guard let p = bt.percent else { return .green }
+                                        if p <= 10 { return .red }
+                                        if p <= 20 { return .orange }
+                                        return .green
+                                    }()
+                                    HStack(spacing: 5) {
+                                        Image(systemName: iconName)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(pctCol)
+                                        Text(bt.name)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .lineLimit(1)
+                                        if bt.isCharging {
+                                            Image(systemName: "bolt.fill")
+                                                .font(.system(size: 8))
+                                                .foregroundStyle(.yellow)
+                                        }
+                                        if let detail = bt.detail {
+                                            Text(detail)
+                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(pctCol)
+                                        } else if let pct = bt.percent {
+                                            Text("\(pct)%")
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(pctCol)
+                                        } else {
+                                            Text("已连")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 3.5)
+                                    .background(pctCol.opacity(0.11), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(pctCol.opacity(0.24), lineWidth: 0.6))
+                                }
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        store.selectedTab = .devices
+                    }
+                    .help("点击进入「外设互联」查看全部外设")
+                }
+            }
+
             LiquidGlassCard(padding: 8) {
                 let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
                 let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps

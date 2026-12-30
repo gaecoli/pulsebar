@@ -371,20 +371,35 @@ extension PopoverView {
                                     switch bt.kind {
                                     case "keyboard": return "keyboard.fill"
                                     case "mouse": return "computermouse.fill"
+                                    case "trackpad": return "rectangle.and.hand.point.up.left.filled"
                                     case "headphones": return "airpodspro"
+                                    case "gamepad": return "gamecontroller.fill"
                                     case "speaker": return "hifispeaker.fill"
                                     default: return "wave.3.right.circle.fill"
                                     }
                                 }()
+                                let pctColor: Color = {
+                                    guard let p = bt.percent else { return .green }
+                                    if p <= 10 { return .red }
+                                    if p <= 20 { return .orange }
+                                    return .green
+                                }()
                                 HStack(spacing: 8) {
                                     Image(systemName: iconName)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle((bt.percent ?? 100) <= 20 ? Color.orange : Color.green)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(pctColor)
                                         .frame(width: 16)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(bt.name)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .lineLimit(1)
+                                        HStack(spacing: 4) {
+                                            Text(bt.name)
+                                                .font(.system(size: 11, weight: .medium))
+                                                .lineLimit(1)
+                                            if bt.isCharging {
+                                                Image(systemName: "bolt.fill")
+                                                    .font(.system(size: 8.5))
+                                                    .foregroundStyle(.yellow)
+                                            }
+                                        }
                                         if let detail = bt.detail {
                                             Text(detail)
                                                 .font(.system(size: 9, design: .monospaced))
@@ -394,10 +409,11 @@ extension PopoverView {
                                     Spacer()
                                     if let pct = bt.percent {
                                         ProgressView(value: Double(pct), total: 100)
-                                            .tint(pct <= 20 ? .orange : .green)
+                                            .tint(pctColor)
                                             .frame(width: 68)
                                         Text("\(pct)%")
                                             .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(pct <= 20 ? pctColor : .primary)
                                             .frame(width: 34, alignment: .trailing)
                                     } else {
                                         Text("已连接")
