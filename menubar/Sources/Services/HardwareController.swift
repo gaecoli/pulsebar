@@ -852,36 +852,15 @@ final class HardwareController {
         var byKey: [String: BTPeripheralItem] = [:]
         var hidDevices: [(name: String, kind: String, pct: Int?)] = []
 
-        // 0. Native macOS Accessory PowerSources (IOPSCopyPowerSourcesByType(4)) — catches BLE mice, AirPods L/R/Case, Magic peripherals, gamepads!
+        // 0. Native macOS Accessory PowerSources (IOPSCopyPowerSourcesByType(4)) —
+        // catches BLE mice (Logitech M240/MX), AirPods L/R/Case, Magic peripherals, gamepads in <0.5ms with ZERO Bluetooth TCC popups!
         for acc in probeAccessoryPowerSources() {
             let norm = Self.normBTKey(acc.name)
             byKey[norm] = acc
             if let p = acc.percent { batteryByName[norm] = p }
         }
 
-        // 0b. Opt-in legacy IOBluetoothDevice scan only (0 TCC popups by default)
-        if UserDefaults.standard.bool(forKey: "PulseBarEnableLegacyIOBluetooth") {
-            _ = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
-            if let cls = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
-               cls.responds(to: NSSelectorFromString("pairedDevices")),
-               let paired = cls.perform(NSSelectorFromString("pairedDevices"))?.takeUnretainedValue() as? [NSObject] {
-                for dev in paired where Self.readIOBTBool(dev, "isConnected") {
-                    guard let name = (dev.value(forKey: "name") as? String), !name.isEmpty else { continue }
-                    let norm = Self.normBTKey(name)
-                    let single = Self.readIOBTByte(dev, "batteryPercentSingle")
-                    let combined = Self.readIOBTByte(dev, "batteryPercentCombined")
-                    let left = Self.readIOBTByte(dev, "batteryPercentLeft")
-                    let right = Self.readIOBTByte(dev, "batteryPercentRight")
-                    let pct = single ?? combined ?? ([left, right].compactMap { $0 }.min())
-                    if let p = pct {
-                        batteryByName[norm] = p
-                    }
-                    hidDevices.append((name, Self.inferBTKind(name: name, minorType: "", usage: 0), pct))
-                }
-            }
-        }
-
-        // 1. Fast in-process IOKit scan for AppleDeviceManagementHIDEventService + AppleHSBluetoothDevice + IOHIDDevice + IOBluetoothHIDDriver
+        // 1. Fast in-process IOKit HID scan (zero subprocesses, zero Bluetooth TCC popups)
         let batteryKeys = ["BatteryPercent", "BatteryPercentSingle", "BatteryPercentCombined"]
         for className in ["AppleDeviceManagementHIDEventService", "AppleHSBluetoothDevice", "IOHIDDevice", "IOBluetoothHIDDriver"] {
             guard let matching = IOServiceMatching(className) else { continue }
@@ -915,48 +894,7 @@ final class HardwareController {
             }
         }
 
-        // 2. SPBluetoothDataType -json for complete connected Bluetooth list (BLE keyboards, mice, AirPods, speakers)
-        if let json = Self.runSPBluetoothJSON() {
-            for entry in json {
-                guard let connected = entry["device_connected"] as? [[String: Any]] else { continue }
-                for devDict in connected {
-                    for (name, rawInfo) in devDict {
-                        guard let info = rawInfo as? [String: Any] else { continue }
-                        let minor = (info["device_minorType"] as? String) ?? ""
-                        let kind = Self.inferBTKind(name: name, minorType: minor, usage: 0)
-                        let norm = Self.normBTKey(name)
-                        let prev = byKey[norm]
-                        var spMain = Self.parsePct(info["device_batteryLevelMain"] as? String)
-                            ?? Self.parsePct(info["device_batteryLevelSingle"] as? String)
-                        if spMain == nil {
-                            for (k, v) in info where k.lowercased().contains("battery") && !k.lowercased().contains("left") && !k.lowercased().contains("right") && !k.lowercased().contains("case") {
-                                if let p = Self.parsePct(v as? String) { spMain = p; break }
-                            }
-                        }
-                        let mainPct = spMain ?? prev?.percent ?? batteryByName[norm] ?? batteryByName.first(where: { $0.key.contains(norm) || norm.contains($0.key) })?.value
-                        let leftPct = Self.parsePct(info["device_batteryLevelLeft"] as? String)
-                        let rightPct = Self.parsePct(info["device_batteryLevelRight"] as? String)
-                        let casePct = Self.parsePct(info["device_batteryLevelCase"] as? String)
-                        var parts: [String] = []
-                        if let l = leftPct { parts.append("L \(l)%") }
-                        if let r = rightPct { parts.append("R \(r)%") }
-                        if let c = casePct { parts.append("盒 \(c)%") }
-                        let detail = parts.isEmpty ? prev?.detail : parts.joined(separator: " · ")
-                        let effectivePct = mainPct ?? ([leftPct, rightPct].compactMap { $0 }.min())
-                        byKey[norm] = BTPeripheralItem(
-                            id: name,
-                            name: name,
-                            kind: kind == "other" ? (prev?.kind ?? "other") : kind,
-                            percent: effectivePct,
-                            detail: detail,
-                            isCharging: prev?.isCharging ?? false
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Merge any Bluetooth HID / PowerSource devices discovered in IOKit that weren't in SPBluetoothDataType
+        // 2. Merge any Bluetooth HID devices discovered in IOKit that weren't already in PowerSources
         for h in hidDevices {
             let norm = Self.normBTKey(h.name)
             if let existing = byKey[norm] {
@@ -975,30 +913,6 @@ final class HardwareController {
         s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func readIOBTBool(_ dev: NSObject, _ selectorName: String) -> Bool {
-        let sel = NSSelectorFromString(selectorName)
-        guard dev.responds(to: sel) else { return false }
-        let imp = dev.method(for: sel)
-        typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
-        return unsafeBitCast(imp, to: Fn.self)(dev, sel)
-    }
-
-    private static func readIOBTByte(_ dev: NSObject, _ selectorName: String) -> Int? {
-        let sel = NSSelectorFromString(selectorName)
-        guard dev.responds(to: sel) else { return nil }
-        let imp = dev.method(for: sel)
-        typealias Fn = @convention(c) (AnyObject, Selector) -> UInt8
-        let val = Int(unsafeBitCast(imp, to: Fn.self)(dev, sel))
-        return (val >= 1 && val <= 100) ? val : nil
-    }
-
-    private static func parsePct(_ raw: String?) -> Int? {
-        guard let s = raw else { return nil }
-        let digits = s.filter { $0.isNumber }
-        guard let v = Int(digits), v >= 0, v <= 100 else { return nil }
-        return v
-    }
-
     private static func inferBTKind(name: String, minorType: String, usage: Int) -> String {
         let lower = (name + " " + minorType).lowercased()
         if lower.contains("trackpad") { return "trackpad" }
@@ -1008,21 +922,6 @@ final class HardwareController {
         if lower.contains("controller") || lower.contains("gamepad") || lower.contains("xbox") || lower.contains("dualsense") { return "gamepad" }
         if lower.contains("speaker") || lower.contains("audio") { return "speaker" }
         return "other"
-    }
-
-    private static func runSPBluetoothJSON() -> [[String: Any]]? {
-        let (code, text) = PulseBarSystemOps.runProcess(
-            path: "/usr/sbin/system_profiler",
-            args: ["SPBluetoothDataType", "-json"],
-            mergeStderr: false
-        )
-        guard code == 0,
-              let data = text.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let arr = root["SPBluetoothDataType"] as? [[String: Any]] else {
-            return nil
-        }
-        return arr
     }
 
     // MARK: - Full-Screen Dead Pixel & Uniformity Tester (Zero Overhead When Idle)

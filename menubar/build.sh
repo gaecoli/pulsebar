@@ -29,8 +29,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
-  <key>NSBluetoothAlwaysUsageDescription</key>
-  <string>PulseBar reads connected Bluetooth peripheral battery levels on demand when you open the Devices tab.</string>
 </dict>
 </plist>
 EOF
