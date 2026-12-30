@@ -1711,11 +1711,21 @@ final class AITokenLedgerService {
 
         rows.append((true, "账本完整性", "PBL3 v3 · 时区 \(ledgerTZIdentifier) · 已追踪 \(trackedFilesCount) 文件 / \(bucketsCount) 分桶"))
 
-        let (_, summary) = buildSnapshots(refreshQuotasAndGeo: false)
-        if let ph = summary.providerHealth {
-            let active = ph.map { "\($0.provider):\($0.status)(\($0.eventsTotal))" }.joined(separator: " ")
-            rows.append((true, "AI 工具数据源", active))
+        // Zero-network local provider health summary directly from in-memory ledger buckets (<0.1ms)
+        lock.lock()
+        var provCounts: [String: Int64] = [:]
+        for (k, b) in state.buckets {
+            let parts = k.split(separator: "|", maxSplits: 2)
+            if parts.count >= 2 {
+                provCounts[String(parts[1]), default: 0] += b.events
+            }
         }
+        lock.unlock()
+        let active = Self.allProviders.map { p -> String in
+            let cnt = provCounts[p] ?? 0
+            return "\(p):\(cnt > 0 ? "ok" : "idle")(\(cnt))"
+        }.joined(separator: " ")
+        rows.append((true, "AI 工具数据源", active))
 
         let surgeDir = "\(home)/Library/Application Support/Surge/Profiles"
         if let items = try? FileManager.default.contentsOfDirectory(atPath: surgeDir) {
