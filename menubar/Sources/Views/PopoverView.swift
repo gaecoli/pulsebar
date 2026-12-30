@@ -339,9 +339,7 @@ struct PopoverView: View {
                 }
 
                 HStack {
-                    let hk = MenuBarPreferences.shared.hotKeyPreset
-                    let hkText = hk == .off ? "" : " · \(hk.label)"
-                    Text("v\(store.currentVersion)\(hkText)")
+                    Text("v\(store.currentVersion)")
                         .font(DS.Typography.code)
                         .foregroundStyle(.secondary.opacity(0.75))
                         .lineLimit(1)
