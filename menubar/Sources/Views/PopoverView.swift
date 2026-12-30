@@ -549,8 +549,8 @@ struct PopoverView: View {
 
     func miniStat(label: String, value: String, color: Color) -> some View {
         VStack(spacing: 2) {
-            Text(label).font(.system(size: 9.5)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(color).lineLimit(1)
+            Text(label).font(.system(size: 9.5, weight: .regular)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 11.5, weight: .semibold)).monospacedDigit().foregroundStyle(color).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
     }

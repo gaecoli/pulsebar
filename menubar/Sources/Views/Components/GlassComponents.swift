@@ -107,7 +107,8 @@ struct CompactRingGauge: View {
                                 .foregroundStyle(endCol)
                         }
                         Text(String(format: "%.0f%%", pct))
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .tracking(-0.2)
                             .monospacedDigit()
                     }
                 }
@@ -118,7 +119,8 @@ struct CompactRingGauge: View {
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold))
                 Text(sub)
-                    .font(.system(size: 9, design: .monospaced))
+                    .font(.system(size: 9.5, weight: .regular))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)

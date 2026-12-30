@@ -25,13 +25,14 @@ extension PopoverView {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Text("系统资源")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(DS.Typography.sectionTitle)
                         if let tempC = store.hostSoCTempC {
                             let tCol: Color = tempC >= 82 ? DS.Palette.danger : (tempC >= 62 ? DS.Palette.warning : DS.Palette.success)
                             HStack(spacing: 3) {
                                 Circle().fill(tCol).frame(width: 5, height: 5)
                                 Text(String(format: "%.0f°C", tempC))
-                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 6)
@@ -44,7 +45,8 @@ extension PopoverView {
                             store.openMaintenanceTab()
                         } label: {
                             Text("健康 \(hs.score)")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .monospacedDigit()
                                 .foregroundStyle(hCol)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -54,7 +56,8 @@ extension PopoverView {
                         .help("系统健康分（点击进入「清理优化」）")
                         Spacer()
                         Text(String(format: "%d核 · 负载 %.2f", store.hostCPUCores, store.hostLoad1))
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(DS.Typography.meta)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
@@ -237,7 +240,7 @@ extension PopoverView {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(DS.Typography.sectionTitle)
                         Spacer()
                         HStack(spacing: 10) {
                             Label(fmtSpeed(displayRx), systemImage: "arrow.down")
@@ -245,7 +248,8 @@ extension PopoverView {
                             Label(fmtSpeed(displayTx), systemImage: "arrow.up")
                                 .foregroundStyle(DS.Palette.accent)
                         }
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
                         .contentTransition(.numericText())
                     }
 
@@ -411,7 +415,8 @@ extension PopoverView {
                                 Text(p.name).font(.system(size: 11)).lineLimit(1)
                                 Spacer()
                                 Text(String(format: "%.1f%%", p.cpuPct))
-                                    .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular, design: .monospaced))
+                                    .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular))
+                                    .monospacedDigit()
                                     .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
                                     .frame(width: 52, alignment: .trailing)
                                 if isHov {
@@ -436,7 +441,8 @@ extension PopoverView {
                                     }
                                 } else {
                                     Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
-                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular, design: .monospaced))
+                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
+                                        .monospacedDigit()
                                         .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
                                         .frame(width: 52, alignment: .trailing)
                                 }
@@ -493,7 +499,7 @@ extension PopoverView {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.accent)
                     Text("环境隔离")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(DS.Typography.sectionTitle)
                         .foregroundStyle(.primary)
                     Spacer()
                     HStack(spacing: 4) {
@@ -501,7 +507,7 @@ extension PopoverView {
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(DS.Palette.accent)
                         Text(shortRegion)
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                     }

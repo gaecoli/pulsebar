@@ -31,6 +31,21 @@ enum DS {
         static let ringStroke: CGFloat = 4.0
     }
 
+    // Swiss / Apple HIG semantic typography scale:
+    // Use SF Pro (.default) + .monospacedDigit() for all UI metrics & CJK+numeral text;
+    // reserve SF Mono (.monospaced) strictly for version/shortcut/code metadata.
+    enum Typography {
+        static let brand       = Font.system(size: 14, weight: .bold)
+        static let heroMetric  = Font.system(size: 28, weight: .bold)
+        static let kpiValue    = Font.system(size: 15, weight: .semibold)
+        static let sectionTitle = Font.system(size: 12, weight: .semibold)
+        static let itemTitle   = Font.system(size: 11, weight: .medium)
+        static let metricInline = Font.system(size: 11, weight: .semibold)
+        static let meta        = Font.system(size: 10, weight: .regular)
+        static let micro       = Font.system(size: 9, weight: .medium)
+        static let code        = Font.system(size: 9.5, weight: .regular, design: .monospaced)
+    }
+
     enum Palette {
         // Adaptive cool pearl-porcelain light surfaces + deep slate dark surfaces (zero muddy gray)
         private static func adaptive(light: NSColor, dark: NSColor) -> Color {

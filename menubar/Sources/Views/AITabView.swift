@@ -52,18 +52,22 @@ extension PopoverView {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(range.rawValue)用量")
-                            .font(.system(size: 10.5))
+                            .font(DS.Typography.meta)
                             .foregroundStyle(.secondary)
                         Text(fmtTok(stats.total))
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .font(DS.Typography.heroMetric)
+                            .tracking(-0.6)
                             .monospacedDigit()
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(String(format: "$%.2f", stats.usd))
-                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                            .font(DS.Typography.kpiValue)
+                            .tracking(-0.2)
+                            .monospacedDigit()
                         Text(String(format: "省 $%.2f", stats.savedUSD))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
                             .background(DS.Palette.success.opacity(0.12), in: Capsule())
@@ -98,17 +102,19 @@ extension PopoverView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(range == .d7 ? "近 7 天趋势 · 柱 + 折线" : "近 30 天趋势 · 柱 + 折线")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(DS.Typography.sectionTitle)
                     Spacer()
                     if let hd = hoveredDay {
                         let diffPct = avgTok > 0 ? ((Double(hd.total.total) - avgTok) / avgTok * 100.0) : 0
                         let diffStr = avgTok > 0 ? String(format: " · 较日均 %+.0f%%", diffPct) : ""
                         Text("\(hd.shortDate) · \(fmtTok(hd.total.total))\(diffStr)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold))
+                            .monospacedDigit()
                             .foregroundStyle(DS.Palette.accent)
                     } else {
                         Text("\(activeDays.count) 天活跃")
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(DS.Typography.meta)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -153,7 +159,8 @@ extension PopoverView {
                         Spacer()
                         Text("0")
                     }
-                    .font(.system(size: 8.5, design: .monospaced))
+                    .font(.system(size: 8.8, weight: .regular))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 40, height: 116, alignment: .trailing)
                     .padding(.bottom, 16)
@@ -202,7 +209,8 @@ extension PopoverView {
                                             VStack(spacing: 2) {
                                                 if range == .d7 && hasVal {
                                                     Text(fmtTok(d.total.total))
-                                                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                                        .font(.system(size: 8.8, weight: .medium))
+                                                        .monospacedDigit()
                                                         .foregroundStyle(isHov ? DS.Palette.accent : .primary)
                                                         .lineLimit(1)
                                                         .fixedSize()
@@ -260,7 +268,8 @@ extension PopoverView {
                                 HStack(spacing: 0) {
                                     ForEach(days) { d in
                                         Text(d.shortDate.replacingOccurrences(of: "-", with: "/"))
-                                            .font(.system(size: 8.5, design: .monospaced))
+                                            .font(.system(size: 8.8, weight: .regular))
+                                            .monospacedDigit()
                                             .foregroundStyle(hoveredDay?.shortDate == d.shortDate ? DS.Palette.accent : .secondary)
                                             .frame(maxWidth: .infinity)
                                     }
@@ -275,7 +284,8 @@ extension PopoverView {
                                     }
                                     Text((days.last?.shortDate ?? "").replacingOccurrences(of: "-", with: "/"))
                                 }
-                                .font(.system(size: 8.5, design: .monospaced))
+                                .font(.system(size: 8.8, weight: .regular))
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                             }
                         }
@@ -299,7 +309,8 @@ extension PopoverView {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text("\(items.count) 个")
-                        .font(.system(size: 9.5, design: .monospaced))
+                        .font(.system(size: 9.5))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { m in
@@ -314,10 +325,12 @@ extension PopoverView {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text(fmtTok(m.totalTokens))
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .font(.system(size: 10, weight: .medium))
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                             Text(String(format: "$%.2f", m.usd))
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary.opacity(0.85))
                         }
                         GeometryReader { geo in
@@ -334,7 +347,8 @@ extension PopoverView {
                             Spacer()
                             Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
                         }
-                        .font(.system(size: 8.8, design: .monospaced))
+                        .font(.system(size: 8.8))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary.opacity(0.85))
                     }
                 }
@@ -363,10 +377,24 @@ extension PopoverView {
     }
 
     private static func fmtBucketLabel(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "Claude and GPT models", with: "Claude/GPT")
-            .replacingOccurrences(of: "Gemini Models", with: "Gemini")
-            .replacingOccurrences(of: "Five Hour", with: "5h")
-            .replacingOccurrences(of: "Weekly", with: "week")
+        var s = raw
+        let replacements: [(String, String)] = [
+            ("Claude and GPT models", "Claude/GPT"),
+            ("Gemini Models", "Gemini"),
+            ("Five Hours", "5h"),
+            ("Five Hour", "5h"),
+            ("5 hours", "5h"),
+            ("5 hour", "5h"),
+            ("Weekly", "7d"),
+            ("Week", "7d"),
+            ("7 days", "7d"),
+            (" models", ""),
+            (" model", ""),
+        ]
+        for (pattern, target) in replacements {
+            s = s.replacingOccurrences(of: pattern, with: target, options: .caseInsensitive)
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var quotasCard: some View {
@@ -403,7 +431,7 @@ extension PopoverView {
                 added = true
             }
             if let wk = q.weeklyUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-7d", accountLabel: "\(q.provider) · \(acct)", windowLabel: "week", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
+                meters.append(QuotaMeterRow(id: "\(q.id)-7d", accountLabel: "\(q.provider) · \(acct)", windowLabel: "7d", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
                 added = true
             }
             if !added {
@@ -418,10 +446,11 @@ extension PopoverView {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
                             Text("配额水位")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(DS.Typography.sectionTitle)
                             Spacer()
                             Text("\(quotas.count) 个账号")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(DS.Typography.meta)
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
 
@@ -430,31 +459,39 @@ extension PopoverView {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 5) {
                                     Text(m.accountLabel)
-                                        .font(.system(size: 10.5, weight: .medium))
+                                        .font(.system(size: 10.5, weight: .regular))
+                                        .foregroundStyle(.primary.opacity(0.9))
                                         .lineLimit(1)
                                     Text("· \(m.windowLabel)")
-                                        .font(.system(size: 10, weight: .regular))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 9.2, weight: .regular))
+                                        .foregroundStyle(.secondary.opacity(0.85))
                                         .lineLimit(1)
                                     if let hint = m.resetHint {
                                         Text(hint)
-                                            .font(.system(size: 8.8, weight: .regular, design: .monospaced))
-                                            .foregroundStyle(.secondary.opacity(0.85))
+                                            .font(.system(size: 8.8, weight: .regular))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary.opacity(0.72))
                                             .lineLimit(1)
                                     }
                                     if m.isActive {
                                         Text("当前")
-                                            .font(.system(size: 8.2, weight: .semibold))
+                                            .font(.system(size: 8.2, weight: .medium))
                                             .padding(.horizontal, 4.5)
                                             .padding(.vertical, 1)
                                             .background(DS.Palette.accent.opacity(0.11), in: Capsule())
                                             .foregroundStyle(DS.Palette.accent)
                                     }
                                     Spacer(minLength: 6)
-                                    Text(String(format: "%.0f%% 已用", m.pct))
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(col)
-                                        .fixedSize()
+                                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                                        Text(String(format: "%.0f%%", m.pct))
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(col)
+                                        Text("已用")
+                                            .font(.system(size: 9, weight: .regular))
+                                            .foregroundStyle(col.opacity(0.78))
+                                    }
+                                    .fixedSize()
                                 }
                                 GeometryReader { geo in
                                     let w = max(geo.size.width, 1)
@@ -501,11 +538,14 @@ extension PopoverView {
                                             .foregroundStyle(.secondary)
                                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                                             Text(String(format: "¥%.2f", bal))
-                                                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                                                .font(DS.Typography.kpiValue)
+                                                .tracking(-0.2)
+                                                .monospacedDigit()
                                                 .foregroundStyle(bal < 5 ? DS.Palette.danger : .primary)
                                             if let st = q.spentTodayCNY, st > 0 {
                                                 Text(String(format: "今日 -¥%.2f", st))
-                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .font(DS.Typography.meta)
+                                                    .monospacedDigit()
                                                     .foregroundStyle(.secondary)
                                             }
                                         }

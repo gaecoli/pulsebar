@@ -1,6 +1,6 @@
 cask "pulsebar" do
-  version "2.2.5"
-  sha256 "f6890872f4ea74899591b3285662574505ea508e292baaa39dc25398f0bcfaad"
+  version "2.2.6"
+  sha256 "e469b5193f0b72fa4a7261ef3993e6153d07bdee9305ce88a389ee1781bc30a6"
 
   url "https://github.com/gaecoli/pulsebar/releases/download/v#{version}/PulseBar-v#{version}-arm64.zip"
   name "PulseBar"
