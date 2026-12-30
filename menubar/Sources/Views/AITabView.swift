@@ -291,50 +291,51 @@ extension PopoverView {
             : (store.summary?.allByModel ?? [])
         let maxTok = max(items.map(\.totalTokens).max() ?? 1, 1)
 
-        return LiquidGlassCard {
-            VStack(alignment: .leading, spacing: 8) {
+        return LiquidGlassCard(padding: 9) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(range == .today ? "模型明细" : "模型排行")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(range == .today ? "模型明细" : "模型分布")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Text("\(items.count) 个")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { m in
-                    VStack(alignment: .leading, spacing: 3.5) {
-                        HStack(spacing: 6) {
-                            Text(m.model).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 5) {
+                            Text(m.model)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .lineLimit(1)
                             Text(m.tool)
-                                .font(.system(size: 9, weight: .medium))
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
-                                .foregroundStyle(DS.Palette.accent)
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(.secondary)
                             Spacer()
                             Text(fmtTok(m.totalTokens))
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            Text(String(format: "$%.2f", m.usd))
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                            Text(String(format: "$%.2f", m.usd))
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary.opacity(0.85))
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(DS.Palette.surfaceSubtle)
                                 Capsule()
-                                    .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: max(6, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
+                                    .fill(DS.Palette.accent.opacity(0.45))
+                                    .frame(width: max(4, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
                             }
                         }
-                        .frame(height: 4.5)
+                        .frame(height: 3)
                         HStack {
                             Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
                             Spacer()
                             Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
-                                .foregroundStyle(DS.Palette.success)
                         }
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 8.8, design: .monospaced))
+                        .foregroundStyle(.secondary.opacity(0.85))
                     }
                 }
             }
@@ -360,6 +361,13 @@ extension PopoverView {
         return "\(quotaResetFmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))) 重置"
     }
 
+    private static func fmtBucketLabel(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "Claude and GPT models", with: "Claude/GPT")
+            .replacingOccurrences(of: "Gemini Models", with: "Gemini")
+            .replacingOccurrences(of: "Five Hour", with: "5h")
+            .replacingOccurrences(of: "Weekly", with: "7d")
+    }
+
     private var quotasCard: some View {
         let quotas = store.summary?.quotas ?? []
         var meters: [QuotaMeterRow] = []
@@ -379,7 +387,7 @@ extension PopoverView {
                     let hint = Self.fmtResetMs(is5h ? q.fiveHourReset : q.weeklyReset)
                     meters.append(QuotaMeterRow(
                         id: "\(q.id)-\(k)",
-                        title: "\(q.provider) · \(acct) · \(k)",
+                        title: "\(q.provider) · \(acct) · \(Self.fmtBucketLabel(k))",
                         resetHint: hint,
                         isActive: isActive,
                         pct: v
