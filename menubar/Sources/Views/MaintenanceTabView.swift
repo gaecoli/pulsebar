@@ -432,6 +432,11 @@ extension PopoverView {
             }
         let visibleApps = (showAllApps || !q.isEmpty) ? filtered : Array(filtered.prefix(8))
         let maxAppBytes = max(store.installedAppsForUninstall.map(\.totalBytes).max() ?? 1, 1)
+        let removableFiltered = filtered.filter(\.isRemovable)
+        let selectedApps = store.installedAppsForUninstall.filter { selectedUninstallAppIDs.contains($0.id) && $0.isRemovable }
+        let selectedBytes = selectedApps.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let selectedLeftovers = selectedApps.reduce(0) { $0 + $1.leftovers.count }
+        let allRemovableSelected = !removableFiltered.isEmpty && removableFiltered.allSatisfy { selectedUninstallAppIDs.contains($0.id) }
 
         return LiquidGlassCard(padding: 9) {
             VStack(alignment: .leading, spacing: 6) {
@@ -442,7 +447,26 @@ extension PopoverView {
                     Text("已装软件与智能卸载 · \(store.installedAppsForUninstall.count) 个应用")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
-                    Text("严格按 Bundle ID 匹配残留 · 默认移入废纸篓")
+                    if !removableFiltered.isEmpty {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                if allRemovableSelected {
+                                    for a in removableFiltered { selectedUninstallAppIDs.remove(a.id) }
+                                } else {
+                                    for a in removableFiltered { selectedUninstallAppIDs.insert(a.id) }
+                                }
+                            }
+                        } label: {
+                            Text(allRemovableSelected ? "取消全选" : "全选")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.blue)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.blue.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text("默认移入废纸篓")
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }
@@ -466,6 +490,53 @@ extension PopoverView {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                if !selectedApps.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("已选 \(selectedApps.count) 个应用 · 共 \(PulseBarHygiene.fmtBytes(selectedBytes))")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("连同 \(selectedLeftovers) 项用户残留一并移入废纸篓，可随时还原")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button("清空") {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                selectedUninstallAppIDs.removeAll()
+                            }
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let batch = selectedApps
+                            selectedUninstallAppIDs.removeAll()
+                            expandedAppID = nil
+                            store.uninstallApps(batch, includeLeftovers: true)
+                        } label: {
+                            Label(store.isMaintaining ? "卸载中…" : "一键卸载 (\(selectedApps.count))", systemImage: "trash.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isMaintaining)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6.5)
+                    .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.8)
+                    )
+                }
 
                 if store.isScanningApps && store.installedAppsForUninstall.isEmpty {
                     Text("正在扫描 /Applications 与 8 类用户残留目录…")
@@ -502,11 +573,32 @@ extension PopoverView {
 
     private func uninstallAppRow(_ app: PulseBarUninstaller.InstalledApp, maxBytes: Int64) -> some View {
         let expanded = expandedAppID == app.id
+        let isSelected = selectedUninstallAppIDs.contains(app.id)
         let sizeStr = PulseBarHygiene.fmtBytes(app.totalBytes) + (app.appTruncated ? "+" : "")
         let ratio = min(1.0, max(0.03, Double(app.totalBytes) / Double(maxBytes)))
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
+                Button {
+                    guard app.isRemovable else { return }
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        if isSelected {
+                            selectedUninstallAppIDs.remove(app.id)
+                        } else {
+                            selectedUninstallAppIDs.insert(app.id)
+                        }
+                    }
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(isSelected ? Color.red : (app.isRemovable ? Color.secondary.opacity(0.65) : Color.secondary.opacity(0.25)))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!app.isRemovable)
+                .help(app.isRemovable ? (isSelected ? "取消勾选" : "勾选加入一键卸载") : "系统保护或无删除权限")
+
                 Image(nsImage: AppIconCache.icon(forPath: app.appPath))
                     .resizable()
                     .interpolation(.high)
@@ -627,7 +719,14 @@ extension PopoverView {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.white.opacity(expanded ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            (isSelected ? Color.red.opacity(0.08) : Color.white.opacity(expanded ? 0.10 : 0.06)),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(isSelected ? Color.red.opacity(0.32) : Color.clear, lineWidth: 0.8)
+        )
     }
 
     // MARK: - 5. 系统自检（宽屏 2 列网格）

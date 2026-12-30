@@ -703,11 +703,21 @@ final class MonitorStore {
     }
 
     func uninstallApp(_ app: PulseBarUninstaller.InstalledApp, includeLeftovers: Bool = true) {
-        guard !isMaintaining else { return }
+        uninstallApps([app], includeLeftovers: includeLeftovers)
+    }
+
+    func uninstallApps(_ apps: [PulseBarUninstaller.InstalledApp], includeLeftovers: Bool = true) {
+        let targets = apps.filter(\.isRemovable)
+        guard !isMaintaining, !targets.isEmpty else { return }
         isMaintaining = true
-        let running = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == app.bundleID }
+        let targetBIDs = Set(targets.map(\.bundleID))
+        let running = NSWorkspace.shared.runningApplications.filter {
+            guard let bid = $0.bundleIdentifier else { return false }
+            return targetBIDs.contains(bid)
+        }
         if !running.isEmpty {
-            showToast("正在关闭 \(app.name)…")
+            let label = targets.count == 1 ? targets[0].name : "\(running.count) 个运行中的应用"
+            showToast("正在关闭 \(label)…")
             for r in running { r.terminate() }
         }
         bgQueue.async { [weak self] in
@@ -718,14 +728,30 @@ final class MonitorStore {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
             }
-            let report = PulseBarUninstaller.uninstall(app: app, includeLeftovers: includeLeftovers, dryRun: false)
+            var okCount = 0
+            var totalBytes: Int64 = 0
+            var lastMessage = ""
+            for app in targets {
+                let report = PulseBarUninstaller.uninstall(app: app, includeLeftovers: includeLeftovers, dryRun: false)
+                lastMessage = report.message
+                if report.ok {
+                    okCount += 1
+                    totalBytes += report.reclaimedBytes
+                }
+            }
             let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
             let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
                 self.installedAppsForUninstall = updated
                 self.isMaintaining = false
             }
-            self.showToast(report.message)
+            if targets.count == 1 {
+                self.showToast(lastMessage)
+            } else if okCount > 0 {
+                self.showToast("已一键卸载 \(okCount) 个应用并移入废纸篓 (\(PulseBarHygiene.fmtBytes(totalBytes)))")
+            } else {
+                self.showToast(lastMessage.isEmpty ? "卸载失败" : lastMessage)
+            }
         }
     }
 

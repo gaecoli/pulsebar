@@ -54,6 +54,7 @@ struct PopoverView: View {
     @State var uninstallSearch: String = ""
     @State var expandedAppID: String?
     @State var showAllApps: Bool = false
+    @State var selectedUninstallAppIDs: Set<String> = []
     @Namespace var tabNS
 
     var body: some View {
