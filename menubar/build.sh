@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${PULSEBAR_VERSION:-2.2.10}"
+VERSION="${PULSEBAR_VERSION:-2.2.11}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 APP="$DIR/build/PulseBar.app"

@@ -2,6 +2,23 @@
 
 All notable changes to PulseBar are documented here.
 
+## [v2.2.11] - 2026-12-31
+
+### Performance & Security
+- **`pulsebar doctor` 459× faster (`3171.8 ms` → `8.9 ms`)**: Read provider counts directly from in-memory ledger buckets (zero accidental network requests).
+- **Multi-core App Uninstaller (`115.4 ms` → `87.8 ms`)**: Parallelized app + leftover scanning with `DispatchQueue.concurrentPerform` and hoisted `LaunchAgents` listing (strict `deinitialize`, `0 leaks`).
+- **Overall in-process latency**: **`~18.7 ms`** average (`purge` `6.2 ms`, `ai --md` `6.4 ms`, `analyze /tmp` `6.5 ms`, `ai --csv` `6.5 ms`, `startup` `8.7 ms`, `doctor` `8.9 ms`).
+- **Zero shell execution**: Rewrote self-upgrade as pure Swift + `CryptoKit.SHA256` verification + explicit argument arrays (0 `/bin/bash` / `/bin/sh` calls repo-wide).
+- **Retina HD sharpness & lower GPU load**: Removed double-blur `.ultraThinMaterial` from cards and offscreen shadows from uninstall icons / AI trend path; crisp `0.5pt` borders; `0.5pt` pixel-snapped menu bar text.
+
+### Added
+- **Interactive Disk Space Lens Bar**: DaisyDisk-style color-coded segmented storage bar + clickable legend chips linked to directory rows below.
+- **Equalized Timezone Guard Layout**: Exact 50/50 width & `30pt` height alignment.
+- **Dual Release Artifacts**: Publishes both lean **`arm64`** (`~3.7 MB`) for M1–M4 Macs and **`universal`** (`arm64 + x86_64`) for Intel Macs.
+
+### Tests
+- Expanded pure-Swift unit test suite to **32 passed, 0 failed**.
+
 ## [v2.2.10] - 2026-12-31
 
 ### Added
