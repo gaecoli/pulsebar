@@ -438,7 +438,17 @@ extension PopoverView {
 
     private static func fmtResetMs(_ ms: Int64?) -> String? {
         guard let ms, ms > 0 else { return nil }
-        return L("\(quotaResetFmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))) 重置", "Resets \(quotaResetFmt.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0)))")
+        let target = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let stamp = quotaResetFmt.string(from: target)
+        let delta = Int(target.timeIntervalSinceNow)
+        if delta > 60 {
+            let d = delta / 86400
+            let h = (delta % 86400) / 3600
+            let m = (delta % 3600) / 60
+            let rel = d > 0 ? "\(d)d\(h)h" : (h > 0 ? "\(h)h\(m)m" : "\(m)m")
+            return L("\(rel)后 · \(stamp)", "in \(rel) · \(stamp)")
+        }
+        return L("\(stamp) 重置", "Resets \(stamp)")
     }
 
     private static func fmtBucketLabel(_ raw: String) -> String {

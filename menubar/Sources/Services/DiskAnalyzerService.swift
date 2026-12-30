@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 // MARK: - Ultra-Fast Pure-POSIX Disk Space Analyzer (Mole `live_scan` Inspired, Zero TCC Popups, Zero Sensitive Data)
 // - Phase 0 (<0.5ms): Instant shallow listing via POSIX opendir/readdir so UI switches with ZERO perceived latency.
@@ -514,5 +515,122 @@ enum PulseBarDiskAnalyzer {
             Darwin.closedir(dirp)
         }
         return top
+    }
+
+    struct DuplicateGroup: Identifiable, Hashable {
+        let id: String       // SHA-256 hex
+        let fileBytes: Int64
+        let paths: [String]
+        var reclaimableBytes: Int64 { fileBytes * Int64(max(0, paths.count - 1)) }
+    }
+
+    /// 3-stage funnel duplicate detector (size -> 4KB prefix SHA-256 -> full SHA-256).
+    /// Strictly on-demand, skips symlinks & TCC-sensitive dirs, bounded deadline.
+    static func scanDuplicateFiles(
+        root: String = NSHomeDirectory(),
+        home: String = NSHomeDirectory(),
+        minBytes: Int64 = 10 * 1024 * 1024,
+        maxMs: Int = 600
+    ) -> [DuplicateGroup] {
+        let stdRoot = (root as NSString).standardizingPath
+        let sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(maxMs) * 1_000_000
+
+        // Stage 1: Group regular files >= minBytes by exact byte size
+        var bySize: [Int64: [String]] = [:]
+        var stack: [String] = [stdRoot]
+        var seenInodes = Set<UInt64>()
+        var ticks = 0
+        while let dir = stack.popLast() {
+            ticks += 1
+            if (ticks & 63) == 0 && DispatchTime.now().uptimeNanoseconds >= deadline { break }
+            if sensitiveAbs.contains(dir) { continue }
+            guard let dirp = Darwin.opendir(dir) else { continue }
+            let dfd = Darwin.dirfd(dirp)
+            while let ent = Darwin.readdir(dirp) {
+                let c0 = ent.pointee.d_name.0
+                if c0 == 0x2E {
+                    let c1 = ent.pointee.d_name.1
+                    if c1 == 0 || (c1 == 0x2E && ent.pointee.d_name.2 == 0) { continue }
+                }
+                if Int32(ent.pointee.d_type) == DT_LNK { continue }
+                var st = stat()
+                let ok: Bool = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                    ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { cname in
+                        Darwin.fstatat(dfd, cname, &st, AT_SYMLINK_NOFOLLOW) == 0
+                    }
+                }
+                guard ok else { continue }
+                let ftype = st.st_mode & S_IFMT
+                if ftype == S_IFDIR {
+                    let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                        ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+                    }
+                    if name == ".Trash" || name == ".git" { continue }
+                    let full = "\(dir)/\(name)"
+                    if !sensitiveAbs.contains(full) { stack.append(full) }
+                } else if ftype == S_IFREG {
+                    let sz = Int64(st.st_size)
+                    guard sz >= minBytes else { continue }
+                    if st.st_nlink > 1 {
+                        let key = (UInt64(UInt32(bitPattern: st.st_dev)) << 32) ^ UInt64(st.st_ino)
+                        if !seenInodes.insert(key).inserted { continue }
+                    }
+                    let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
+                        ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+                    }
+                    bySize[sz, default: []].append("\(dir)/\(name)")
+                }
+            }
+            Darwin.closedir(dirp)
+        }
+
+        // Stage 2: 4KB prefix fingerprint only for size collisions
+        func prefixHash(_ path: String) -> String? {
+            let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { return nil }
+            defer { Darwin.close(fd) }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            let n = Darwin.pread(fd, &buf, 4096, 0)
+            guard n > 0 else { return nil }
+            return SHA256.hash(data: Data(buf[0..<n])).prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+
+        func fullHash(_ path: String) -> String? {
+            guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+            defer { try? fh.close() }
+            var hasher = SHA256()
+            while true {
+                let chunk = fh.readData(ofLength: 256 * 1024)
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+
+        var groups: [DuplicateGroup] = []
+        for (sz, paths) in bySize where paths.count >= 2 {
+            if DispatchTime.now().uptimeNanoseconds >= deadline { break }
+            var byPrefix: [String: [String]] = [:]
+            for p in paths {
+                if let ph = prefixHash(p) {
+                    byPrefix[ph, default: []].append(p)
+                }
+            }
+            // Stage 3: Full SHA-256 only for prefix collisions
+            for (_, pPaths) in byPrefix where pPaths.count >= 2 {
+                if DispatchTime.now().uptimeNanoseconds >= deadline { break }
+                var byFull: [String: [String]] = [:]
+                for p in pPaths {
+                    if let fh = fullHash(p) {
+                        byFull[fh, default: []].append(p)
+                    }
+                }
+                for (hash, dupPaths) in byFull where dupPaths.count >= 2 {
+                    groups.append(DuplicateGroup(id: hash, fileBytes: sz, paths: dupPaths.sorted()))
+                }
+            }
+        }
+        return groups.sorted { $0.reclaimableBytes > $1.reclaimableBytes }
     }
 }

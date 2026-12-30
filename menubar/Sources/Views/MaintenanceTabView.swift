@@ -1120,6 +1120,15 @@ extension PopoverView {
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     Button {
+                        store.refreshDuplicateFiles()
+                    } label: {
+                        Label(store.isScanningDuplicates ? L("查重中…", "Checking…") : L("查重复", "Duplicates"), systemImage: "square.on.square")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isScanningDuplicates)
+                    Button {
                         store.refreshLargeFiles()
                     } label: {
                         Label(store.isScanningLargeFiles ? L("扫描中…", "Scanning…") : L("扫描大文件", "Scan"), systemImage: "magnifyingglass")
@@ -1128,6 +1137,31 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isScanningLargeFiles)
+                }
+
+                if !store.duplicateGroups.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(store.duplicateGroups.prefix(5)) { g in
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.on.doc.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(DS.Palette.danger)
+                                Text(L("重复 ×\(g.paths.count) · 可省 \(PulseBarHygiene.fmtBytes(g.reclaimableBytes))", "×\(g.paths.count) dup · reclaim \(PulseBarHygiene.fmtBytes(g.reclaimableBytes))"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.danger)
+                                Spacer()
+                                Button(L("定位", "Reveal")) {
+                                    if let first = g.paths.first { store.revealInFinder(path: first) }
+                                }
+                                .font(.system(size: 9))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(DS.Palette.accent)
+                            }
+                            .help(g.paths.joined(separator: "\n"))
+                        }
+                    }
+                    .padding(6)
+                    .background(DS.Palette.danger.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
 
                 if store.largeFiles.isEmpty {

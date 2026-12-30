@@ -106,6 +106,10 @@ final class MonitorStore {
     var diskAnalysis: PulseBarDiskAnalyzer.DirectoryReport?
     var largeFiles: [PulseBarDiskAnalyzer.Entry] = []
     var isScanningLargeFiles = false
+    var duplicateGroups: [PulseBarDiskAnalyzer.DuplicateGroup] = []
+    var isScanningDuplicates = false
+    var memBreakdown: MachMetricsService.MemoryBreakdown?
+    var localNetInfo: MachMetricsService.LocalNetworkInfo?
     var listeningPorts: [PulseBarSystemOps.ListeningPort] = []
     var isScanningPorts = false
     var isScanningDisk = false
@@ -1012,6 +1016,27 @@ final class MonitorStore {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
         showToast(L("已复制 AI 用量 Markdown", "Copied AI usage Markdown"))
+    }
+
+    func refreshMemoryBreakdown() {
+        memBreakdown = machService.sampleMemoryBreakdown()
+    }
+
+    func refreshLocalNetworkInfo() {
+        localNetInfo = machService.sampleLocalNetwork()
+    }
+
+    func refreshDuplicateFiles() {
+        guard !isScanningDuplicates else { return }
+        isScanningDuplicates = true
+        let root = diskAnalysis?.rootPath ?? lastDiskPath
+        diskQueue.async {
+            let groups = PulseBarDiskAnalyzer.scanDuplicateFiles(root: root)
+            DispatchQueue.main.async {
+                MonitorStore.shared.duplicateGroups = groups
+                MonitorStore.shared.isScanningDuplicates = false
+            }
+        }
     }
 
     func refreshLargeFiles() {

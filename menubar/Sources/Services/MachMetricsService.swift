@@ -12,6 +12,18 @@ final class MachMetricsService {
         let usedPct: Double
     }
 
+    struct MemoryBreakdown {
+        let activeGB: Double
+        let wiredGB: Double
+        let compressedGB: Double
+        let swapUsedGB: Double
+    }
+
+    struct LocalNetworkInfo {
+        let interface: String
+        let ipv4: String
+    }
+
     struct DiskSample {
         let freeGB: Double
         let totalGB: Double
@@ -232,6 +244,59 @@ final class MachMetricsService {
         let usedGB = Double(usedBytes) / (1024.0 * 1024.0 * 1024.0)
         let pct = min(100, max(0, Double(usedBytes) * 100.0 / Double(totalBytes)))
         return MemorySample(usedGB: usedGB, totalGB: memTotalGB, usedPct: pct)
+    }
+
+    /// Reads Active / Wired / Compressed / Swap breakdown in <0.1ms (zero subprocesses).
+    func sampleMemoryBreakdown() -> MemoryBreakdown? {
+        var vm = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &vm) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { iptr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, iptr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let pageSize = Double(vm_kernel_page_size)
+        let gb = 1024.0 * 1024.0 * 1024.0
+        var swap = xsw_usage()
+        var swapLen = MemoryLayout<xsw_usage>.size
+        let swapOK = sysctlbyname("vm.swapusage", &swap, &swapLen, nil, 0) == 0
+        return MemoryBreakdown(
+            activeGB: Double(vm.active_count) * pageSize / gb,
+            wiredGB: Double(vm.wire_count) * pageSize / gb,
+            compressedGB: Double(vm.compressor_page_count) * pageSize / gb,
+            swapUsedGB: swapOK ? Double(swap.xsu_used) / gb : 0
+        )
+    }
+
+    /// Reads primary local IPv4 address via POSIX getifaddrs in <0.2ms (zero subprocesses).
+    func sampleLocalNetwork() -> LocalNetworkInfo? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(first) }
+        var cur: UnsafeMutablePointer<ifaddrs>? = first
+        var fallback: LocalNetworkInfo?
+        while let p = cur {
+            let e = p.pointee
+            let name = String(cString: e.ifa_name)
+            if let addr = e.ifa_addr, Int32(addr.pointee.sa_family) == AF_INET,
+               (Int32(e.ifa_flags) & IFF_LOOPBACK) == 0,
+               (Int32(e.ifa_flags) & IFF_UP) != 0 {
+                var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(buf.count)) != nil {
+                    let ip = String(cString: buf)
+                    if !ip.hasPrefix("169.254.") {
+                        if name == "en0" { return LocalNetworkInfo(interface: name, ipv4: ip) }
+                        if fallback == nil && name.hasPrefix("en") {
+                            fallback = LocalNetworkInfo(interface: name, ipv4: ip)
+                        }
+                    }
+                }
+            }
+            cur = e.ifa_next
+        }
+        return fallback
     }
 
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).

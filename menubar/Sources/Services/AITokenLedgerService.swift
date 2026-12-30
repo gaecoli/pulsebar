@@ -492,7 +492,7 @@ final class AITokenLedgerService {
         "Cache", "Code Cache", "GPUCache", ".user_uploaded", "artifacts", "media", "attachments", "tmp"
     ]
     private static let maxWalkDepth = 5
-    private static let allProviders = ["antigravity", "claude", "codex", "copilot", "cursor", "deepseek", "gemini", "muse", "opencode"]
+    private static let allProviders = ["antigravity", "claude", "cline", "codex", "copilot", "cursor", "deepseek", "gemini", "muse", "opencode", "windsurf"]
 
     private let home: String
     let cacheDir: URL
@@ -750,6 +750,8 @@ final class AITokenLedgerService {
             ScanTarget(provider: "antigravity", root: "\(home)/.gemini/antigravity/brain", suffix: "transcript.jsonl"),
             ScanTarget(provider: "antigravity", root: "\(home)/Library/Application Support/orca/agy-sessions", suffix: "transcript.jsonl"),
             ScanTarget(provider: "claude", root: "\(home)/.claude/projects", suffix: ".jsonl"),
+            ScanTarget(provider: "cline", root: "\(home)/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", suffix: "api_conversation_history.json"),
+            ScanTarget(provider: "cline", root: "\(home)/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks", suffix: "api_conversation_history.json"),
             ScanTarget(provider: "codex", root: "\(home)/.codex/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "codex", root: "\(home)/.codex/archived_sessions", suffix: ".jsonl"),
             ScanTarget(provider: "copilot", root: "\(home)/.copilot/session-state", suffix: ".jsonl"),
@@ -758,7 +760,8 @@ final class AITokenLedgerService {
             ScanTarget(provider: "deepseek", root: "\(home)/.local/share/dsh/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "deepseek", root: "\(home)/.deepseek/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "gemini", root: "\(home)/.gemini/tmp", suffix: ".jsonl"),
-            ScanTarget(provider: "muse", root: "\(home)/.local/share/muse/sessions", suffix: ".jsonl")
+            ScanTarget(provider: "muse", root: "\(home)/.local/share/muse/sessions", suffix: ".jsonl"),
+            ScanTarget(provider: "windsurf", root: "\(home)/.codeium/windsurf", suffix: ".jsonl")
         ]
     }
 
@@ -1159,7 +1162,7 @@ final class AITokenLedgerService {
             if let id = rec.id, !id.isEmpty, !fc.markSeenID(id) { return }
             state.addBucket(day: isoDay(rec.timestamp ?? rec.created_at), tool: "deepseek", model: rec.model ?? "deepseek-chat", delta: TokenBucket(input: inp, output: out, cacheRead: cr, events: 1))
 
-        case "cursor", "gemini":
+        case "cursor", "gemini", "windsurf", "cline":
             guard data.range(of: Data("token".utf8)) != nil || data.range(of: Data("usage".utf8)) != nil else { return }
             struct GenericEntry: Decodable {
                 struct U: Decodable {

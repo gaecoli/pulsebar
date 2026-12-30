@@ -92,6 +92,14 @@ extension PopoverView {
                             icon: nil,
                             colors: gaugeColors(memPct, defaultPair: [DS.Palette.indigoSoft, DS.Palette.indigo])
                         )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                showMemDetail.toggle()
+                                if showMemDetail { store.refreshMemoryBreakdown() }
+                            }
+                        }
+                        .help(L("点击展开内存明细（Active / Wired / Compressed / Swap）", "Click to toggle memory breakdown"))
                         let diskPct = store.finderDiskUsedPct ?? 0
                         let diskFree = store.finderDiskFreeGB ?? 0
                         CompactRingGauge(
@@ -128,6 +136,17 @@ extension PopoverView {
                                 isACPower: true
                             )
                         }
+                    }
+
+                    if showMemDetail, let mb = store.memBreakdown {
+                        Divider().opacity(0.18)
+                        HStack(spacing: 8) {
+                            memDetailChip(L("活跃", "Active"), mb.activeGB, DS.Palette.indigo)
+                            memDetailChip(L("联动", "Wired"), mb.wiredGB, DS.Palette.accent)
+                            memDetailChip(L("压缩", "Comp"), mb.compressedGB, DS.Palette.warning)
+                            memDetailChip("Swap", mb.swapUsedGB, mb.swapUsedGB >= 1 ? DS.Palette.danger : .secondary)
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     if store.hostBatteryHealthPct > 0 || store.hostBatteryCycles > 0 {
@@ -247,6 +266,33 @@ extension PopoverView {
                     HStack {
                         Text(hoveredPt != nil ? L("网速 · \(hoveredPt!.timeLabel)", "Network · \(hoveredPt!.timeLabel)") : L("实时网速", "Live Network"))
                             .font(DS.Typography.sectionTitle)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                showNetInfo.toggle()
+                                if showNetInfo { store.refreshLocalNetworkInfo() }
+                            }
+                        } label: {
+                            Image(systemName: "wifi")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(showNetInfo ? DS.Palette.accent : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("按需查看局域网 IP（点击复制）", "Show local IPv4 on demand"))
+                        if showNetInfo, let netInfo = store.localNetInfo {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(netInfo.ipv4, forType: .string)
+                                store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied IP \(netInfo.ipv4)"))
+                            } label: {
+                                Text("\(netInfo.interface) · \(netInfo.ipv4)")
+                                    .font(DS.Typography.code)
+                                    .foregroundStyle(DS.Palette.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Spacer()
                         HStack(spacing: 10) {
                             Label(fmtSpeed(displayRx), systemImage: "arrow.down")
@@ -631,6 +677,19 @@ extension PopoverView {
                 p.closeSubpath()
             }
         }
+    }
+
+    private func memDetailChip(_ label: String, _ gb: Double, _ color: Color) -> some View {
+        HStack(spacing: 3) {
+            Circle().fill(color).frame(width: 5.5, height: 5.5)
+            Text(label)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+            Text(String(format: "%.1fG", gb))
+                .font(.system(size: 9.5, weight: .semibold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
