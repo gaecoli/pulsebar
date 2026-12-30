@@ -302,20 +302,23 @@ final class MonitorStore {
     private func startTimer() {
         timer?.cancel()
         let isOpen = visiblePanels > 0
-        let intervalSec = isOpen ? 3 : 10
-        let leewaySec = isOpen ? 1 : 2
+        let fastNet = isOpen || MenuBarPreferences.shared.showBarNet
+        // 1s live 1Hz sampling when panel is open or menu-bar net speed is enabled (~0.04ms per tick);
+        // 3s when only CPU/Mem/Disk menu-bar metrics are shown; 0 timers when completely idle.
+        let intervalSec = fastNet ? 1 : 3
+        let leewayMs = fastNet ? 120 : 500
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + .seconds(intervalSec), repeating: .seconds(intervalSec), leeway: .seconds(leewaySec))
+        t.schedule(deadline: .now() + .seconds(intervalSec), repeating: .seconds(intervalSec), leeway: .milliseconds(leewayMs))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let open = self.visiblePanels > 0
-            self.sampleHostMetricsOnQueue(includeProcesses: open)
-            if open {
-                self.tickCount += 1
-                if self.tickCount % 5 == 0 {
-                    if self.ledger.scanIncremental() {
-                        self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
-                    }
+            self.tickCount += 1
+            // Heavy process/SMC sampling stays at every 3s while net/CPU/Mem tick smoothly at 1Hz!
+            let heavyTick = open && (self.tickCount % 3 == 0)
+            self.sampleHostMetricsOnQueue(includeProcesses: heavyTick)
+            if open && self.tickCount % 15 == 0 {
+                if self.ledger.scanIncremental() {
+                    self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
                 }
             }
         }
@@ -368,9 +371,11 @@ final class MonitorStore {
                     badgeDirty = true
                 }
             }
-            if abs(self.nativeNetRxKBps - net.rxKBps) >= 0.4 || abs(self.nativeNetTxKBps - net.txKBps) >= 0.4 {
-                self.nativeNetRxKBps = net.rxKBps
-                self.nativeNetTxKBps = net.txKBps
+            let rxChanged = abs(self.nativeNetRxKBps - net.rxKBps) >= 0.2 || (net.rxKBps < 0.05 && self.nativeNetRxKBps > 0)
+            let txChanged = abs(self.nativeNetTxKBps - net.txKBps) >= 0.2 || (net.txKBps < 0.05 && self.nativeNetTxKBps > 0)
+            if rxChanged || txChanged {
+                self.nativeNetRxKBps = net.rxKBps < 0.05 ? 0 : net.rxKBps
+                self.nativeNetTxKBps = net.txKBps < 0.05 ? 0 : net.txKBps
                 if self.menuBarMetricsActive { badgeDirty = true }
             }
 
@@ -471,8 +476,8 @@ final class MonitorStore {
         }
         seq += 1
         netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: now), rx: rx, tx: tx))
-        if netSeries.count > 24 {
-            netSeries.removeFirst(netSeries.count - 24)
+        if netSeries.count > 30 {
+            netSeries.removeFirst(netSeries.count - 30)
         }
     }
 

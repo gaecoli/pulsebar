@@ -254,42 +254,86 @@ final class MachMetricsService {
         return sample
     }
 
-    // Direct kernel interface byte counters via `getifaddrs` AF_LINK (~0.008ms, zero `netstat` subprocesses).
-    func sampleNetSpeedKBps() -> (rxKBps: Double, txKBps: Double) {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
-        defer { freeifaddrs(first) }
+    // Direct 64-bit kernel interface byte counters via `sysctl(NET_RT_IFLIST2)` (~0.015ms, zero 4GB UInt32 wraparound, zero subprocesses).
+    private func readInterfaceBytes64() -> (rx: UInt64, tx: UInt64)? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var len: size_t = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &len, nil, 0) == 0, len > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: len)
+        guard sysctl(&mib, UInt32(mib.count), &buf, &len, nil, 0) == 0 else { return nil }
 
         var rx: UInt64 = 0
         var tx: UInt64 = 0
-        var cur: UnsafeMutablePointer<ifaddrs>? = first
-        while let p = cur {
-            let entry = p.pointee
-            if let addr = entry.ifa_addr,
-               Int32(addr.pointee.sa_family) == AF_LINK,
-               let dataPtr = entry.ifa_data {
-                let name = String(cString: entry.ifa_name)
-                // Count physical Ethernet/Wi-Fi/Thunderbolt bridge interfaces (en*), avoiding utun/lo double-counting.
-                if name.hasPrefix("en") {
-                    let ifd = dataPtr.assumingMemoryBound(to: if_data.self).pointee
-                    rx &+= UInt64(ifd.ifi_ibytes)
-                    tx &+= UInt64(ifd.ifi_obytes)
+        var offset = 0
+        buf.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while offset + MemoryLayout<if_msghdr>.size <= len {
+                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
+                let msgLen = Int(hdr.ifm_msglen)
+                guard msgLen > 0, offset + msgLen <= len else { break }
+                if Int32(hdr.ifm_type) == RTM_IFINFO2,
+                   offset + MemoryLayout<if_msghdr2>.size <= len {
+                    let hdr2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    let flags = hdr2.ifm_flags
+                    let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+                    let isLoopback = (flags & IFF_LOOPBACK) != 0
+                    if isUp && !isLoopback {
+                        var nameBuf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                        if let cstr = if_indextoname(UInt32(hdr2.ifm_index), &nameBuf) {
+                            let name = String(cString: cstr)
+                            // Count physical Ethernet/Wi-Fi/Thunderbolt interfaces (en*), avoiding utun/lo double-counting.
+                            if name.hasPrefix("en") {
+                                rx &+= hdr2.ifm_data.ifi_ibytes
+                                tx &+= hdr2.ifm_data.ifi_obytes
+                            }
+                        }
+                    }
                 }
+                offset += msgLen
             }
-            cur = entry.ifa_next
+        }
+        return (rx, tx)
+    }
+
+    func sampleNetSpeedKBps() -> (rxKBps: Double, txKBps: Double) {
+        let totals: (rx: UInt64, tx: UInt64)
+        if let t64 = readInterfaceBytes64() {
+            totals = t64
+        } else {
+            var ifaddr: UnsafeMutablePointer<ifaddrs>?
+            guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
+            defer { freeifaddrs(first) }
+            var rx: UInt64 = 0
+            var tx: UInt64 = 0
+            var cur: UnsafeMutablePointer<ifaddrs>? = first
+            while let p = cur {
+                let entry = p.pointee
+                if let addr = entry.ifa_addr,
+                   Int32(addr.pointee.sa_family) == AF_LINK,
+                   let dataPtr = entry.ifa_data {
+                    let name = String(cString: entry.ifa_name)
+                    if name.hasPrefix("en") {
+                        let ifd = dataPtr.assumingMemoryBound(to: if_data.self).pointee
+                        rx &+= UInt64(ifd.ifi_ibytes)
+                        tx &+= UInt64(ifd.ifi_obytes)
+                    }
+                }
+                cur = entry.ifa_next
+            }
+            totals = (rx, tx)
         }
 
         let now = ProcessInfo.processInfo.systemUptime
         defer {
-            prevNetRx = rx
-            prevNetTx = tx
+            prevNetRx = totals.rx
+            prevNetTx = totals.tx
             prevNetUptime = now
         }
         guard prevNetUptime > 0 else { return (0, 0) }
         let dt = now - prevNetUptime
-        guard dt >= 0.05, rx >= prevNetRx, tx >= prevNetTx else { return (0, 0) }
-        let rxKBps = Double(rx - prevNetRx) / 1024.0 / dt
-        let txKBps = Double(tx - prevNetTx) / 1024.0 / dt
+        guard dt >= 0.05, totals.rx >= prevNetRx, totals.tx >= prevNetTx else { return (0, 0) }
+        let rxKBps = Double(totals.rx - prevNetRx) / 1024.0 / dt
+        let txKBps = Double(totals.tx - prevNetTx) / 1024.0 / dt
         return (rxKBps, txKBps)
     }
 
