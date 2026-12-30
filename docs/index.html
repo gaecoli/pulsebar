@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PulseBar — Native macOS Menu Bar Cockpit</title>
+  <meta name="description" content="Pure-Swift, single-process macOS menu bar monitor for system health, AI usage & quotas, disk space lens, cleaner, and hardware control." />
+  <style>
+    :root { --bg:#f6f8fb; --card:#ffffff; --text:#101828; --muted:#475467; --accent:#0b6bcb; --line:#e4e7ec; --green:#1f7a53; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0c111d; --card:#161b26; --text:#f5f5f6; --muted:#94969c; --accent:#52a9ff; --line:#262d3d; --green:#47cd89; }
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:880px; margin:0 auto; padding:56px 24px 80px; }
+    h1 { font-size:44px; letter-spacing:-0.03em; margin:0 0 12px; }
+    .lead { font-size:18px; color:var(--muted); margin:0 0 28px; max-width:660px; }
+    .badges { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:28px; }
+    .badge { font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--card); border:1px solid var(--line); }
+    .cmd { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; overflow-x:auto; margin:12px 0; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin-top:32px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+    .card h3 { margin:0 0 6px; font-size:15px; }
+    .card p { margin:0; font-size:13.5px; color:var(--muted); }
+    .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:24px; }
+    .m { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; text-align:center; }
+    .m b { display:block; font-size:22px; color:var(--green); }
+    .m span { font-size:12px; color:var(--muted); }
+    a { color:var(--accent); text-decoration:none; }
+    footer { margin-top:48px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:18px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>PulseBar</h1>
+    <p class="lead">A pure-Swift, single-process macOS menu bar cockpit for system health, AI usage &amp; quotas, fast POSIX disk inspection, and hardware control. Zero telemetry. Bilingual (EN / 中文).</p>
+    <div class="badges">
+      <span class="badge">macOS 14+</span>
+      <span class="badge">Pure Swift</span>
+      <span class="badge">0 Background Daemons</span>
+      <span class="badge">100% Local &amp; Private</span>
+      <span class="badge">MIT License</span>
+    </div>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash</div>
+    <div class="cmd">brew install --cask gaecoli/tap/pulsebar</div>
+    <section class="metrics">
+      <div class="m"><b>16 MB</b><span>Memory Footprint</span></div>
+      <div class="m"><b>0.0%</b><span>Idle CPU</span></div>
+      <div class="m"><b>0 leaks</b><span>Verified Clean</span></div>
+      <div class="m"><b>3.6 MB</b><span>Bundle Size</span></div>
+    </section>
+    <section class="grid">
+      <div class="card"><h3>System Overview</h3><p>CPU, memory, disk, network graph, uptime, MacBook battery health &amp; cycles, Top 6 processes.</p></div>
+      <div class="card"><h3>AI Usage &amp; Quotas</h3><p>Claude, Codex, Antigravity, Copilot, Cursor, Gemini CLI, DeepSeek, Muse &amp; OpenCode with daily budget alerts and CSV export.</p></div>
+      <div class="card"><h3>POSIX Disk Lens</h3><p>Streaming directory scanner with breadcrumb navigation, LRU cache, and right-click Open in Terminal / Trash.</p></div>
+      <div class="card"><h3>Hardware Control</h3><p>External display port detection, DDC/CI input switching, dead-pixel test, audio routing &amp; mic lock.</p></div>
+    </section>
+    <footer>
+      <a href="https://github.com/gaecoli/pulsebar">GitHub</a> ·
+      <a href="https://github.com/gaecoli/pulsebar/releases">Releases</a> ·
+      Zero telemetry, zero cloud reporting.
+    </footer>
+  </main>
+</body>
+</html>

@@ -214,8 +214,8 @@ private final class CleanScreenCanvasView: NSView {
         guard showHint else { return }
 
         let label = holdProgress > 0
-            ? String(format: "继续按住 ESC 解锁… %.0f%%", holdProgress * 100)
-            : "清洁模式（键盘已锁定） · 长按 ESC 1.5 秒退出"
+            ? String(format: L("继续按住 ESC 解锁… %.0f%%", "Hold ESC to unlock… %.0f%%"), holdProgress * 100)
+            : L("清洁模式（键盘已锁定） · 长按 ESC 1.5 秒退出", "Clean Mode (Keyboard Locked) · Hold ESC 1.5s to exit")
         let alpha: CGFloat = holdProgress > 0 ? 0.88 : 0.42
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),

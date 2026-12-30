@@ -84,7 +84,7 @@ extension PopoverView {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 6) {
-                            Text("系统健康分")
+                            Text(L("系统健康分", "Health Score"))
                                 .font(.system(size: 13, weight: .semibold))
                             Text(hs.label)
                                 .font(.system(size: 10, weight: .semibold))
@@ -93,7 +93,7 @@ extension PopoverView {
                                 .background(scoreColor.opacity(0.16), in: Capsule())
                                 .foregroundStyle(scoreColor)
                         }
-                        Text(warns == 0 ? "9 项自检全绿 · 内存与存储状态良好 · 0 后台守护" : "发现 \(warns) 项自检告警，建议立即处理")
+                        Text(warns == 0 ? L("9 项自检全绿 · 内存与存储状态良好 · 0 后台守护", "All checks passed · Memory & storage healthy · 0 daemons") : L("发现 \(warns) 项自检告警，建议立即处理", "\(warns) warning(s) detected — review recommended"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
@@ -103,7 +103,7 @@ extension PopoverView {
                     Button {
                         store.refreshMaintenance(force: true)
                     } label: {
-                        Label("全量刷新", systemImage: "arrow.clockwise")
+                        Label(L("全量刷新", "Rescan"), systemImage: "arrow.clockwise")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
@@ -111,14 +111,14 @@ extension PopoverView {
                             .background(Color.white.opacity(0.09), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("重新扫描清理项、项目产物、已装软件与启动项 (⌘R)")
+                    .help(L("重新扫描清理项、项目产物、已装软件与启动项 (⌘R)", "Rescan caches, artifacts, apps, and login items (⌘R)"))
                 }
 
                 HStack(spacing: 6) {
                     Button {
                         store.runOptimize()
                     } label: {
-                        Label(store.isMaintaining ? "优化中…" : "一键优化", systemImage: "wand.and.stars")
+                        Label(store.isMaintaining ? L("优化中…", "Optimizing…") : L("一键优化", "Optimize"), systemImage: "wand.and.stars")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
@@ -128,12 +128,12 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining)
-                    .help("免 sudo 安全优化：清理旧残留 + 刷新 DNS/Surge + QuickLook 缩略图 + 堆内存回收")
+                    .help(L("免 sudo 安全优化：清理旧残留 + 刷新 DNS/Surge + QuickLook 缩略图 + 堆内存回收", "No-sudo optimize: clean stale caches + flush DNS + refresh QuickLook + reclaim memory"))
 
                     Button {
                         store.runSafeClean(includeInstallers: false)
                     } label: {
-                        let txt = safeBytes > 0 ? "清理 \(PulseBarHygiene.fmtBytes(safeBytes))" : "清理缓存"
+                        let txt = safeBytes > 0 ? L("清理 \(PulseBarHygiene.fmtBytes(safeBytes))", "Clean \(PulseBarHygiene.fmtBytes(safeBytes))") : L("清理缓存", "Clean Caches")
                         Label(txt, systemImage: "trash")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
@@ -147,7 +147,7 @@ extension PopoverView {
                     Button {
                         store.runSafeClean(includeInstallers: true)
                     } label: {
-                        let txt = instBytes > 0 ? "清安装包 (\(PulseBarHygiene.fmtBytes(instBytes)))" : "无安装包"
+                        let txt = instBytes > 0 ? L("清安装包 (\(PulseBarHygiene.fmtBytes(instBytes)))", "Installers (\(PulseBarHygiene.fmtBytes(instBytes)))") : L("无安装包", "No Installers")
                         Label(txt, systemImage: "arrow.up.trash")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
@@ -157,12 +157,12 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || instBytes == 0)
-                    .help("将 ~/Downloads/*.{dmg,pkg,iso} 移入废纸篓（闲置已挂载 DMG 会先自动推出）")
+                    .help(L("将 ~/Downloads/*.{dmg,pkg,iso} 移入废纸篓（闲置已挂载 DMG 会先自动推出）", "Move ~/Downloads/*.{dmg,pkg,iso} to Trash (unmounts idle DMGs first)"))
 
                     Button {
                         store.purgeArtifactsAction(store.purgeArtifacts)
                     } label: {
-                        let txt = purgeBytes > 0 ? "清产物 (\(PulseBarHygiene.fmtBytes(purgeBytes)))" : "项目干净"
+                        let txt = purgeBytes > 0 ? L("清产物 (\(PulseBarHygiene.fmtBytes(purgeBytes)))", "Purge (\(PulseBarHygiene.fmtBytes(purgeBytes)))") : L("项目干净", "Projects Clean")
                         Label(txt, systemImage: "shippingbox")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
@@ -172,7 +172,7 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || purgeBytes == 0)
-                    .help("将可重建的项目构建产物移入废纸篓（node_modules / target / .build / dist）")
+                    .help(L("将可重建的项目构建产物移入废纸篓（node_modules / target / .build / dist）", "Move rebuildable build artifacts to Trash (node_modules / target / .build / dist)"))
                 }
             }
         }
@@ -208,11 +208,11 @@ extension PopoverView {
     private var maintenanceDiskAnalyzerCard: some View {
         let home = NSHomeDirectory()
         let quickScopes: [(label: String, path: String)] = [
-            ("主目录", home),
-            ("下载", "\(home)/Downloads"),
-            ("桌面", "\(home)/Desktop"),
-            ("资源库", "\(home)/Library"),
-            ("应用", "/Applications")
+            (L("主目录", "Home"), home),
+            (L("下载", "Downloads"), "\(home)/Downloads"),
+            (L("桌面", "Desktop"), "\(home)/Desktop"),
+            (L("资源库", "Library"), "\(home)/Library"),
+            (L("应用", "Apps"), "/Applications")
         ]
         let rep = store.diskAnalysis
         let curPath = rep?.rootPath ?? home
@@ -226,7 +226,7 @@ extension PopoverView {
                     Image(systemName: "chart.pie.fill")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(DS.Palette.accent)
-                    Text("磁盘空间透视")
+                    Text(L("磁盘空间透视", "Disk Lens"))
                         .font(DS.Typography.sectionTitle)
                     if let rep, rep.totalBytes > 0 {
                         Text("\(PulseBarHygiene.fmtBytes(rep.totalBytes)) · \(rep.elapsedMs)ms")
@@ -244,7 +244,7 @@ extension PopoverView {
                             let parent = (curPath as NSString).deletingLastPathComponent
                             store.scanDiskSpace(path: parent.isEmpty ? home : parent)
                         } label: {
-                            Label("上一级", systemImage: "chevron.left")
+                            Label(L("上一级", "Up"), systemImage: "chevron.left")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(DS.Palette.accent)
                                 .padding(.horizontal, 11)
@@ -265,7 +265,7 @@ extension PopoverView {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("在 Finder 中打开当前目录")
+                    .help(L("在 Finder 中打开当前目录", "Open current folder in Finder"))
                 }
 
                 // Quick-jump scope chips (generous, easy-to-hit pills)
@@ -319,7 +319,7 @@ extension PopoverView {
                 }
 
                 if store.isScanningDisk && (rep?.entries.isEmpty ?? true) {
-                    Text("正在极速扫描目录占用…")
+                    Text(L("正在极速扫描目录占用…", "Scanning directory sizes…"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 10)
@@ -342,8 +342,8 @@ extension PopoverView {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Text(item.isSizing
-                                         ? "正在计算占用…"
-                                         : String(format: "%@ · 占 %.0f%%", item.isDirectory ? "文件夹" : "文件", sharePct))
+                                         ? L("正在计算占用…", "Calculating…")
+                                         : String(format: L("%@ · 占 %.0f%%", "%@ · %.0f%%"), item.isDirectory ? L("文件夹", "Folder") : L("文件", "File"), sharePct))
                                         .font(.system(size: 10))
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
@@ -361,7 +361,7 @@ extension PopoverView {
                                 }
                                 .frame(width: 84, height: 6)
 
-                                Text(item.isSizing ? "计算中…" : (PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : "")))
+                                Text(item.isSizing ? L("计算中…", "Sizing…") : (PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : "")))
                                     .font(.system(size: 11.5, weight: item.isSizing ? .regular : .semibold))
                                     .foregroundStyle(item.isSizing ? .secondary : .primary)
                                     .monospacedDigit()
@@ -388,7 +388,7 @@ extension PopoverView {
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("在 Finder 中定位")
+                                .help(L("在 Finder 中定位", "Reveal in Finder"))
 
                                 if item.canTrash {
                                     Button {
@@ -403,7 +403,7 @@ extension PopoverView {
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(store.isMaintaining)
-                                    .help("移入废纸篓（可随时还原）")
+                                    .help(L("移入废纸篓（可随时还原）", "Move to Trash (reversible)"))
                                 } else {
                                     // Keep fixed trailing slot so progress bars & size columns stay pixel-aligned
                                     Color.clear.frame(width: 26, height: 26)
@@ -433,11 +433,30 @@ extension PopoverView {
                                     store.scanDiskSpace(path: item.path)
                                 }
                             }
+                            .contextMenu {
+                                Button(L("复制路径", "Copy Path")) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(item.path, forType: .string)
+                                    store.showToast(L("已复制路径", "Path copied"))
+                                }
+                                Button(L("在终端中打开", "Open in Terminal")) {
+                                    store.openInTerminal(path: item.path)
+                                }
+                                Button(L("在 Finder 中定位", "Reveal in Finder")) {
+                                    store.revealInFinder(path: item.path)
+                                }
+                                if item.canTrash {
+                                    Divider()
+                                    Button(L("移入废纸篓", "Move to Trash"), role: .destructive) {
+                                        store.trashDiskEntry(item)
+                                    }
+                                }
+                            }
                         }
                     }
                     .animation(.easeOut(duration: 0.14), value: curPath)
                 } else {
-                    maintenanceCheckRow(ok: true, label: "当前目录为空", detail: "无子目录或 ≥16 KB 的文件")
+                    maintenanceCheckRow(ok: true, label: L("当前目录为空", "Empty folder"), detail: L("无子目录或 ≥16 KB 的文件", "No subfolders or files ≥16 KB"))
                 }
             }
         }
@@ -452,11 +471,11 @@ extension PopoverView {
                     Image(systemName: "sparkles")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.accent)
-                    Text("空间清理与分析")
+                    Text(L("空间清理与分析", "Storage Cleaner"))
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     if let rep = store.analyzeReport, rep.whitelistCount > 0 {
-                        Text("白名单 \(rep.whitelistCount)")
+                        Text(L("白名单 \(rep.whitelistCount)", "Protected \(rep.whitelistCount)"))
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -464,9 +483,9 @@ extension PopoverView {
 
                 if let rep = store.analyzeReport {
                     if let err = rep.whitelistError {
-                        maintenanceCheckRow(ok: false, label: "白名单异常", detail: err)
+                        maintenanceCheckRow(ok: false, label: L("白名单异常", "Whitelist error"), detail: err)
                     } else if rep.categories.isEmpty {
-                        maintenanceCheckRow(ok: true, label: "磁盘非常干净", detail: "无超期缓存、安装包或大开发缓存")
+                        maintenanceCheckRow(ok: true, label: L("磁盘非常干净", "Storage is clean"), detail: L("无超期缓存、安装包或大开发缓存", "No stale caches, installers, or dev junk"))
                     } else {
                         VStack(spacing: 4.5) {
                             ForEach(rep.categories, id: \.id) { cat in
@@ -475,7 +494,7 @@ extension PopoverView {
                         }
                     }
                 } else {
-                    Text("正在扫描…")
+                    Text(L("正在扫描…", "Scanning…"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
@@ -486,7 +505,7 @@ extension PopoverView {
 
     private func cleanCategoryRow(_ cat: PulseBarHygiene.AnalyzeCategory) -> some View {
         let sizeStr = PulseBarHygiene.fmtBytes(cat.bytes) + (cat.truncated ? "+" : "")
-        let badge = cat.cleanableByDefault ? "可清" : (cat.id == "installers" ? "安装包" : "参考")
+        let badge = cat.cleanableByDefault ? L("可清", "Safe") : (cat.id == "installers" ? L("安装包", "Installer") : L("参考", "Info"))
         let tint: Color = cat.cleanableByDefault ? .blue : (cat.id == "installers" ? .orange : .secondary)
         return HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 1) {
@@ -501,7 +520,7 @@ extension PopoverView {
                         .background(tint.opacity(0.15), in: Capsule())
                         .foregroundStyle(tint)
                 }
-                Text("\(cat.itemCount) 项 · \(cat.detail)")
+                Text(L("\(cat.itemCount) 项 · \(cat.detail)", "\(cat.itemCount) items · \(cat.detail)"))
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -521,7 +540,7 @@ extension PopoverView {
                         .background(Color.white.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("在 Finder 中打开")
+                .help(L("在 Finder 中打开", "Reveal in Finder"))
             }
         }
         .padding(.horizontal, 7)
@@ -538,16 +557,16 @@ extension PopoverView {
                     Image(systemName: "power.circle")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.success)
-                    Text("开机启动项 · \(store.startupItems.count)")
+                    Text(L("开机启动项 · \(store.startupItems.count)", "Login Items · \(store.startupItems.count)"))
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
-                    Text("可逆开关")
+                    Text(L("可逆开关", "Reversible"))
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }
 
                 if store.startupItems.isEmpty {
-                    maintenanceCheckRow(ok: true, label: "无用户启动项", detail: "~/Library/LaunchAgents 为空")
+                    maintenanceCheckRow(ok: true, label: L("无用户启动项", "No user login items"), detail: L("~/Library/LaunchAgents 为空", "~/Library/LaunchAgents is empty"))
                 } else {
                     VStack(spacing: 4.5) {
                         ForEach(store.startupItems) { item in
@@ -574,12 +593,12 @@ extension PopoverView {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .help("在 Finder 中定位 plist")
+                                .help(L("在 Finder 中定位 plist", "Reveal plist in Finder"))
 
                                 Button {
                                     store.toggleStartupItem(item)
                                 } label: {
-                                    Text(item.enabled ? "禁用" : "启用")
+                                    Text(item.enabled ? L("禁用", "Disable") : L("启用", "Enable"))
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
@@ -611,10 +630,10 @@ extension PopoverView {
                     Image(systemName: "shippingbox.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.indigo)
-                    Text("构建产物清理")
+                    Text(L("构建产物清理", "Build Artifact Purge"))
                         .font(.system(size: 11, weight: .semibold))
                     if total > 0 {
-                        Text("\(items.count) 项 · \(PulseBarHygiene.fmtBytes(total))")
+                        Text(L("\(items.count) 项 · \(PulseBarHygiene.fmtBytes(total))", "\(items.count) items · \(PulseBarHygiene.fmtBytes(total))"))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(DS.Palette.indigo)
                     }
@@ -625,12 +644,12 @@ extension PopoverView {
                 }
 
                 if store.isScanningPurge && items.isEmpty {
-                    Text("正在极速扫描项目构建产物…")
+                    Text(L("正在极速扫描项目构建产物…", "Scanning project build artifacts…"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
                 } else if items.isEmpty {
-                    maintenanceCheckRow(ok: true, label: "代码目录很干净", detail: "未发现 ≥512KB 的可重建构建产物（可在 ~/.config/pulsebar/purge_paths 自定义扫描目录）")
+                    maintenanceCheckRow(ok: true, label: L("代码目录很干净", "Projects are clean"), detail: L("未发现 ≥512KB 的可重建构建产物（可在 ~/.config/pulsebar/purge_paths 自定义扫描目录）", "No rebuildable artifacts ≥512 KB found (customize roots in ~/.config/pulsebar/purge_paths)"))
                 } else {
                     VStack(spacing: 4.5) {
                         ForEach(items.prefix(8)) { art in
@@ -659,12 +678,12 @@ extension PopoverView {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .help("在 Finder 中打开")
+                                .help(L("在 Finder 中打开", "Reveal in Finder"))
 
                                 Button {
                                     store.purgeArtifactsAction([art])
                                 } label: {
-                                    Text("清理")
+                                    Text(L("清理", "Purge"))
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
@@ -710,7 +729,7 @@ extension PopoverView {
                     Image(systemName: "trash.square")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.orange)
-                    Text("已装应用 · \(store.installedAppsForUninstall.count) 个")
+                    Text(L("已装应用 · \(store.installedAppsForUninstall.count) 个", "Installed Apps · \(store.installedAppsForUninstall.count)"))
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     if !removableFiltered.isEmpty {
@@ -723,7 +742,7 @@ extension PopoverView {
                                 }
                             }
                         } label: {
-                            Text(allRemovableSelected ? "取消全选" : "全选")
+                            Text(allRemovableSelected ? L("取消全选", "Deselect All") : L("全选", "Select All"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.blue)
                                 .padding(.horizontal, 7)
@@ -732,7 +751,7 @@ extension PopoverView {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("默认移入废纸篓")
+                    Text(L("默认移入废纸篓", "Moves to Trash"))
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }
@@ -741,7 +760,7 @@ extension PopoverView {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                    TextField("搜索应用名或 Bundle ID…", text: $uninstallSearch)
+                    TextField(L("搜索应用名或 Bundle ID…", "Search app name or bundle ID…"), text: $uninstallSearch)
                         .textFieldStyle(.plain)
                         .font(.system(size: 10.5))
                     if !uninstallSearch.isEmpty {
@@ -764,14 +783,14 @@ extension PopoverView {
                             .font(.system(size: 12))
                             .foregroundStyle(.red)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("已选 \(selectedApps.count) 个应用 · 共 \(PulseBarHygiene.fmtBytes(selectedBytes))")
+                            Text(L("已选 \(selectedApps.count) 个应用 · 共 \(PulseBarHygiene.fmtBytes(selectedBytes))", "\(selectedApps.count) selected · \(PulseBarHygiene.fmtBytes(selectedBytes))"))
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text("连同 \(selectedLeftovers) 项用户残留一并移入废纸篓，可随时还原")
+                            Text(L("连同 \(selectedLeftovers) 项用户残留一并移入废纸篓，可随时还原", "Includes \(selectedLeftovers) leftover items — reversible in Trash"))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
-                        Button("清空") {
+                        Button(L("清空", "Clear")) {
                             withAnimation(.easeOut(duration: 0.12)) {
                                 selectedUninstallAppIDs.removeAll()
                             }
@@ -786,7 +805,7 @@ extension PopoverView {
                             expandedAppID = nil
                             store.uninstallApps(batch, includeLeftovers: true)
                         } label: {
-                            Label(store.isMaintaining ? "卸载中…" : "一键卸载 (\(selectedApps.count))", systemImage: "trash.fill")
+                            Label(store.isMaintaining ? L("卸载中…", "Removing…") : L("一键卸载 (\(selectedApps.count))", "Uninstall (\(selectedApps.count))"), systemImage: "trash.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -806,12 +825,12 @@ extension PopoverView {
                 }
 
                 if store.isScanningApps && store.installedAppsForUninstall.isEmpty {
-                    Text("正在扫描 /Applications 与 8 类用户残留目录…")
+                    Text(L("正在扫描 /Applications 与 8 类用户残留目录…", "Scanning /Applications and leftover directories…"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 8)
                 } else if visibleApps.isEmpty {
-                    Text("未找到匹配应用")
+                    Text(L("未找到匹配应用", "No matching apps"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
@@ -825,7 +844,7 @@ extension PopoverView {
                         Button {
                             withAnimation(.easeOut(duration: 0.14)) { showAllApps.toggle() }
                         } label: {
-                            Text(showAllApps ? "收起应用列表" : "展开全部 \(filtered.count) 个应用")
+                            Text(showAllApps ? L("收起应用列表", "Show fewer") : L("展开全部 \(filtered.count) 个应用", "Show all \(filtered.count) apps"))
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.blue)
                                 .frame(maxWidth: .infinity)
@@ -864,7 +883,7 @@ extension PopoverView {
                 }
                 .buttonStyle(.plain)
                 .disabled(!app.isRemovable)
-                .help(app.isRemovable ? (isSelected ? "取消勾选" : "勾选加入一键卸载") : "系统保护或无删除权限")
+                .help(app.isRemovable ? (isSelected ? L("取消勾选", "Deselect") : L("勾选加入一键卸载", "Select to uninstall")) : L("系统保护或无删除权限", "System-protected or read-only"))
 
                 Image(nsImage: AppIconCache.icon(forPath: app.appPath))
                     .resizable()
@@ -884,7 +903,7 @@ extension PopoverView {
                                 .lineLimit(1)
                         }
                         if app.isRunning {
-                            Text("运行中")
+                            Text(L("运行中", "Running"))
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
@@ -894,8 +913,8 @@ extension PopoverView {
                     }
                     Text(
                         app.leftovers.isEmpty
-                            ? "无用户残留"
-                            : "含 \(app.leftovers.count) 项残留 · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))"
+                            ? L("无用户残留", "No leftovers")
+                            : L("含 \(app.leftovers.count) 项残留 · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))", "\(app.leftovers.count) leftovers · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))")
                     )
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -935,13 +954,13 @@ extension PopoverView {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("在 Finder 定位") { store.revealInFinder(path: app.appPath) }
+                        Button(L("在 Finder 定位", "Reveal in Finder")) { store.revealInFinder(path: app.appPath) }
                             .font(.system(size: 9.5))
                             .buttonStyle(.plain)
                             .foregroundStyle(.blue)
                     }
                     if app.leftovers.isEmpty {
-                        Text("未发现用户目录残留文件")
+                        Text(L("未发现用户目录残留文件", "No leftover user files found"))
                             .font(.system(size: 9.2))
                             .foregroundStyle(.secondary)
                     } else {
@@ -961,7 +980,7 @@ extension PopoverView {
                             }
                         }
                         if app.leftovers.count > 8 {
-                            Text("…以及另外 \(app.leftovers.count - 8) 项残留")
+                            Text(L("…以及另外 \(app.leftovers.count - 8) 项残留", "…and \(app.leftovers.count - 8) more leftovers"))
                                 .font(.system(size: 8.8))
                                 .foregroundStyle(.secondary)
                         }
@@ -971,7 +990,7 @@ extension PopoverView {
                         store.uninstallApp(app, includeLeftovers: true)
                         expandedAppID = nil
                     } label: {
-                        Label(store.isMaintaining ? "卸载中…" : "移入废纸篓（应用 + \(app.leftovers.count) 项残留）", systemImage: "trash")
+                        Label(store.isMaintaining ? L("卸载中…", "Removing…") : L("移入废纸篓（应用 + \(app.leftovers.count) 项残留）", "Move to Trash (app + \(app.leftovers.count) leftovers)"), systemImage: "trash")
                             .font(.system(size: 10, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5.5)
@@ -1008,16 +1027,16 @@ extension PopoverView {
                     Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(warns == 0 ? DS.Palette.success : DS.Palette.warning)
-                    Text(warns == 0 ? "系统自检 · 全部通过 (\(store.doctorLines.count))" : "系统自检 · \(warns) 项告警")
+                    Text(warns == 0 ? L("系统自检 · 全部通过 (\(store.doctorLines.count))", "System Doctor · All Passed (\(store.doctorLines.count))") : L("系统自检 · \(warns) 项告警", "System Doctor · \(warns) Warning(s)"))
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     Button {
                         let text = store.doctorLines.map { "[\($0.ok ? "PASS" : "WARN")] \($0.label): \($0.detail)" }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
-                        store.showToast("自检报告已复制")
+                        store.showToast(L("自检报告已复制", "Doctor report copied"))
                     } label: {
-                        Label("复制报告", systemImage: "doc.on.doc")
+                        Label(L("复制报告", "Copy Report"), systemImage: "doc.on.doc")
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
                     }
@@ -1025,7 +1044,7 @@ extension PopoverView {
                 }
 
                 if store.doctorLines.isEmpty {
-                    Text("正在执行自检…")
+                    Text(L("正在执行自检…", "Running diagnostics…"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 } else {

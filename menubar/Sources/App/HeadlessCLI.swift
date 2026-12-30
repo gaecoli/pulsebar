@@ -37,6 +37,9 @@ enum HeadlessCLI {
         case "report":
             runReport()
             return true
+        case "ai":
+            runAI(exportCSV: args.contains("--csv"), exportMD: args.contains("--md"))
+            return true
         case "once", "--once":
             runOnceJSON()
             return true
@@ -71,6 +74,7 @@ enum HeadlessCLI {
           pulsebar uninstall [list]         List installed apps & detected user leftovers
           pulsebar uninstall <name|id> [--dry-run]  Move app + leftovers to Trash (reversible)
           pulsebar purge [--dry-run] [--all]        Scan/trash rebuildable project artifacts (node_modules, target, .build, dist)
+          pulsebar ai [--csv|--md] Show today's AI usage, estimated cost & quotas (or export CSV/Markdown)
           pulsebar report          Generate 7-day Markdown usage report
           pulsebar once            Print JSON summary snapshot and exit
         """)
@@ -375,6 +379,37 @@ enum HeadlessCLI {
             diskFreeGB: disk?.freeGB ?? 0
         )
         print(md)
+    }
+
+    private static func runAI(exportCSV: Bool, exportMD: Bool) {
+        let ledger = AITokenLedgerService.shared
+        if exportCSV {
+            fputs(ledger.exportUsageCSV(), stdout)
+            return
+        }
+        if exportMD {
+            fputs(ledger.exportUsageMarkdown(), stdout)
+            return
+        }
+        _ = ledger.scanIncremental()
+        let (live, sum) = ledger.buildSnapshots(refreshQuotasAndGeo: true, diskUsedPct: 0, diskFreeGB: 0)
+        print("━━━ AI Usage (\(live.today.date)) ━━━")
+        print(String(format: "Today : %@ tokens · $%.2f (saved $%.2f, cache %.1f%%)",
+                     AITokenLedgerService.fmtTok(live.today.total.total),
+                     live.costToday.todayUSD,
+                     live.costToday.todayCacheSavedUSD,
+                     live.today.cacheHitRatePct))
+        if let quotas = sum.quotas, !quotas.isEmpty {
+            print("\nQuotas:")
+            for q in quotas {
+                let acc = q.account.isEmpty ? q.provider : "\(q.provider) · \(q.account)"
+                var parts: [String] = []
+                if let fh = q.fiveHourUsed { parts.append(String(format: "5h %.0f%%", fh)) }
+                if let wk = q.weeklyUsed { parts.append(String(format: "7d %.0f%%", wk)) }
+                if let bal = q.balanceCNY { parts.append(String(format: "¥%.2f", bal)) }
+                print("  - \(acc): \(parts.isEmpty ? "ok" : parts.joined(separator: " | "))")
+            }
+        }
     }
 
     private static func runOnceJSON() {

@@ -492,7 +492,7 @@ final class AITokenLedgerService {
         "Cache", "Code Cache", "GPUCache", ".user_uploaded", "artifacts", "media", "attachments", "tmp"
     ]
     private static let maxWalkDepth = 5
-    private static let allProviders = ["antigravity", "claude", "codex", "copilot", "deepseek", "muse", "opencode"]
+    private static let allProviders = ["antigravity", "claude", "codex", "copilot", "cursor", "deepseek", "gemini", "muse", "opencode"]
 
     private let home: String
     let cacheDir: URL
@@ -753,9 +753,11 @@ final class AITokenLedgerService {
             ScanTarget(provider: "codex", root: "\(home)/.codex/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "codex", root: "\(home)/.codex/archived_sessions", suffix: ".jsonl"),
             ScanTarget(provider: "copilot", root: "\(home)/.copilot/session-state", suffix: ".jsonl"),
+            ScanTarget(provider: "cursor", root: "\(home)/.cursor/projects", suffix: ".jsonl"),
             ScanTarget(provider: "deepseek", root: "\(home)/.dsh/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "deepseek", root: "\(home)/.local/share/dsh/sessions", suffix: ".jsonl"),
             ScanTarget(provider: "deepseek", root: "\(home)/.deepseek/sessions", suffix: ".jsonl"),
+            ScanTarget(provider: "gemini", root: "\(home)/.gemini/tmp", suffix: ".jsonl"),
             ScanTarget(provider: "muse", root: "\(home)/.local/share/muse/sessions", suffix: ".jsonl")
         ]
     }
@@ -1156,6 +1158,34 @@ final class AITokenLedgerService {
             guard inp > 0 || out > 0 || cr > 0 else { return }
             if let id = rec.id, !id.isEmpty, !fc.markSeenID(id) { return }
             state.addBucket(day: isoDay(rec.timestamp ?? rec.created_at), tool: "deepseek", model: rec.model ?? "deepseek-chat", delta: TokenBucket(input: inp, output: out, cacheRead: cr, events: 1))
+
+        case "cursor", "gemini":
+            guard data.range(of: Data("token".utf8)) != nil || data.range(of: Data("usage".utf8)) != nil else { return }
+            struct GenericEntry: Decodable {
+                struct U: Decodable {
+                    let input_tokens: Int64?
+                    let output_tokens: Int64?
+                    let prompt_tokens: Int64?
+                    let completion_tokens: Int64?
+                    let cached_tokens: Int64?
+                    let cache_read_input_tokens: Int64?
+                }
+                let id: String?
+                let model: String?
+                let timestamp: String?
+                let created_at: String?
+                let usage: U?
+                let usageMetadata: U?
+            }
+            guard let rec = try? dec.decode(GenericEntry.self, from: data),
+                  let u = rec.usage ?? rec.usageMetadata else { return }
+            let inp = (u.input_tokens ?? 0) > 0 ? (u.input_tokens ?? 0) : (u.prompt_tokens ?? 0)
+            let out = (u.output_tokens ?? 0) > 0 ? (u.output_tokens ?? 0) : (u.completion_tokens ?? 0)
+            let cr = (u.cached_tokens ?? 0) > 0 ? (u.cached_tokens ?? 0) : (u.cache_read_input_tokens ?? 0)
+            guard inp > 0 || out > 0 || cr > 0 else { return }
+            if let id = rec.id, !id.isEmpty, !fc.markSeenID(id) { return }
+            let defaultModel = provider == "cursor" ? "cursor-agent" : "gemini-2.5-pro"
+            state.addBucket(day: isoDay(rec.timestamp ?? rec.created_at), tool: provider, model: rec.model ?? defaultModel, delta: TokenBucket(input: inp, output: out, cacheRead: cr, events: 1))
 
         case "muse":
             guard data.range(of: Data("goal_usage_attribution".utf8)) != nil else { return }
@@ -1776,6 +1806,51 @@ final class AITokenLedgerService {
         return md
     }
 
+    /// Exports local AI usage buckets as RFC 4180 CSV (no network, strictly local).
+    func exportUsageCSV() -> String {
+        _ = scanIncremental()
+        lock.lock()
+        let snapshotBuckets = state.buckets
+        lock.unlock()
+
+        var lines: [String] = ["date,tool,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,events,est_usd,cache_saved_usd"]
+        for key in snapshotBuckets.keys.sorted() {
+            guard let b = snapshotBuckets[key] else { continue }
+            let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
+            guard parts.count == 3 else { continue }
+            let (usd, saved) = Self.estimateCost(bucket: b, model: parts[2])
+            let cw = b.cacheWrite ?? 0
+            let safeModel = parts[2].replacingOccurrences(of: "\"", with: "\"\"")
+            lines.append(String(format: "%@,%@,\"%@\",%lld,%lld,%lld,%lld,%lld,%.4f,%.4f",
+                                parts[0], parts[1], safeModel, b.input, b.output, b.cacheRead, cw, b.events, usd, saved))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Exports local AI usage buckets as a compact Markdown table.
+    func exportUsageMarkdown() -> String {
+        _ = scanIncremental()
+        lock.lock()
+        let snapshotBuckets = state.buckets
+        lock.unlock()
+
+        var lines: [String] = [
+            "| Date | Tool | Model | Input | Output | Cache | Events | Est. USD | Saved |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|"
+        ]
+        for key in snapshotBuckets.keys.sorted().reversed() {
+            guard let b = snapshotBuckets[key] else { continue }
+            let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
+            guard parts.count == 3 else { continue }
+            let (usd, saved) = Self.estimateCost(bucket: b, model: parts[2])
+            lines.append(String(format: "| %@ | %@ | `%@` | %@ | %@ | %@ | %lld | $%.2f | $%.2f |",
+                                parts[0], parts[1], parts[2],
+                                Self.fmtTok(b.input), Self.fmtTok(b.output), Self.fmtTok(b.cacheRead),
+                                b.events, usd, saved))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     // MARK: - Helpers
 
     private static func detectPublicIPv6Addresses() -> [String] {
@@ -1829,7 +1904,7 @@ final class AITokenLedgerService {
         return String(ts.prefix(10))
     }
 
-    private static func lookupPricing(_ modelName: String) -> (inp: Double, out: Double, cr: Double, cw: Double) {
+    static func lookupPricing(_ modelName: String) -> (inp: Double, out: Double, cr: Double, cw: Double) {
         let m = modelName.lowercased()
         if m.contains("opus-5") || m.contains("opus-4-5") || m.contains("opus-4.5") {
             return (5.0, 25.0, 0.50, 6.25)
@@ -1839,8 +1914,18 @@ final class AITokenLedgerService {
             return (3.0, 15.0, 0.30, 3.75)
         } else if m.contains("haiku") {
             return (0.80, 4.0, 0.08, 1.0)
+        } else if m.contains("gpt-5") || m.contains("o3") {
+            return (2.0, 10.0, 0.50, 2.0)
+        } else if m.contains("gpt-4o-mini") || m.contains("o4-mini") {
+            return (0.60, 2.40, 0.15, 0.60)
+        } else if m.contains("gpt-4o") || m.contains("gpt-4.1") {
+            return (2.50, 10.0, 1.25, 2.50)
+        } else if m.contains("gemini-2.5-flash") || m.contains("flash-lite") {
+            return (0.30, 2.50, 0.075, 0.30)
         } else if m.contains("gemini") || m.contains("neon") || m.contains("antigravity") {
             return (1.25, 10.0, 0.3125, 1.25)
+        } else if m.contains("deepseek-r1") || m.contains("reasoner") {
+            return (0.55, 2.19, 0.14, 0.55)
         } else if m.contains("deepseek") {
             return (0.27, 1.10, 0.07, 0.27)
         } else {

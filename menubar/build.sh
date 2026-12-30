@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${PULSEBAR_VERSION:-2.2.8}"
+VERSION="${PULSEBAR_VERSION:-2.2.9}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 APP="$DIR/build/PulseBar.app"
@@ -56,18 +56,31 @@ while IFS= read -r f; do
   SWIFT_SOURCES+=("$f")
 done < <(find "$DIR/Sources" -name '*.swift' | sort)
 
-swiftc -O -whole-module-optimization \
-  -parse-as-library \
-  -target arm64-apple-macos14.0 \
-  -Xlinker -dead_strip \
-  -Xlinker -dead_strip_dylibs \
-  -lsqlite3 \
-  -framework Carbon \
-  -framework IOKit \
-  -framework CoreAudio \
-  -framework ServiceManagement \
-  "${SWIFT_SOURCES[@]}" \
-  -o "$BIN"
+compile_arch() {
+  local arch="$1"
+  local out="$2"
+  swiftc -O -whole-module-optimization \
+    -parse-as-library \
+    -target "${arch}-apple-macos14.0" \
+    -Xlinker -dead_strip \
+    -Xlinker -dead_strip_dylibs \
+    -lsqlite3 \
+    -framework Carbon \
+    -framework IOKit \
+    -framework CoreAudio \
+    -framework ServiceManagement \
+    "${SWIFT_SOURCES[@]}" \
+    -o "$out"
+}
+
+if [ "${PULSEBAR_UNIVERSAL:-0}" = "1" ]; then
+  compile_arch "arm64" "$BIN.arm64"
+  compile_arch "x86_64" "$BIN.x86_64"
+  lipo -create "$BIN.arm64" "$BIN.x86_64" -output "$BIN"
+  rm -f "$BIN.arm64" "$BIN.x86_64"
+else
+  compile_arch "arm64" "$BIN"
+fi
 
 strip -x "$BIN" 2>/dev/null || true
 

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build PulseBar app bundle
+        run: make build
+
+      - name: Smoke test headless CLI
+        run: |
+          ./menubar/build/PulseBar.app/Contents/MacOS/PulseBar --help || true
+          ./menubar/build/PulseBar.app/Contents/MacOS/PulseBar startup
+          ./menubar/build/PulseBar.app/Contents/MacOS/PulseBar analyze /tmp
+          ./menubar/build/PulseBar.app/Contents/MacOS/PulseBar purge --dry-run

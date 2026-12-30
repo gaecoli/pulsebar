@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Observation
 import IOKit.pwr_mgt
+import UniformTypeIdentifiers
 
 // MARK: - Single-Process @Observable Store (100% Pure Swift: Zero Background Daemons, Zero IPC, Zero Subprocesses)
 
@@ -46,9 +47,9 @@ final class MonitorStore {
         let days = sec / 86400
         let hours = (sec % 86400) / 3600
         let mins = (sec % 3600) / 60
-        if days > 0 { return "\(days)天 \(hours)小时" }
-        if hours > 0 { return "\(hours)小时 \(mins)分" }
-        return "\(max(1, mins))分钟"
+        if days > 0 { return L("\(days)天 \(hours)小时", "\(days)d \(hours)h") }
+        if hours > 0 { return L("\(hours)小时 \(mins)分", "\(hours)h \(mins)m") }
+        return L("\(max(1, mins))分钟", "\(max(1, mins))m")
     }
 
     // 2. In-process AI Token / Quota / Alert value types (zero JSON marshaling/unmarshaling!)
@@ -91,25 +92,16 @@ final class MonitorStore {
 
     // Zero-I/O real-time system health score (0-100, Mole-inspired)
     var healthScore: (score: Int, label: String) {
-        var s = 100
-        if let mem = nativeMemUsedPct {
-            if mem >= 90 { s -= 20 } else if mem >= 80 { s -= 10 } else if mem >= 70 { s -= 4 }
-        }
-        if let freeGB = finderDiskFreeGB, freeGB > 0 {
-            if freeGB < 15 { s -= 25 } else if freeGB < 40 { s -= 12 } else if freeGB < 80 { s -= 5 }
-        }
-        if let temp = hostSoCTempC {
-            if temp >= 85 { s -= 15 } else if temp >= 72 { s -= 6 }
-        }
         let warns = doctorLines.filter { !$0.ok }.count
-        s -= min(20, warns * 8)
-        if let rep = analyzeReport {
-            let cleanable = rep.safeCleanBytes + rep.installerBytes
-            if cleanable >= 500 * 1024 * 1024 { s -= 8 }
-            else if cleanable >= 100 * 1024 * 1024 { s -= 4 }
-        }
-        let clamped = max(0, min(100, s))
-        let label = clamped >= 85 ? "极佳" : (clamped >= 65 ? "良好" : "建议维护")
+        let cleanable = analyzeReport.map { $0.safeCleanBytes + $0.installerBytes } ?? 0
+        let clamped = AlertPolicy.computeHealthScore(
+            memUsedPct: nativeMemUsedPct,
+            diskFreeGB: finderDiskFreeGB,
+            socTempC: hostSoCTempC,
+            doctorWarnings: warns,
+            cleanableBytes: cleanable
+        )
+        let label = clamped >= 85 ? L("极佳", "Great") : (clamped >= 65 ? L("良好", "Good") : L("建议维护", "Needs care"))
         return (clamped, label)
     }
     var autoGuardedBundleIDs: Set<String> = {
@@ -389,6 +381,33 @@ final class MonitorStore {
                     badgeDirty = true
                 }
             }
+            let prefs = MenuBarPreferences.shared
+            if prefs.thresholdAlertsEnabled {
+                if let c = cpu, c >= prefs.cpuAlertThreshold {
+                    self.postEdgeAlert(
+                        key: "high_cpu",
+                        title: L("PulseBar CPU 告警", "PulseBar High CPU"),
+                        body: L(String(format: "CPU 占用已达 %.0f%%（阈值 %.0f%%）", c, prefs.cpuAlertThreshold),
+                                String(format: "CPU usage reached %.0f%% (threshold %.0f%%)", c, prefs.cpuAlertThreshold))
+                    )
+                }
+                if let m = mem, m.usedPct >= prefs.memAlertThreshold {
+                    self.postEdgeAlert(
+                        key: "high_mem",
+                        title: L("PulseBar 内存告警", "PulseBar High Memory"),
+                        body: L(String(format: "内存占用已达 %.0f%%（阈值 %.0f%%）", m.usedPct, prefs.memAlertThreshold),
+                                String(format: "Memory usage reached %.0f%% (threshold %.0f%%)", m.usedPct, prefs.memAlertThreshold))
+                    )
+                }
+                if let d = disk, d.freeGB > 0 && d.freeGB <= prefs.diskFreeAlertGB {
+                    self.postEdgeAlert(
+                        key: "low_disk",
+                        title: L("PulseBar 磁盘空间告警", "PulseBar Low Disk Space"),
+                        body: L(String(format: "可用空间仅剩 %.1f GB（阈值 %.0f GB）", d.freeGB, prefs.diskFreeAlertGB),
+                                String(format: "Only %.1f GB free (threshold %.0f GB)", d.freeGB, prefs.diskFreeAlertGB))
+                    )
+                }
+            }
             let rxChanged = abs(self.nativeNetRxKBps - net.rxKBps) >= 0.2 || (net.rxKBps < 0.05 && self.nativeNetRxKBps > 0)
             let txChanged = abs(self.nativeNetTxKBps - net.txKBps) >= 0.2 || (net.txKBps < 0.05 && self.nativeNetTxKBps > 0)
             if rxChanged || txChanged {
@@ -409,8 +428,12 @@ final class MonitorStore {
                     if self.hostBatteryCycles != b.cycles { self.hostBatteryCycles = b.cycles }
                     if self.hostBatteryWatts != b.watts { self.hostBatteryWatts = b.watts }
                     if self.hostAdapterWatts != b.adapterWatts { self.hostAdapterWatts = b.adapterWatts }
-                    if b.pct > 0 && b.pct <= 15 && !b.charging {
-                        self.postEdgeAlert(key: "mac_low_bat", title: "PulseBar 电量提醒", body: "Mac 电量仅剩 \(b.pct)%，请及时连接电源")
+                    if MenuBarPreferences.shared.thresholdAlertsEnabled && b.pct > 0 && b.pct <= MenuBarPreferences.shared.batteryAlertPct && !b.charging {
+                        self.postEdgeAlert(
+                            key: "mac_low_bat",
+                            title: L("PulseBar 电量提醒", "PulseBar Low Battery"),
+                            body: L("Mac 电量仅剩 \(b.pct)%，请及时连接电源", "Battery is down to \(b.pct)%. Please plug in.")
+                        )
                     }
                 }
                 if let tC = socTemp, self.hostSoCTempC == nil || abs((self.hostSoCTempC ?? 0) - tC) >= 0.3 {
@@ -478,8 +501,23 @@ final class MonitorStore {
             for q in newSum.quotas ?? [] {
                 if let fh = q.fiveHourUsed, fh >= 90 {
                     let acc = q.account.isEmpty ? q.provider : q.account
-                    self.postEdgeAlert(key: "quota_90_\(acc)", title: "AI 配额触顶预警", body: String(format: "%@ 5h 额度已用 %.0f%%", acc, fh))
+                    self.postEdgeAlert(
+                        key: "quota_90_\(acc)",
+                        title: L("AI 配额触顶预警", "AI Quota Alert"),
+                        body: L(String(format: "%@ 5h 额度已用 %.0f%%", acc, fh),
+                                String(format: "%@ 5h quota at %.0f%%", acc, fh))
+                    )
                 }
+            }
+            let dailyBudget = MenuBarPreferences.shared.aiDailyBudgetUSD
+            let todayUSD = newLive.costToday.todayUSD
+            if AlertPolicy.isOverBudget(todayUSD: todayUSD, dailyBudgetUSD: dailyBudget) {
+                self.postEdgeAlert(
+                    key: "ai_budget_today",
+                    title: L("AI 日预算超额提醒", "AI Daily Budget Alert"),
+                    body: L(String(format: "今日估算花费 $%.2f，已达预算 $%.2f", todayUSD, dailyBudget),
+                            String(format: "Today's estimated spend $%.2f reached budget $%.2f", todayUSD, dailyBudget))
+                )
             }
         }
     }
@@ -650,7 +688,7 @@ final class MonitorStore {
     // Edge-triggered native macOS notification with 6-hour per-key cooldown (never spams!)
     func postEdgeAlert(key: String, title: String, body: String) {
         let now = Date()
-        if let prev = alertedTimestamps[key], now.timeIntervalSince(prev) < 21600 {
+        guard AlertPolicy.shouldFire(key: key, now: now, history: alertedTimestamps) else {
             return
         }
         alertedTimestamps[key] = now
@@ -737,10 +775,10 @@ final class MonitorStore {
             let report = PulseBarDiskAnalyzer.scanDirectory(
                 target,
                 isCancelled: isCancelledCheck,
-                onProgress: { [weak self] partial in
+                onProgress: { partial in
                     guard !isCancelledCheck() else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        self?.diskAnalysis = partial
+                    DispatchQueue.main.async {
+                        MonitorStore.shared.diskAnalysis = partial
                     }
                 }
             )
@@ -921,7 +959,48 @@ final class MonitorStore {
             if FileManager.default.fileExists(atPath: path) {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } else {
-                self.showToast("路径不存在")
+                self.showToast(L("路径不存在", "Path not found"))
+            }
+        }
+    }
+
+    func openInTerminal(path: String) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+            showToast(L("路径不存在", "Path not found"))
+            return
+        }
+        let dirURL = isDir.boolValue ? URL(fileURLWithPath: path) : URL(fileURLWithPath: path).deletingLastPathComponent()
+        let termURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let cfg = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([dirURL], withApplicationAt: termURL, configuration: cfg) { _, err in
+            if err != nil {
+                DispatchQueue.main.async {
+                    self.showToast(L("无法打开终端", "Could not open Terminal"))
+                }
+            }
+        }
+    }
+
+    func exportAIUsageCSV() {
+        let csv = ledger.exportUsageCSV()
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "pulsebar-ai-usage.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.canCreateDirectories = true
+        panel.begin { resp in
+            guard resp == .OK, let url = panel.url else { return }
+            do {
+                try csv.write(to: url, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                DispatchQueue.main.async {
+                    self.showToast(L("已导出 AI 用量 CSV", "Exported AI usage CSV"))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.showToast(L("导出失败", "Export failed"))
+                }
             }
         }
     }

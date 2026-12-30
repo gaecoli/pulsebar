@@ -1,8 +1,17 @@
-.PHONY: all build build-menubar install-menubar clean
+.PHONY: all build build-menubar install-menubar test clean
 
 all: build
 
 build: build-menubar
+
+test:
+	@mkdir -p menubar/build
+	swiftc -parse-as-library \
+		menubar/Sources/Theme/Localization.swift \
+		menubar/Sources/Models/AlertPolicy.swift \
+		tests/run_tests.swift \
+		-o menubar/build/pulsebar-tests
+	./menubar/build/pulsebar-tests
 
 build-menubar:
 	chmod +x ./menubar/build.sh

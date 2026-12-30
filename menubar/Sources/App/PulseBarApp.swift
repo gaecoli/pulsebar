@@ -22,17 +22,68 @@ func makeEagleMenuBarIcon() -> NSImage {
     cachedEagleMenuBarIcon
 }
 
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 @Observable
 final class MenuBarPreferences {
     static let shared = MenuBarPreferences()
 
     private static let hideDockKey = "PulseBarHideDockIcon"
     private static let autoGuardAIKey = "PulseBarAutoGuardAITZ"
+    private static let appearanceKey = "PulseBarAppearance"
     private static let mbCPUKey = "PulseBarMenuShowCPU"
     private static let mbMemKey = "PulseBarMenuShowMem"
     private static let mbDiskKey = "PulseBarMenuShowDisk"
     private static let mbNetKey = "PulseBarMenuShowNet"
+    private static let mbBatteryKey = "PulseBarMenuShowBattery"
     private static let mbTwoLineKey = "PulseBarMenuTwoLine"
+    private static let alertsEnabledKey = "PulseBarThresholdAlertsEnabled"
+    private static let cpuAlertKey = "PulseBarCPUAlertThreshold"
+    private static let memAlertKey = "PulseBarMemAlertThreshold"
+    private static let diskFreeAlertKey = "PulseBarDiskFreeAlertGB"
+    private static let batteryAlertKey = "PulseBarBatteryAlertPct"
+    private static let aiBudgetKey = "PulseBarAIDailyBudgetUSD"
+
+    var language: AppLanguage = Lang.current {
+        didSet {
+            Lang.set(language)
+            AppDelegate.sharedDelegate?.refreshStatusItemBadge()
+        }
+    }
+
+    var appearance: AppAppearance = AppAppearance(rawValue: UserDefaults.standard.string(forKey: appearanceKey) ?? "system") ?? .system {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
+            NSApp.appearance = appearance.nsAppearance
+        }
+    }
+
+    func applyPreset(_ preset: String) {
+        switch preset {
+        case "minimal":
+            showBarCPU = false; showBarMem = false; showBarDisk = false; showBarNet = false; showBarBattery = false
+        case "dev":
+            showBarCPU = true; showBarMem = true; showBarDisk = false; showBarNet = true; showBarBattery = false; barTwoLine = true
+        case "battery":
+            showBarCPU = true; showBarMem = false; showBarDisk = false; showBarNet = false; showBarBattery = true; barTwoLine = false
+        default:
+            break
+        }
+    }
 
     var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled) {
         didSet {
@@ -97,6 +148,52 @@ final class MenuBarPreferences {
         }
     }
 
+    var showBarBattery: Bool = UserDefaults.standard.bool(forKey: mbBatteryKey) {
+        didSet {
+            UserDefaults.standard.set(showBarBattery, forKey: Self.mbBatteryKey)
+            notifyBarChanged()
+        }
+    }
+
+    var thresholdAlertsEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: alertsEnabledKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: alertsEnabledKey)
+    }() {
+        didSet { UserDefaults.standard.set(thresholdAlertsEnabled, forKey: Self.alertsEnabledKey) }
+    }
+
+    var cpuAlertThreshold: Double = {
+        let v = UserDefaults.standard.double(forKey: cpuAlertKey)
+        return v > 0 ? v : 90
+    }() {
+        didSet { UserDefaults.standard.set(cpuAlertThreshold, forKey: Self.cpuAlertKey) }
+    }
+
+    var memAlertThreshold: Double = {
+        let v = UserDefaults.standard.double(forKey: memAlertKey)
+        return v > 0 ? v : 90
+    }() {
+        didSet { UserDefaults.standard.set(memAlertThreshold, forKey: Self.memAlertKey) }
+    }
+
+    var diskFreeAlertGB: Double = {
+        let v = UserDefaults.standard.double(forKey: diskFreeAlertKey)
+        return v > 0 ? v : 15
+    }() {
+        didSet { UserDefaults.standard.set(diskFreeAlertGB, forKey: Self.diskFreeAlertKey) }
+    }
+
+    var batteryAlertPct: Int = {
+        let v = UserDefaults.standard.integer(forKey: batteryAlertKey)
+        return v > 0 ? v : 15
+    }() {
+        didSet { UserDefaults.standard.set(batteryAlertPct, forKey: Self.batteryAlertKey) }
+    }
+
+    var aiDailyBudgetUSD: Double = UserDefaults.standard.double(forKey: aiBudgetKey) {
+        didSet { UserDefaults.standard.set(aiDailyBudgetUSD, forKey: Self.aiBudgetKey) }
+    }
+
     var barTwoLine: Bool = {
         if UserDefaults.standard.object(forKey: mbTwoLineKey) == nil { return true }
         return UserDefaults.standard.bool(forKey: mbTwoLineKey)
@@ -108,7 +205,7 @@ final class MenuBarPreferences {
     }
 
     var anyBarMetricEnabled: Bool {
-        showBarCPU || showBarMem || showBarDisk || showBarNet
+        showBarCPU || showBarMem || showBarDisk || showBarNet || showBarBattery
     }
 
     private func notifyBarChanged() {
@@ -166,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
         NSApp.setActivationPolicy(prefs.hideDockIcon ? .accessory : .regular)
+        NSApp.appearance = prefs.appearance.nsAppearance
         setupStatusItem()
         registerGlobalHotKey()
         registerAIAppLaunchGuardian()
@@ -258,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return String(format: "%.0fK", max(0, kbps))
     }
 
-    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, netRxKBps: Double, netTxKBps: Double) -> NSImage {
+    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, batteryPct: Int, netRxKBps: Double, netTxKBps: Double) -> NSImage {
         let eagle = makeEagleMenuBarIcon()
         let eagleW: CGFloat = 18
         let barH: CGFloat = 22
@@ -280,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if prefs.showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", cpuPct))) }
         if prefs.showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memPct))) }
         if prefs.showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
+        if prefs.showBarBattery && batteryPct >= 0 { sys.append(("B", "BAT", "\(batteryPct)%")) }
         let rxVal = fmtBarSpeed(netRxKBps)
         let txVal = fmtBarSpeed(netTxKBps)
 
@@ -376,7 +475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let btn = statusItem?.button else { return }
         // Fast idle path: if no menu-bar metrics are enabled and MonitorStore hasn't been touched yet, stay 100% pure AppKit!
         if !prefs.anyBarMetricEnabled && !MonitorStore.isInitialized {
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
+            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS · ⌘⇧M")
             btn.attributedTitle = NSAttributedString(string: "")
             btn.image = makeEagleMenuBarIcon()
             return
@@ -385,9 +484,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.menuBarMetricsActive = prefs.anyBarMetricEnabled
 
         if store.hasUpdate, let latest = store.latestVersion {
-            btn.toolTip = "PulseBar · 新版本 v\(latest) 可升级"
+            btn.toolTip = L("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
         } else {
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
+            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS · ⌘⇧M")
         }
 
         let cpuPct = store.nativeCPUUsedPct ?? 0
@@ -399,6 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cpuPct: cpuPct,
             memPct: memPct,
             diskPct: diskPct,
+            batteryPct: store.hostBatteryPct,
             netRxKBps: store.nativeNetRxKBps,
             netTxKBps: store.nativeNetTxKBps
         )

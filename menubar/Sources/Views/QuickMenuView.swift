@@ -10,22 +10,29 @@ struct QuickMenuView: View {
     var onOpenMaintenance: () -> Void
     var onClose: () -> Void
 
-    private let awakeChoices: [(label: String, sec: Int?, badge: String)] = [
-        ("关", -1, ""),
-        ("30m", 1800, "30m"),
-        ("1h", 3600, "1h"),
-        ("2h", 7200, "2h"),
-        ("常亮", nil, "常亮")
-    ]
+    @State private var showThresholdSliders = false
+
+    private var awakeChoices: [(label: String, sec: Int?, badge: String)] {
+        [
+            (L("关", "Off"), -1, ""),
+            ("30m", 1800, "30m"),
+            ("1h", 3600, "1h"),
+            ("2h", 7200, "2h"),
+            (L("常亮", "Always"), nil, "常亮")
+        ]
+    }
 
     var body: some View {
+        // Read prefs.language so SwiftUI re-renders immediately when toggled
+        let _ = prefs.language
+
         ZStack {
             VisualEffectBackdrop(material: .popover, blending: .behindWindow)
                 .ignoresSafeArea()
             DS.Palette.windowScrim
                 .ignoresSafeArea()
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 // Header
                 HStack(spacing: 6) {
                     Image(systemName: "waveform.path.ecg")
@@ -49,10 +56,10 @@ struct QuickMenuView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                            Text("新版本 v\(latest)")
+                            Text(L("新版本 v\(latest)", "Update v\(latest)"))
                                 .font(.system(size: 11, weight: .semibold))
                             Spacer()
-                            Text("一键升级")
+                            Text(L("一键升级", "Upgrade"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -71,23 +78,38 @@ struct QuickMenuView: View {
                 sectionCard {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("状态栏显示")
+                            Text(L("状态栏显示", "Menu Bar Metrics"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             HStack(spacing: 2) {
-                                layoutChip("堆叠", active: prefs.barTwoLine) { prefs.barTwoLine = true }
-                                layoutChip("分栏", active: !prefs.barTwoLine) { prefs.barTwoLine = false }
+                                layoutChip(L("堆叠", "Stack"), active: prefs.barTwoLine) { prefs.barTwoLine = true }
+                                layoutChip(L("分栏", "Inline"), active: !prefs.barTwoLine) { prefs.barTwoLine = false }
                             }
                             .padding(2)
                             .background(Color.primary.opacity(0.08), in: Capsule())
                         }
 
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             metricChip("CPU", isOn: prefs.showBarCPU) { prefs.showBarCPU.toggle() }
-                            metricChip("内存", isOn: prefs.showBarMem) { prefs.showBarMem.toggle() }
-                            metricChip("磁盘", isOn: prefs.showBarDisk) { prefs.showBarDisk.toggle() }
-                            metricChip("网速", isOn: prefs.showBarNet) { prefs.showBarNet.toggle() }
+                            metricChip(L("内存", "MEM"), isOn: prefs.showBarMem) { prefs.showBarMem.toggle() }
+                            metricChip(L("磁盘", "SSD"), isOn: prefs.showBarDisk) { prefs.showBarDisk.toggle() }
+                            metricChip(L("网速", "NET"), isOn: prefs.showBarNet) { prefs.showBarNet.toggle() }
+                            if store.hostBatteryPct >= 0 {
+                                metricChip(L("电池", "BAT"), isOn: prefs.showBarBattery) { prefs.showBarBattery.toggle() }
+                            }
+                        }
+
+                        HStack(spacing: 4) {
+                            Text(L("预设", "Preset"))
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                            layoutChip(L("极简", "Min"), active: !prefs.anyBarMetricEnabled) { prefs.applyPreset("minimal") }
+                            layoutChip(L("开发", "Dev"), active: prefs.showBarCPU && prefs.showBarMem && prefs.showBarNet && !prefs.showBarDisk) { prefs.applyPreset("dev") }
+                            if store.hostBatteryPct >= 0 {
+                                layoutChip(L("续航", "Bat"), active: prefs.showBarCPU && prefs.showBarBattery && !prefs.showBarMem) { prefs.applyPreset("battery") }
+                            }
                         }
                     }
                 }
@@ -96,19 +118,19 @@ struct QuickMenuView: View {
                 sectionCard {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
-                            Text("保持常亮")
+                            Text(L("保持常亮", "Keep Awake"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             if store.keepAwake {
                                 HStack(spacing: 4) {
                                     Circle().fill(Color.orange).frame(width: 5, height: 5)
-                                    Text(store.keepAwakeBadge ?? "持续中")
+                                    Text(store.keepAwakeBadge == "常亮" ? L("常亮", "Active") : (store.keepAwakeBadge ?? L("持续中", "Active")))
                                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(.orange)
                                 }
                             } else {
-                                Text("已关闭")
+                                Text(L("已关闭", "Off"))
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.tertiary)
                             }
@@ -146,19 +168,103 @@ struct QuickMenuView: View {
                     }
                 }
 
-                // 3. System Preferences Card
+                // 3. System Preferences & Alerts Card
                 sectionCard {
                     VStack(spacing: 7) {
-                        toggleRow(icon: "power.circle", tint: DS.Palette.success, title: "开机启动", isOn: $prefs.launchAtLogin)
+                        toggleRow(icon: "power.circle", tint: DS.Palette.success, title: L("开机启动", "Launch at Login"), isOn: $prefs.launchAtLogin)
                         Divider().opacity(0.14)
-                        toggleRow(icon: "globe", tint: .blue, title: "时区自动对齐", isOn: $prefs.autoGuardAITZ)
+                        toggleRow(icon: "bell.badge", tint: DS.Palette.warning, title: L("阈值告警提醒", "Threshold Alerts"), isOn: $prefs.thresholdAlertsEnabled)
+                        if prefs.thresholdAlertsEnabled {
+                            HStack(spacing: 6) {
+                                Text(L("AI 日预算", "AI Daily Budget"))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    prefs.aiDailyBudgetUSD = max(0, prefs.aiDailyBudgetUSD - 5)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                Text(prefs.aiDailyBudgetUSD > 0 ? String(format: "$%.0f", prefs.aiDailyBudgetUSD) : L("关闭", "Off"))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .frame(minWidth: 34)
+                                    .foregroundStyle(prefs.aiDailyBudgetUSD > 0 ? DS.Palette.accent : .secondary)
+                                Button {
+                                    prefs.aiDailyBudgetUSD = min(200, prefs.aiDailyBudgetUSD + 5)
+                                } label: {
+                                    Image(systemName: "plus.circle")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.14)) { showThresholdSliders.toggle() }
+                                } label: {
+                                    Image(systemName: showThresholdSliders ? "chevron.up" : "slider.horizontal.3")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L("自定义告警阈值", "Customize thresholds"))
+                            }
+                            .padding(.leading, 23)
+
+                            if showThresholdSliders {
+                                VStack(spacing: 4) {
+                                    thresholdSliderRow("CPU", value: $prefs.cpuAlertThreshold, range: 60...98, suffix: "%")
+                                    thresholdSliderRow(L("内存", "MEM"), value: $prefs.memAlertThreshold, range: 65...98, suffix: "%")
+                                    thresholdSliderRow(L("磁盘余", "Disk"), value: $prefs.diskFreeAlertGB, range: 5...60, suffix: "G")
+                                }
+                                .padding(.leading, 23)
+                                .padding(.top, 2)
+                            }
+                        }
+                        Divider().opacity(0.14)
+                        toggleRow(icon: "globe", tint: .blue, title: L("时区自动对齐", "Auto TZ Guard"), isOn: $prefs.autoGuardAITZ)
                         Divider().opacity(0.14)
                         toggleRow(
                             icon: "dock.rectangle",
                             tint: DS.Palette.indigo,
-                            title: "程序坞图标",
+                            title: L("程序坞图标", "Show Dock Icon"),
                             isOn: Binding(get: { !prefs.hideDockIcon }, set: { prefs.hideDockIcon = !$0 })
                         )
+                        Divider().opacity(0.14)
+                        HStack(spacing: 7) {
+                            Image(systemName: "circle.lefthalf.filled")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16)
+                            Text(L("外观模式", "Appearance"))
+                                .font(.system(size: 11, weight: .medium))
+                            Spacer()
+                            HStack(spacing: 2) {
+                                layoutChip(L("自动", "Auto"), active: prefs.appearance == .system) { prefs.appearance = .system }
+                                layoutChip(L("浅", "Light"), active: prefs.appearance == .light) { prefs.appearance = .light }
+                                layoutChip(L("深", "Dark"), active: prefs.appearance == .dark) { prefs.appearance = .dark }
+                            }
+                            .padding(2)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                        Divider().opacity(0.14)
+                        HStack(spacing: 7) {
+                            Image(systemName: "character.bubble")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(DS.Palette.teal)
+                                .frame(width: 16)
+                            Text(L("界面语言", "Language"))
+                                .font(.system(size: 11, weight: .medium))
+                            Spacer()
+                            HStack(spacing: 2) {
+                                layoutChip(L("自动", "Auto"), active: prefs.language == .system) { prefs.language = .system }
+                                layoutChip("中", active: prefs.language == .zh) { prefs.language = .zh }
+                                layoutChip("EN", active: prefs.language == .en) { prefs.language = .en }
+                            }
+                            .padding(2)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
                     }
                 }
 
@@ -166,7 +272,7 @@ struct QuickMenuView: View {
                 if let ext = HardwareController.shared.displays.first(where: { !$0.isBuiltIn && !$0.inputSources.isEmpty }) {
                     sectionCard {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("信号源 · \(ext.name)")
+                            Text(L("信号源 · \(ext.name)", "Input · \(ext.name)"))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -175,7 +281,7 @@ struct QuickMenuView: View {
                                     let active = ext.currentInput == src.code
                                     Button {
                                         HardwareController.shared.setInputSource(displayID: ext.id, code: src.code)
-                                        store.showToast("已切换 \(ext.name) 至 \(src.label)")
+                                        store.showToast(L("已切换 \(ext.name) 至 \(src.label)", "Switched \(ext.name) to \(src.label)"))
                                     } label: {
                                         Text(src.label)
                                             .font(.system(size: 9.5, weight: active ? .semibold : .medium))
@@ -197,18 +303,18 @@ struct QuickMenuView: View {
 
                 // 4. Control-Center Style 4-Tile Action Grid (Symmetrical, Zero Wrapping!)
                 HStack(spacing: 6) {
-                    actionTile("面板", icon: "macwindow") {
+                    actionTile(L("面板", "Panel"), icon: "macwindow") {
                         onClose()
                         onOpenMain()
                     }
-                    actionTile("维护", icon: "wrench.and.screwdriver") {
+                    actionTile(L("维护", "Clean"), icon: "wrench.and.screwdriver") {
                         onClose()
                         onOpenMaintenance()
                     }
-                    actionTile("优化", icon: "wand.and.stars") {
+                    actionTile(L("优化", "Optimize"), icon: "wand.and.stars") {
                         store.runOptimize()
                     }
-                    actionTile("清洁", icon: "sparkles") {
+                    actionTile(L("清洁", "Wipe"), icon: "sparkles") {
                         onClose()
                         store.startCleanScreen()
                     }
@@ -220,7 +326,7 @@ struct QuickMenuView: View {
                         onClose()
                         store.checkForUpdates(manual: true)
                     } label: {
-                        Text("检查更新")
+                        Text(L("检查更新", "Check Updates"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -231,7 +337,7 @@ struct QuickMenuView: View {
                     Button {
                         NSApplication.shared.terminate(nil)
                     } label: {
-                        Text("退出")
+                        Text(L("退出", "Quit"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -242,7 +348,7 @@ struct QuickMenuView: View {
             }
             .padding(12)
         }
-        .frame(width: 276)
+        .frame(width: 280)
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
@@ -252,12 +358,27 @@ struct QuickMenuView: View {
     private func sectionCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .padding(.horizontal, 10)
-            .padding(.vertical, 8.5)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(Color.primary.opacity(0.055))
             )
+    }
+
+    private func thresholdSliderRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, suffix: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
+            Slider(value: value, in: range, step: 1)
+                .controlSize(.mini)
+            Text(String(format: "%.0f%@", value.wrappedValue, suffix))
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .trailing)
+        }
     }
 
     private func toggleRow(icon: String, tint: Color, title: String, isOn: Binding<Bool>) -> some View {
@@ -279,7 +400,7 @@ struct QuickMenuView: View {
     private func metricChip(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
+                .font(.system(size: 10, weight: isOn ? .semibold : .medium))
                 .foregroundStyle(isOn ? Color.white : Color.primary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
@@ -297,7 +418,7 @@ struct QuickMenuView: View {
             Text(title)
                 .font(.system(size: 9.5, weight: active ? .semibold : .regular))
                 .foregroundStyle(active ? .primary : .secondary)
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 6.5)
                 .padding(.vertical, 2)
                 .background(active ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
                 .contentShape(Capsule())

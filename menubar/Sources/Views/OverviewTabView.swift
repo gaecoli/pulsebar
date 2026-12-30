@@ -24,7 +24,7 @@ extension PopoverView {
             LiquidGlassCard(padding: 11) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text("系统资源")
+                        Text(L("系统资源", "System Resources"))
                             .font(DS.Typography.sectionTitle)
                         if let tempC = store.hostSoCTempC {
                             let tCol: Color = tempC >= 82 ? DS.Palette.danger : (tempC >= 62 ? DS.Palette.warning : DS.Palette.success)
@@ -44,7 +44,7 @@ extension PopoverView {
                         Button {
                             store.openMaintenanceTab()
                         } label: {
-                            Text("健康 \(hs.score)")
+                            Text(L("健康 \(hs.score)", "Health \(hs.score)"))
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(hCol)
@@ -53,9 +53,9 @@ extension PopoverView {
                                 .background(hCol.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help("系统健康分（点击进入「清理优化」）")
+                        .help(L("系统健康分（点击进入「清理优化」）", "Health score (click to open Cleaner)"))
                         Spacer()
-                        Text(String(format: "%d核 · 负载 %.2f", store.hostCPUCores, store.hostLoad1))
+                        Text(String(format: L("%d核 · 负载 %.2f", "%d cores · load %.2f"), store.hostCPUCores, store.hostLoad1))
                             .font(DS.Typography.meta)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -71,9 +71,9 @@ extension PopoverView {
                         if let w = store.hostBatteryWatts, abs(w) >= 0.2 { parts.append(String(format: "%+.1fW", w)) }
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(parts.joined(separator: " · "), forType: .string)
-                        store.showToast("已复制系统摘要")
+                        store.showToast(L("已复制系统摘要", "Copied system summary"))
                     }
-                    .help("点击复制当前系统摘要")
+                    .help(L("点击复制当前系统摘要", "Copy system summary"))
                     HStack(spacing: 4) {
                         let cpuPct = store.nativeCPUUsedPct ?? 0
                         let memPct = store.nativeMemUsedPct ?? 0
@@ -81,12 +81,12 @@ extension PopoverView {
                         CompactRingGauge(
                             title: "CPU",
                             pct: cpuPct,
-                            sub: String(format: "%d核·%.1f", store.hostCPUCores, store.hostLoad1),
+                            sub: String(format: L("%d核·%.1f", "%dc·%.1f"), store.hostCPUCores, store.hostLoad1),
                             icon: nil,
                             colors: gaugeColors(cpuPct, defaultPair: [DS.Palette.accentSoft, DS.Palette.accent])
                         )
                         CompactRingGauge(
-                            title: "内存",
+                            title: L("内存", "Memory"),
                             pct: memPct,
                             sub: memSub,
                             icon: nil,
@@ -95,7 +95,7 @@ extension PopoverView {
                         let diskPct = store.finderDiskUsedPct ?? 0
                         let diskFree = store.finderDiskFreeGB ?? 0
                         CompactRingGauge(
-                            title: "磁盘",
+                            title: L("磁盘", "Disk"),
                             pct: diskPct,
                             sub: String(format: "%.2f GB", diskFree),
                             icon: nil,
@@ -107,12 +107,12 @@ extension PopoverView {
                                     return w > 0 ? String(format: "+%.1fW", w) : String(format: "%.1fW", w)
                                 }
                                 if let aw = store.hostAdapterWatts, store.hostCharging {
-                                    return "\(aw)W 电源"
+                                    return L("\(aw)W 电源", "\(aw)W AC")
                                 }
-                                return store.hostBatteryHealthPct > 0 ? "健康\(store.hostBatteryHealthPct)%" : (store.hostCharging ? "充电中" : "电池")
+                                return store.hostBatteryHealthPct > 0 ? L("健康\(store.hostBatteryHealthPct)%", "Health \(store.hostBatteryHealthPct)%") : (store.hostCharging ? L("充电中", "Charging") : L("电池", "Battery"))
                             }()
                             CompactRingGauge(
-                                title: "电量",
+                                title: L("电量", "Battery"),
                                 pct: Double(store.hostBatteryPct),
                                 sub: batSub,
                                 icon: store.hostCharging ? "bolt.fill" : nil,
@@ -120,9 +120,9 @@ extension PopoverView {
                             )
                         } else {
                             CompactRingGauge(
-                                title: "电源",
+                                title: L("电源", "Power"),
                                 pct: 100,
-                                sub: "已通电",
+                                sub: L("已通电", "AC Power"),
                                 icon: nil,
                                 colors: [DS.Palette.success.opacity(0.65), DS.Palette.success],
                                 isACPower: true
@@ -137,17 +137,17 @@ extension PopoverView {
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(store.hostBatteryHealthPct >= 80 ? DS.Palette.success : DS.Palette.warning)
                             if store.hostBatteryHealthPct > 0 {
-                                Text("健康度 \(store.hostBatteryHealthPct)%")
+                                Text(L("健康度 \(store.hostBatteryHealthPct)%", "Health \(store.hostBatteryHealthPct)%"))
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                             if store.hostBatteryCycles > 0 {
-                                Text("· 循环 \(store.hostBatteryCycles) 次")
+                                Text(L("· 循环 \(store.hostBatteryCycles) 次", "· \(store.hostBatteryCycles) cycles"))
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             if let aw = store.hostAdapterWatts, store.hostCharging {
-                                Text("\(aw)W 电源")
+                                Text(L("\(aw)W 电源", "\(aw)W AC"))
                                     .font(.system(size: 9.5, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
@@ -168,7 +168,7 @@ extension PopoverView {
                             Image(systemName: "bolt.batteryblock.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(DS.Palette.success)
-                            Text("蓝牙电量")
+                            Text(L("蓝牙电量", "Bluetooth"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -212,7 +212,7 @@ extension PopoverView {
                                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                                 .foregroundStyle(pctCol)
                                         } else {
-                                            Text("已连")
+                                            Text(L("已连", "On"))
                                                 .font(.system(size: 9))
                                                 .foregroundStyle(.secondary)
                                         }
@@ -229,7 +229,7 @@ extension PopoverView {
                     .onTapGesture {
                         store.selectedTab = .devices
                     }
-                    .help("点击进入「外设互联」查看全部外设")
+                    .help(L("点击进入「设备控制」查看全部外设", "Open Devices to view all peripherals"))
                 }
             }
 
@@ -239,7 +239,7 @@ extension PopoverView {
                 let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
+                        Text(hoveredPt != nil ? L("网速 · \(hoveredPt!.timeLabel)", "Network · \(hoveredPt!.timeLabel)") : L("实时网速", "Live Network"))
                             .font(DS.Typography.sectionTitle)
                         Spacer()
                         HStack(spacing: 10) {
@@ -358,7 +358,7 @@ extension PopoverView {
                         Divider().opacity(0.2)
                     }
                     HStack(spacing: 4) {
-                        Text("高占用进程")
+                        Text(L("高占用进程", "Top Processes"))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -386,7 +386,7 @@ extension PopoverView {
                             procSort = .mem
                         } label: {
                             HStack(spacing: 2.5) {
-                                Text("内存")
+                                Text(L("内存", "MEM"))
                                 if procSort == .mem {
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 7.5, weight: .bold))
@@ -403,7 +403,7 @@ extension PopoverView {
                         .buttonStyle(.plain)
                     }
                     if displayProcs.isEmpty {
-                        Text("采集中…")
+                        Text(L("采集中…", "Sampling…"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 2)
@@ -421,7 +421,7 @@ extension PopoverView {
                                     .frame(width: 52, alignment: .trailing)
                                 if isHov {
                                     if isProt {
-                                        Label("保护", systemImage: "lock.fill")
+                                        Label(L("保护", "Guard"), systemImage: "lock.fill")
                                             .font(.system(size: 9, weight: .medium))
                                             .foregroundStyle(.secondary)
                                             .frame(width: 52, alignment: .trailing)
@@ -429,7 +429,7 @@ extension PopoverView {
                                         Button {
                                             store.stopProcess(pid: pid, name: p.name)
                                         } label: {
-                                            Text("停止")
+                                            Text(L("停止", "Stop"))
                                                 .font(.system(size: 9.5, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 8)
@@ -457,24 +457,24 @@ extension PopoverView {
                             }
                             .contextMenu {
                                 if let pid = p.pid {
-                                    Button("复制 PID (\(pid))") {
+                                    Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString("\(pid)", forType: .string)
-                                        store.showToast("已复制 PID \(pid)")
+                                        store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
                                     }
                                     if let path = MachMetricsService.processPath(pid: pid) {
-                                        Button("显示在访达") {
+                                        Button(L("显示在访达", "Reveal in Finder")) {
                                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                                         }
-                                        Button("复制路径") {
+                                        Button(L("复制路径", "Copy Path")) {
                                             NSPasteboard.general.clearContents()
                                             NSPasteboard.general.setString(path, forType: .string)
-                                            store.showToast("已复制进程路径")
+                                            store.showToast(L("已复制进程路径", "Copied path"))
                                         }
                                     }
                                     if !isProt {
                                         Divider()
-                                        Button("停止 \(p.name)", role: .destructive) {
+                                        Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
                                             store.stopProcess(pid: pid, name: p.name)
                                         }
                                     }
@@ -498,7 +498,7 @@ extension PopoverView {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.accent)
-                    Text("环境隔离")
+                    Text(L("环境隔离", "Timezone Guard"))
                         .font(DS.Typography.sectionTitle)
                         .foregroundStyle(.primary)
                     Spacer()
@@ -515,13 +515,13 @@ extension PopoverView {
                     .padding(.vertical, 2.5)
                     .background(DS.Palette.accent.opacity(0.09), in: Capsule())
                     .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.20), lineWidth: 0.6))
-                    .help("当前 AI 出口区域：\(info.tz)")
+                    .help(L("当前 AI 出口区域：\(info.tz)", "Current AI egress timezone: \(info.tz)"))
                 }
                 HStack(spacing: 6) {
-                    isolatedTerminalMenu(label: "隔离启动")
+                    isolatedTerminalMenu(label: L("隔离启动", "Launch Isolated"))
 
                     Button(action: { store.launchIsolatedChrome() }) {
-                        Label("隔离浏览器", systemImage: "safari")
+                        Label(L("隔离浏览器", "Isolated Browser"), systemImage: "safari")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
@@ -533,10 +533,10 @@ extension PopoverView {
                     .buttonStyle(.plain)
                 }
                 HStack(spacing: 5) {
-                    quickMiniBtn("清 DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
-                    quickMiniBtn("清洁", icon: "sparkles") { store.startCleanScreen() }
-                    quickMiniBtn("维护", icon: "wrench.and.screwdriver") { store.openMaintenanceTab() }
-                    quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }
+                    quickMiniBtn(L("清 DNS", "Flush DNS"), icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
+                    quickMiniBtn(L("清洁", "Wipe"), icon: "sparkles") { store.startCleanScreen() }
+                    quickMiniBtn(L("维护", "Clean"), icon: "wrench.and.screwdriver") { store.openMaintenanceTab() }
+                    quickMiniBtn(L("息屏", "Lock"), icon: "lock") { store.sleepDisplay() }
                 }
             }
         }
@@ -547,7 +547,7 @@ extension PopoverView {
         let terms = store.availableTerminals
         return Menu {
             if !apps.isEmpty {
-                Section("自动对齐应用") {
+                Section(L("自动对齐应用", "Auto-Guard Apps")) {
                     ForEach(apps) { app in
                         let checked = store.isAppAutoGuarded(app.bundleID)
                         Button {
@@ -563,7 +563,7 @@ extension PopoverView {
                 }
             }
             if !terms.isEmpty {
-                Section("打开隔离终端") {
+                Section(L("打开隔离终端", "Isolated Terminals")) {
                     ForEach(terms) { t in
                         Button(t.name) {
                             store.launchIsolatedTerminal(appID: t.id)

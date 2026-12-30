@@ -13,13 +13,13 @@ final class DeadPixelTestController {
     }
 
     fileprivate static let patterns: [TestPattern] = [
-        TestPattern(name: "纯黑", hint: "检测亮点 / 漏光", color: .black, isGrid: false),
-        TestPattern(name: "纯白", hint: "检测暗点 / 坏点 / 偏色", color: .white, isGrid: false),
-        TestPattern(name: "纯红", hint: "检测红色子像素", color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), isGrid: false),
-        TestPattern(name: "纯绿", hint: "检测绿色子像素", color: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), isGrid: false),
-        TestPattern(name: "纯蓝", hint: "检测蓝色子像素", color: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), isGrid: false),
-        TestPattern(name: "50% 灰阶", hint: "检测均匀度 / 残影", color: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1), isGrid: false),
-        TestPattern(name: "校准网格", hint: "检测边缘与清晰度", color: .black, isGrid: true),
+        TestPattern(name: L("纯黑", "Black"), hint: L("检测亮点 / 漏光", "Bright pixels / bleed"), color: .black, isGrid: false),
+        TestPattern(name: L("纯白", "White"), hint: L("检测暗点 / 坏点 / 偏色", "Dark pixels / tint"), color: .white, isGrid: false),
+        TestPattern(name: L("纯红", "Red"), hint: L("检测红色子像素", "Red subpixels"), color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), isGrid: false),
+        TestPattern(name: L("纯绿", "Green"), hint: L("检测绿色子像素", "Green subpixels"), color: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), isGrid: false),
+        TestPattern(name: L("纯蓝", "Blue"), hint: L("检测蓝色子像素", "Blue subpixels"), color: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), isGrid: false),
+        TestPattern(name: L("50% 灰阶", "50% Gray"), hint: L("检测均匀度 / 残影", "Uniformity / burn-in"), color: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1), isGrid: false),
+        TestPattern(name: L("校准网格", "Grid"), hint: L("检测边缘与清晰度", "Edges & sharpness"), color: .black, isGrid: true),
     ]
 
     private var window: DeadPixelWindow?
@@ -139,7 +139,10 @@ private final class DeadPixelCanvasView: NSView {
         }
 
         if showHUD {
-            let text = "\(idx + 1)/\(DeadPixelTestController.patterns.count)  \(p.name)（\(p.hint)）  ·  左键/空格切换  ·  右键/ESC 退出"
+            let text = L(
+                "\(idx + 1)/\(DeadPixelTestController.patterns.count)  \(p.name)（\(p.hint)）  ·  左键/空格切换  ·  右键/ESC 退出",
+                "\(idx + 1)/\(DeadPixelTestController.patterns.count)  \(p.name) (\(p.hint))  ·  Click/Space next  ·  Right-click/ESC exit"
+            )
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
                 .foregroundColor: NSColor.white

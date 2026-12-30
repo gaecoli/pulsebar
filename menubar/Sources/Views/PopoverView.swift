@@ -11,6 +11,17 @@ enum MonitorTab: String, CaseIterable {
     case startup = "系统体检"
     case devices = "设备控制"
 
+    var title: String {
+        switch self {
+        case .overview: return L("概览", "Overview")
+        case .ai: return L("AI 用量", "AI Usage")
+        case .clean: return L("空间清理", "Cleaner")
+        case .uninstall: return L("应用卸载", "Uninstall")
+        case .startup: return L("系统体检", "Health")
+        case .devices: return L("设备控制", "Devices")
+        }
+    }
+
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
@@ -32,6 +43,15 @@ enum TokenRange: String, CaseIterable {
     case d7 = "7天"
     case d30 = "30天"
     case all = "累计"
+
+    var title: String {
+        switch self {
+        case .today: return L("今日", "Today")
+        case .d7: return L("7天", "7d")
+        case .d30: return L("30天", "30d")
+        case .all: return L("累计", "All")
+        }
+    }
 }
 
 enum ProcSort {
@@ -56,6 +76,7 @@ struct PopoverView: View {
     @Namespace var tabNS
 
     var body: some View {
+        let _ = MenuBarPreferences.shared.language
         ZStack(alignment: .bottom) {
             VisualEffectBackdrop(material: .hudWindow, blending: .behindWindow)
                 .ignoresSafeArea()
@@ -76,7 +97,7 @@ struct PopoverView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: store.isUpdating ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
                                     .font(.system(size: 11, weight: .bold))
-                                Text(store.isUpdating ? "正在升级 v\(latest)…" : "新版本 v\(latest) · 一键升级")
+                                Text(store.isUpdating ? L("正在升级 v\(latest)…", "Upgrading to v\(latest)…") : L("新版本 v\(latest) · 一键升级", "Update v\(latest) · Upgrade"))
                                     .font(.system(size: 11, weight: .semibold))
                                 Spacer()
                                 Text("v\(store.currentVersion) → v\(latest)")
@@ -162,7 +183,7 @@ struct PopoverView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                     for bt in hw.btBatteries {
                         if let p = bt.percent, p > 0 && p <= 15 {
-                            store.postEdgeAlert(key: "bt_low_\(bt.id)", title: "蓝牙配件低电量", body: "\(bt.name) 电量仅剩 \(p)%")
+                            store.postEdgeAlert(key: "bt_low_\(bt.id)", title: L("蓝牙配件低电量", "Low Bluetooth Battery"), body: L("\(bt.name) 电量仅剩 \(p)%", "\(bt.name) battery is at \(p)%"))
                         }
                     }
                 }
@@ -211,14 +232,14 @@ struct PopoverView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
-                Text("\(hs.score)分")
+                Text(L("\(hs.score)分", "\(hs.score)"))
                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
                     .foregroundStyle(hCol)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background(hCol.opacity(0.16), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false)
-                    .help("系统健康分：\(hs.score)（\(hs.label)）")
+                    .help(L("系统健康分：\(hs.score)（\(hs.label)）", "Health score: \(hs.score) (\(hs.label))"))
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
@@ -245,7 +266,7 @@ struct PopoverView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                                 .frame(width: 16)
                                 .foregroundStyle(isSelected ? DS.Palette.accent : .secondary)
-                            Text(t.rawValue)
+                            Text(t.title)
                                 .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             Spacer(minLength: 2)
                             if let b = badgeText {
@@ -285,7 +306,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Button(action: { store.checkForUpdates(manual: true) }) {
                     HStack(spacing: 5) {
-                        Label(store.hasUpdate ? "有新版本 v\(store.latestVersion ?? "")" : "检查更新", systemImage: "arrow.down.circle")
+                        Label(store.hasUpdate ? L("有新版本 v\(store.latestVersion ?? "")", "Update v\(store.latestVersion ?? "")") : L("检查更新", "Check Updates"), systemImage: "arrow.down.circle")
                             .font(.system(size: 11, weight: store.hasUpdate ? .semibold : .medium))
                         if store.hasUpdate {
                             Circle().fill(DS.Palette.accent).frame(width: 6, height: 6)
@@ -302,7 +323,7 @@ struct PopoverView: View {
                         .foregroundStyle(.secondary.opacity(0.75))
                         .lineLimit(1)
                     Spacer()
-                    Button("退出") { NSApplication.shared.terminate(nil) }
+                    Button(L("退出", "Quit")) { NSApplication.shared.terminate(nil) }
                         .font(.system(size: 10.5))
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
@@ -325,7 +346,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.hostDeviceLabel)
                     .font(.system(size: 13, weight: .semibold))
-                Text("\(presenceText) · 已运行 \(store.hostUptimeText)")
+                Text(L("\(presenceText) · 已运行 \(store.hostUptimeText)", "\(presenceText) · Up \(store.hostUptimeText)"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
@@ -342,33 +363,33 @@ struct PopoverView: View {
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(DS.Palette.warning)
                     }
-                    Text(store.cameraInUse && store.micInUse ? "音画中" : (store.cameraInUse ? "摄像头" : "麦克风"))
+                    Text(store.cameraInUse && store.micInUse ? L("音画中", "Cam+Mic") : (store.cameraInUse ? L("摄像头", "Camera") : L("麦克风", "Mic")))
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(store.cameraInUse ? DS.Palette.success : DS.Palette.warning)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
-                .help(store.cameraInUse && store.micInUse ? "摄像头与麦克风使用中" : (store.cameraInUse ? "摄像头使用中" : "麦克风使用中"))
+                .help(store.cameraInUse && store.micInUse ? L("摄像头与麦克风使用中", "Camera and microphone in use") : (store.cameraInUse ? L("摄像头使用中", "Camera in use") : L("麦克风使用中", "Microphone in use")))
             }
             // Keep-awake coffee duration menu (single click picks duration or turns off)
             Menu {
-                Button("常亮") { store.startKeepAwake(seconds: nil, label: "常亮") }
+                Button(L("常亮", "Indefinitely")) { store.startKeepAwake(seconds: nil, label: "常亮") }
                 Divider()
-                Button("30 分钟") { store.startKeepAwake(seconds: 1800, label: "30m") }
-                Button("1 小时") { store.startKeepAwake(seconds: 3600, label: "1h") }
-                Button("2 小时") { store.startKeepAwake(seconds: 7200, label: "2h") }
-                Button("4 小时") { store.startKeepAwake(seconds: 14400, label: "4h") }
+                Button(L("30 分钟", "30 min")) { store.startKeepAwake(seconds: 1800, label: "30m") }
+                Button(L("1 小时", "1 hour")) { store.startKeepAwake(seconds: 3600, label: "1h") }
+                Button(L("2 小时", "2 hours")) { store.startKeepAwake(seconds: 7200, label: "2h") }
+                Button(L("4 小时", "4 hours")) { store.startKeepAwake(seconds: 14400, label: "4h") }
                 if store.keepAwake {
                     Divider()
-                    Button("停止常亮") { store.stopKeepAwake() }
+                    Button(L("停止常亮", "Turn Off")) { store.stopKeepAwake() }
                 }
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
                         .font(.system(size: 11, weight: .semibold))
                     if let badge = store.keepAwakeBadge {
-                        Text(badge)
+                        Text(badge == "常亮" ? L("常亮", "ON") : badge)
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     }
                 }
@@ -382,12 +403,12 @@ struct PopoverView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(store.keepAwake ? "常亮中 (\(store.keepAwakeBadge ?? "持续"))" : "保持常亮")
+            .help(store.keepAwake ? L("常亮中 (\(store.keepAwakeBadge ?? "持续"))", "Keeping awake (\(store.keepAwakeBadge ?? "on"))") : L("保持常亮", "Keep awake"))
 
             // Pin window toggle (keep open on outside click)
             Button(action: {
                 store.pinWindow.toggle()
-                store.showToast(store.pinWindow ? "窗口已固定（点外部不关闭）" : "已取消固定")
+                store.showToast(store.pinWindow ? L("窗口已固定（点外部不关闭）", "Window pinned") : L("已取消固定", "Window unpinned"))
             }) {
                 Image(systemName: store.pinWindow ? "pin.fill" : "pin")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -398,7 +419,7 @@ struct PopoverView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(store.pinWindow ? "窗口已固定（点击取消）" : "固定窗口（点外部不关闭）")
+            .help(store.pinWindow ? L("窗口已固定（点击取消）", "Unpin window") : L("固定窗口（点外部不关闭）", "Pin window"))
 
             // Manual refresh
             Button(action: {
@@ -416,7 +437,7 @@ struct PopoverView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("刷新")
+            .help(L("刷新", "Refresh"))
 
             if let onClose {
                 Button(action: onClose) {
@@ -428,7 +449,7 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("收起 (⌘⇧M)")
+                .help(L("收起 (⌘⇧M)", "Close (⌘⇧M)"))
             }
         }
     }
@@ -573,10 +594,10 @@ struct PopoverView: View {
 
     var presenceText: String {
         switch store.hostPresence {
-        case "active": return "在线"
-        case "working": return "后台运行"
-        case "idle": return "闲置"
-        default: return "离开"
+        case "active": return L("在线", "Active")
+        case "working": return L("后台运行", "Background")
+        case "idle": return L("闲置", "Idle")
+        default: return L("离开", "Away")
         }
     }
 

@@ -13,16 +13,16 @@ extension PopoverView {
                             Image(systemName: hw.hasExternalDisplay ? "display.2" : "sun.max.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.orange)
-                            Text("显示器")
+                            Text(L("显示器", "Displays"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
                         Button {
                             hw.refreshOnOpen(forceCapabilities: true)
-                            store.showToast("硬件已重检")
+                            store.showToast(L("硬件已重检", "Hardware rescanned"))
                         } label: {
-                            Label("重检", systemImage: "arrow.clockwise")
+                            Label(L("重检", "Rescan"), systemImage: "arrow.clockwise")
                                 .font(.system(size: 10, weight: .medium))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
@@ -32,7 +32,7 @@ extension PopoverView {
                     }
 
                     if hw.displays.isEmpty {
-                        Text("未检测到可控显示器")
+                        Text(L("未检测到可控显示器", "No controllable displays detected"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
@@ -75,7 +75,7 @@ extension PopoverView {
                                         onClose?()
                                         hw.startDeadPixelTest(displayID: disp.id)
                                     } label: {
-                                        Label("坏点", systemImage: "checkerboard.rectangle")
+                                        Label(L("坏点", "Pixels"), systemImage: "checkerboard.rectangle")
                                             .font(.system(size: 9, weight: .semibold))
                                             .foregroundStyle(.primary)
                                             .padding(.horizontal, 6)
@@ -83,7 +83,7 @@ extension PopoverView {
                                             .background(Color.primary.opacity(0.08), in: Capsule())
                                     }
                                     .buttonStyle(.plain)
-                                    .help("在「\(disp.name)」全屏启动坏点与均匀度检测（左键/空格切换，ESC/右键退出）")
+                                    .help(L("在「\(disp.name)」全屏启动坏点与均匀度检测（左键/空格切换，ESC/右键退出）", "Run dead-pixel test on \(disp.name) (Click/Space next, ESC/Right-click exit)"))
                                     Text("\(Int(round(disp.brightness * 100)))%")
                                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                                         .frame(width: 34, alignment: .trailing)
@@ -100,7 +100,7 @@ extension PopoverView {
                                 // Dynamically discovered DDC/CI Input Sources (VCP 0x60) — never hardcoded!
                                 if !disp.inputSources.isEmpty {
                                     HStack(spacing: 4) {
-                                        Text("信号源")
+                                        Text(L("信号源", "Input"))
                                             .font(.system(size: 9, weight: .medium))
                                             .foregroundStyle(.secondary)
                                             .frame(width: 34, alignment: .leading)
@@ -110,7 +110,7 @@ extension PopoverView {
                                                     let active = disp.currentInput == src.code
                                                     Button {
                                                         hw.setInputSource(displayID: disp.id, code: src.code)
-                                                        store.showToast("已切换 \(disp.name) 至 \(src.label)")
+                                                        store.showToast(L("已切换 \(disp.name) 至 \(src.label)", "Switched \(disp.name) to \(src.label)"))
                                                     } label: {
                                                         Text(src.label)
                                                             .font(.system(size: 9.5, weight: active ? .bold : .medium))
@@ -130,7 +130,7 @@ extension PopoverView {
                                 // Dynamically discovered DDC/CI Display Modes (VCP 0xDC / 0x14) — never hardcoded!
                                 if !disp.displayModes.isEmpty {
                                     HStack(spacing: 4) {
-                                        Text("模式")
+                                        Text(L("模式", "Preset"))
                                             .font(.system(size: 9, weight: .medium))
                                             .foregroundStyle(.secondary)
                                             .frame(width: 34, alignment: .leading)
@@ -140,7 +140,7 @@ extension PopoverView {
                                                     let active = disp.currentDisplayMode == m.code
                                                     Button {
                                                         hw.setDisplayMode(displayID: disp.id, vcp: disp.displayModeVCP, code: m.code)
-                                                        store.showToast("\(disp.name) 已切至 \(m.label)模式")
+                                                        store.showToast(L("\(disp.name) 已切至 \(m.label)模式", "Switched \(disp.name) to \(m.label)"))
                                                     } label: {
                                                         Text(m.label)
                                                             .font(.system(size: 9.5, weight: active ? .bold : .medium))
@@ -162,7 +162,7 @@ extension PopoverView {
 
                         let curBri = hw.displays.first?.brightness ?? 0.5
                         HStack(spacing: 5) {
-                            ForEach([("深夜", 0.15), ("微光", 0.35), ("舒适", 0.55), ("办公", 0.75), ("全亮", 1.0)], id: \.0) { label, val in
+                            ForEach([(L("深夜", "Night"), 0.15), (L("微光", "Dim"), 0.35), (L("舒适", "Cozy"), 0.55), (L("办公", "Work"), 0.75), (L("全亮", "Max"), 1.0)], id: \.0) { label, val in
                                 let isActive = abs(curBri - val) <= 0.06
                                 Button {
                                     hw.syncAllDisplays(to: val)
@@ -202,18 +202,18 @@ extension PopoverView {
                             Image(systemName: "speaker.wave.2.fill")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.blue)
-                            Text("音频")
+                            Text(L("音频", "Audio"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
-                        Text("\(hw.audioOutputs.count) 个")
+                        Text(L("\(hw.audioOutputs.count) 个", "\(hw.audioOutputs.count)"))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
 
                     if hw.audioOutputs.isEmpty {
-                        Text("未检测到音频输出设备")
+                        Text(L("未检测到音频输出设备", "No audio output devices"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
@@ -223,7 +223,7 @@ extension PopoverView {
                                     HStack(spacing: 7) {
                                         Button {
                                             hw.setDefaultAudioOutput(dev.id)
-                                            store.showToast("音频已切至 \(dev.name)")
+                                            store.showToast(L("音频已切至 \(dev.name)", "Switched audio to \(dev.name)"))
                                         } label: {
                                             HStack(spacing: 7) {
                                                 Image(systemName: dev.isDefault ? "checkmark.circle.fill" : "circle")
@@ -250,14 +250,14 @@ extension PopoverView {
                                                     .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
-                                            .help(dev.isMuted ? "取消静音" : "静音")
+                                            .help(dev.isMuted ? L("取消静音", "Unmute") : L("静音", "Mute"))
 
-                                            Text(dev.isMuted ? "静音" : "\(Int(round(dev.volume * 100)))%")
+                                            Text(dev.isMuted ? L("静音", "Muted") : "\(Int(round(dev.volume * 100)))%")
                                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                                 .foregroundStyle(dev.isMuted ? Color.orange : Color.primary)
                                                 .frame(width: 32, alignment: .trailing)
                                         } else {
-                                            Text("固定")
+                                            Text(L("固定", "Fixed"))
                                                 .font(.system(size: 9, weight: .medium))
                                                 .foregroundStyle(.tertiary)
                                         }
@@ -289,21 +289,21 @@ extension PopoverView {
                                 Image(systemName: "mic.badge.xmark")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(hw.lockedInputName != nil ? DS.Palette.success : Color.secondary)
-                                Text("锁定输入麦")
+                                Text(L("锁定输入麦", "Lock Input Mic"))
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                    .help("防止蓝牙耳机切至低音质通话模式")
+                                    .help(L("防止蓝牙耳机切至低音质通话模式", "Prevent Bluetooth headphones from dropping to low-quality call mode"))
                                 Spacer()
                                 Menu {
-                                    Button("系统默认") {
+                                    Button(L("系统默认", "System Default")) {
                                         hw.setLockedAudioInput(nil)
-                                        store.showToast("已恢复默认麦克风")
+                                        store.showToast(L("已恢复默认麦克风", "Restored default microphone"))
                                     }
                                     Divider()
                                     ForEach(hw.audioInputs) { inp in
                                         Button {
                                             hw.setLockedAudioInput(inp)
-                                            store.showToast("已锁定输入麦：\(inp.name)")
+                                            store.showToast(L("已锁定输入麦：\(inp.name)", "Locked mic: \(inp.name)"))
                                         } label: {
                                             if hw.lockedInputName == inp.name {
                                                 Label(inp.name, systemImage: "checkmark")
@@ -313,7 +313,7 @@ extension PopoverView {
                                         }
                                     }
                                 } label: {
-                                    Text(hw.lockedInputName ?? "默认")
+                                    Text(hw.lockedInputName ?? L("默认", "Default"))
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(hw.lockedInputName != nil ? DS.Palette.success : Color.primary)
                                         .lineLimit(1)
@@ -337,7 +337,7 @@ extension PopoverView {
                             Image(systemName: "dot.radiowaves.right")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(DS.Palette.success)
-                            Text("蓝牙")
+                            Text(L("蓝牙", "Bluetooth"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
                         }
@@ -348,10 +348,10 @@ extension PopoverView {
                                 return (String(format: "%.1f°C", tC), col)
                             }
                             switch hw.thermalState {
-                            case .fair: return ("温热", DS.Palette.warning)
-                            case .serious: return ("偏热", DS.Palette.warning)
-                            case .critical: return ("过热", DS.Palette.danger)
-                            default: return ("正常", DS.Palette.success)
+                            case .fair: return (L("温热", "Fair"), DS.Palette.warning)
+                            case .serious: return (L("偏热", "Warm"), DS.Palette.warning)
+                            case .critical: return (L("过热", "Hot"), DS.Palette.danger)
+                            default: return (L("正常", "Normal"), DS.Palette.success)
                             }
                         }()
                         Label(tLbl, systemImage: "thermometer.medium")
@@ -363,7 +363,7 @@ extension PopoverView {
                     }
 
                     if hw.btBatteries.isEmpty {
-                        Text("未连接设备")
+                        Text(L("未连接设备", "No connected devices"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     } else {
@@ -418,7 +418,7 @@ extension PopoverView {
                                             .foregroundStyle(pct <= 20 ? pctColor : .primary)
                                             .frame(width: 34, alignment: .trailing)
                                     } else {
-                                        Text("已连接")
+                                        Text(L("已连接", "Connected"))
                                             .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundStyle(DS.Palette.success)
                                             .padding(.horizontal, 6)
