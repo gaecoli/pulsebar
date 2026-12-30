@@ -309,18 +309,34 @@ struct PopoverView: View {
             Divider().opacity(0.18)
 
             VStack(alignment: .leading, spacing: 6) {
-                Button(action: { store.checkForUpdates(manual: true) }) {
-                    HStack(spacing: 5) {
-                        Label(store.hasUpdate ? L("有新版本 v\(store.latestVersion ?? "")", "Update v\(store.latestVersion ?? "")") : L("检查更新", "Check Updates"), systemImage: "arrow.down.circle")
-                            .font(.system(size: 11, weight: store.hasUpdate ? .semibold : .medium))
-                        if store.hasUpdate {
-                            Circle().fill(DS.Palette.accent).frame(width: 6, height: 6)
+                HStack(spacing: 6) {
+                    Button(action: { store.checkForUpdates(manual: true) }) {
+                        HStack(spacing: 5) {
+                            Label(store.hasUpdate ? L("有新版本 v\(store.latestVersion ?? "")", "Update v\(store.latestVersion ?? "")") : L("检查更新", "Check Updates"), systemImage: "arrow.down.circle")
+                                .font(.system(size: 11, weight: store.hasUpdate ? .semibold : .medium))
+                                .lineLimit(1)
+                            if store.hasUpdate {
+                                Circle().fill(DS.Palette.accent).frame(width: 6, height: 6)
+                            }
                         }
-                        Spacer(minLength: 0)
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
+
+                    Spacer(minLength: 0)
+
+                    Button(action: {
+                        if let url = URL(string: "https://github.com/gaecoli/pulsebar") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
 
                 HStack {
                     let hk = MenuBarPreferences.shared.hotKeyPreset
