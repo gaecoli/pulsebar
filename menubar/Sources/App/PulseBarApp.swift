@@ -459,6 +459,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
+    private static let systemAlertOwners: Set<String> = [
+        "UserNotificationCenter",
+        "CoreServicesUIAgent",
+        "SecurityAgent",
+        "universalAccessAuthWarn",
+        "NotificationCenter"
+    ]
+
+    // Detect clicks on macOS system permission/TCC dialogs (e.g. Bluetooth / Local Network Allow)
+    // so approving a system prompt keeps the PulseBar panel open instead of dismissing it.
+    private func isClickInSystemPermissionDialog(_ appKitPoint: NSPoint) -> Bool {
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? (NSScreen.main?.frame.maxY ?? 0)
+        guard primaryMaxY > 0 else { return false }
+        let cgPt = CGPoint(x: appKitPoint.x, y: primaryMaxY - appKitPoint.y)
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.contains(cgPt) else { continue }
+            if let owner = info[kCGWindowOwnerName as String] as? String {
+                return Self.systemAlertOwners.contains(owner)
+            }
+            return false
+        }
+        return false
+    }
+
     private func installOutsideClickMonitor() {
         if let mon = outsideClickMonitor {
             NSEvent.removeMonitor(mon)
@@ -474,6 +503,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let qp = self.quickPanel, qp.isVisible, qp.frame.contains(loc) { return }
             if let mp = self.panel, mp.isVisible, mp.frame.contains(loc) { return }
+            if self.isClickInSystemPermissionDialog(loc) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                    guard let self, let mp = self.panel, mp.isVisible else { return }
+                    mp.makeKeyAndOrderFront(nil)
+                    if MonitorStore.shared.selectedTab == .devices {
+                        HardwareController.shared.refreshOnOpen()
+                    }
+                }
+                return
+            }
             self.hideQuickMenu()
             self.hidePanel()
         }
