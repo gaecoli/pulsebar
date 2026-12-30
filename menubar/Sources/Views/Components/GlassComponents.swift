@@ -128,36 +128,4 @@ struct CompactRingGauge: View {
     }
 }
 
-struct ScrollBrightnessModifier: ViewModifier {
-    var onScroll: (Double) -> Void
-    @State private var monitor: Any?
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { inside in
-                if inside {
-                    if monitor == nil {
-                        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-                            let dy = Double(event.scrollingDeltaY)
-                            if abs(dy) > 0.1 {
-                                onScroll(event.hasPreciseScrollingDeltas ? dy * 0.5 : dy * 2.5)
-                                return nil
-                            }
-                            return event
-                        }
-                    }
-                } else {
-                    removeMonitor()
-                }
-            }
-            .onDisappear { removeMonitor() }
-    }
-
-    private func removeMonitor() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-    }
-}
 

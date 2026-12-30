@@ -80,13 +80,6 @@ extension PopoverView {
                                     in: 0.05...1.0
                                 )
                                 .controlSize(.small)
-                                .help("支持滚轮微调亮度")
-                                .modifier(ScrollBrightnessModifier { delta in
-                                    let step = max(-0.08, min(0.08, delta * 0.01))
-                                    if abs(step) > 0.001 {
-                                        hw.setBrightness(displayID: disp.id, value: disp.brightness + step)
-                                    }
-                                })
 
                                 // Dynamically discovered DDC/CI Input Sources (VCP 0x60) — never hardcoded!
                                 if !disp.inputSources.isEmpty {
@@ -263,13 +256,6 @@ extension PopoverView {
                                             in: 0.0...1.0
                                         )
                                         .controlSize(.mini)
-                                        .help("支持滚轮微调音量")
-                                        .modifier(ScrollBrightnessModifier { delta in
-                                            let step = max(-0.08, min(0.08, delta * 0.01))
-                                            if abs(step) > 0.001 {
-                                                hw.setAudioOutputVolume(dev.id, volume: dev.volume + step)
-                                            }
-                                        })
                                     }
                                 }
                                 .padding(.horizontal, 8)
