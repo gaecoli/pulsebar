@@ -1447,75 +1447,96 @@ final class AITokenLedgerService {
         ]
         guard let orcaBin = orcaCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: orcaBin)
-        proc.arguments = ["account", "list", "--json"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-
-        guard (try? proc.run()) != nil else { return }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0, !data.isEmpty else { return }
+        let (code, out) = PulseBarSystemOps.runProcess(path: orcaBin, args: ["account", "list", "--json"], mergeStderr: false)
+        guard code == 0, let data = out.data(using: .utf8), !data.isEmpty else { return }
 
         struct OrcaResp: Decodable {
+            struct SavedAcc: Decodable {
+                let id: String?
+                let email: String?
+                let name: String?
+            }
+            struct AccGroup: Decodable {
+                let accounts: [SavedAcc]?
+                let activeAccountId: String?
+            }
+            struct Win: Decodable { let usedPercent: Double?; let resetsAt: Int64? }
+            struct Bucket: Decodable { let name: String?; let usedPercent: Double?; let resetsAt: Int64? }
+            struct GenericRL: Decodable {
+                struct Meta: Decodable { struct Acc: Decodable { let id: String?; let email: String? }; let account: Acc? }
+                struct PB: Decodable {
+                    struct Ent: Decodable { let currencyCode: String?; let total: Double? }
+                    let entries: [Ent]?
+                }
+                let provider: String?
+                let status: String?
+                let planType: String?
+                let session: Win?
+                let weekly: Win?
+                let buckets: [Bucket]?
+                let prepaidBalance: PB?
+                let usageMetadata: Meta?
+            }
             struct Res: Decodable {
                 struct RL: Decodable {
                     struct AgyAcc: Decodable {
                         struct R: Decodable {
-                            struct Win: Decodable { let usedPercent: Double?; let resetsAt: Int64? }
                             let status: String?
                             let session: Win?
                             let weekly: Win?
+                            let buckets: [Bucket]?
                         }
                         let email: String?
                         let active: Bool?
                         let rateLimits: R?
                     }
-                    struct CopilotDTO: Decodable {
-                        struct B: Decodable { let name: String?; let usedPercent: Double?; let resetsAt: Int64? }
-                        struct Meta: Decodable { struct Acc: Decodable { let id: String? }; let account: Acc? }
-                        let status: String?
-                        let planType: String?
-                        let buckets: [B]?
-                        let usageMetadata: Meta?
-                    }
-                    struct DeepSeekDTO: Decodable {
-                        struct PB: Decodable {
-                            struct Ent: Decodable { let currencyCode: String?; let total: Double? }
-                            let entries: [Ent]?
-                        }
-                        let status: String?
-                        let prepaidBalance: PB?
-                    }
                     let antigravityAccounts: [AgyAcc]?
-                    let copilot: CopilotDTO?
-                    let deepseek: DeepSeekDTO?
+                    let claude: GenericRL?
+                    let codex: GenericRL?
+                    let gemini: GenericRL?
+                    let opencodeGo: GenericRL?
+                    let kimi: GenericRL?
+                    let minimax: GenericRL?
+                    let grok: GenericRL?
+                    let copilot: GenericRL?
+                    let deepseek: GenericRL?
                 }
                 let rateLimits: RL?
+                let antigravity: AccGroup?
+                let claude: AccGroup?
+                let codex: AccGroup?
+                let opencode: AccGroup?
+                let muse: AccGroup?
+                let devin: AccGroup?
             }
             let result: Res?
         }
 
         guard let parsed = try? JSONDecoder().decode(OrcaResp.self, from: data),
-              let rl = parsed.result?.rateLimits else { return }
+              let res = parsed.result else { return }
+        let rl = res.rateLimits
 
         let now = Date()
         var list: [QuotaInfo] = []
+        var seenKey = Set<String>()
 
         lock.lock()
-        for a in rl.antigravityAccounts ?? [] {
+        for a in rl?.antigravityAccounts ?? [] {
+            let accName = a.email ?? ""
             let st = (a.active == true ? "active:" : "") + (a.rateLimits?.status ?? "ok")
+            var bm: [String: Double] = [:]
+            for b in a.rateLimits?.buckets ?? [] {
+                if let n = b.name, let u = b.usedPercent { bm[n] = u }
+            }
             var q = QuotaInfo(
                 provider: "antigravity",
-                account: a.email ?? "",
+                account: accName,
                 status: st,
                 fiveHourUsed: a.rateLimits?.session?.usedPercent,
                 fiveHourReset: a.rateLimits?.session?.resetsAt,
                 weeklyUsed: a.rateLimits?.weekly?.usedPercent,
-                weeklyReset: a.rateLimits?.weekly?.resetsAt
+                weeklyReset: a.rateLimits?.weekly?.resetsAt,
+                buckets: bm.isEmpty ? nil : bm
             )
             if let used = q.fiveHourUsed, used > 0 && used < 100 {
                 let key = "antigravity|\(q.account)"
@@ -1542,20 +1563,73 @@ final class AITokenLedgerService {
                     }
                 }
             }
+            seenKey.insert("antigravity|\(accName.lowercased())")
             list.append(q)
         }
 
-        if let cp = rl.copilot, cp.status == "ok" {
-            var bm: [String: Double] = [:]
-            var rst: Int64?
-            for b in cp.buckets ?? [] {
-                if let n = b.name, let u = b.usedPercent { bm[n] = u }
-                if let r = b.resetsAt, r > 0 { rst = r }
-            }
-            list.append(QuotaInfo(provider: "copilot", account: cp.usageMetadata?.account?.id ?? "", planType: cp.planType, status: "ok", weeklyReset: rst, buckets: bm))
+        // Include ALL other signed-in Antigravity accounts (even if rate limits haven't been read yet!)
+        let activeAgyID = res.antigravity?.activeAccountId
+        for acc in res.antigravity?.accounts ?? [] {
+            let accName = acc.email ?? acc.name ?? acc.id ?? ""
+            guard !accName.isEmpty, seenKey.insert("antigravity|\(accName.lowercased())").inserted else { continue }
+            let isAct = (activeAgyID != nil && acc.id == activeAgyID)
+            list.append(QuotaInfo(provider: "antigravity", account: accName, status: isAct ? "active:signed-in" : "signed-in"))
         }
 
-        if let ds = rl.deepseek, ds.status == "ok",
+        // Generic rate-limit providers (Claude, Codex, Gemini, OpenCode, Kimi, MiniMax, Grok, Copilot)
+        let genericProviders: [(String, OrcaResp.GenericRL?)] = [
+            ("claude", rl?.claude),
+            ("codex", rl?.codex),
+            ("gemini", rl?.gemini),
+            ("opencode", rl?.opencodeGo),
+            ("kimi", rl?.kimi),
+            ("minimax", rl?.minimax),
+            ("grok", rl?.grok),
+            ("copilot", rl?.copilot)
+        ]
+        for (name, dto) in genericProviders {
+            guard let dto else { continue }
+            let hasData = dto.session != nil || dto.weekly != nil || !(dto.buckets ?? []).isEmpty || dto.prepaidBalance != nil
+            guard dto.status == "ok" || hasData else { continue }
+            var bm: [String: Double] = [:]
+            var rst: Int64? = dto.weekly?.resetsAt
+            for b in dto.buckets ?? [] {
+                if let n = b.name, let u = b.usedPercent { bm[n] = u }
+                if rst == nil, let r = b.resetsAt, r > 0 { rst = r }
+            }
+            let acc = dto.usageMetadata?.account?.email ?? dto.usageMetadata?.account?.id ?? ""
+            seenKey.insert("\(name)|\(acc.lowercased())")
+            list.append(QuotaInfo(
+                provider: name,
+                account: acc,
+                planType: dto.planType,
+                status: dto.status ?? "ok",
+                fiveHourUsed: dto.session?.usedPercent,
+                fiveHourReset: dto.session?.resetsAt,
+                weeklyUsed: dto.weekly?.usedPercent,
+                weeklyReset: rst,
+                buckets: bm.isEmpty ? nil : bm
+            ))
+        }
+
+        // Any other signed-in managed accounts across Claude/Codex/OpenCode/Muse/Devin
+        let savedGroups: [(String, OrcaResp.AccGroup?)] = [
+            ("claude", res.claude),
+            ("codex", res.codex),
+            ("opencode", res.opencode),
+            ("muse", res.muse),
+            ("devin", res.devin)
+        ]
+        for (prov, grp) in savedGroups {
+            for acc in grp?.accounts ?? [] {
+                let accName = acc.email ?? acc.name ?? acc.id ?? ""
+                guard !accName.isEmpty, seenKey.insert("\(prov)|\(accName.lowercased())").inserted else { continue }
+                let isAct = (grp?.activeAccountId != nil && acc.id == grp?.activeAccountId)
+                list.append(QuotaInfo(provider: prov, account: accName, status: isAct ? "active:signed-in" : "signed-in"))
+            }
+        }
+
+        if let ds = rl?.deepseek, ds.status == "ok",
            let cny = ds.prepaidBalance?.entries?.first(where: { $0.currencyCode == "CNY" })?.total {
             let (st, s7) = recordBalanceLocked(provider: "deepseek", balCNY: cny, now: now)
             list.append(QuotaInfo(provider: "deepseek", account: "prepaid-api", status: "ok", balanceCNY: cny, spentTodayCNY: st, spent7dCNY: s7))

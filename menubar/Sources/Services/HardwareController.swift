@@ -785,23 +785,26 @@ final class HardwareController {
             }
         }
 
-        // 0b. On-demand lazy dlopen IOBluetoothDevice (keeps IOBluetooth.framework completely out of idle Real Memory!)
-        _ = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
-        if let cls = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
-           cls.responds(to: NSSelectorFromString("pairedDevices")),
-           let paired = cls.perform(NSSelectorFromString("pairedDevices"))?.takeUnretainedValue() as? [NSObject] {
-            for dev in paired where Self.readIOBTBool(dev, "isConnected") {
-                guard let name = (dev.value(forKey: "name") as? String), !name.isEmpty else { continue }
-                let norm = Self.normBTKey(name)
-                let single = Self.readIOBTByte(dev, "batteryPercentSingle")
-                let combined = Self.readIOBTByte(dev, "batteryPercentCombined")
-                let left = Self.readIOBTByte(dev, "batteryPercentLeft")
-                let right = Self.readIOBTByte(dev, "batteryPercentRight")
-                let pct = single ?? combined ?? ([left, right].compactMap { $0 }.min())
-                if let p = pct {
-                    batteryByName[norm] = p
+        // 0b. Opt-in legacy IOBluetoothDevice scan only: IOKit + IOPS + SPBluetoothDataType already cover
+        // keyboards, mice, AirPods & speakers with ZERO macOS Bluetooth TCC permission prompts!
+        if UserDefaults.standard.bool(forKey: "PulseBarEnableLegacyIOBluetooth") {
+            _ = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
+            if let cls = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
+               cls.responds(to: NSSelectorFromString("pairedDevices")),
+               let paired = cls.perform(NSSelectorFromString("pairedDevices"))?.takeUnretainedValue() as? [NSObject] {
+                for dev in paired where Self.readIOBTBool(dev, "isConnected") {
+                    guard let name = (dev.value(forKey: "name") as? String), !name.isEmpty else { continue }
+                    let norm = Self.normBTKey(name)
+                    let single = Self.readIOBTByte(dev, "batteryPercentSingle")
+                    let combined = Self.readIOBTByte(dev, "batteryPercentCombined")
+                    let left = Self.readIOBTByte(dev, "batteryPercentLeft")
+                    let right = Self.readIOBTByte(dev, "batteryPercentRight")
+                    let pct = single ?? combined ?? ([left, right].compactMap { $0 }.min())
+                    if let p = pct {
+                        batteryByName[norm] = p
+                    }
+                    hidDevices.append((name, Self.inferBTKind(name: name, minorType: "", usage: 0), pct))
                 }
-                hidDevices.append((name, Self.inferBTKind(name: name, minorType: "", usage: 0), pct))
             }
         }
 

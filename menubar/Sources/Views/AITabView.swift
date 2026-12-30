@@ -158,7 +158,7 @@ extension PopoverView {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                ForEach(items.prefix(5)) { m in
+                ForEach(items) { m in
                     VStack(alignment: .leading, spacing: 3.5) {
                         HStack(spacing: 6) {
                             Text(m.model).font(.system(size: 11, weight: .semibold)).lineLimit(1)
@@ -204,50 +204,80 @@ extension PopoverView {
             if !quotas.isEmpty {
                 LiquidGlassCard {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("配额余额").font(.system(size: 11.5, weight: .semibold))
+                        HStack {
+                            Text("已登录账号与配额").font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            Text("\(quotas.count) 个")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(quotas) { q in
-                            if let bal = q.balanceCNY {
-                                HStack {
-                                    Text("\(q.provider.capitalized) 余额").font(.system(size: 11, weight: .medium))
-                                    Spacer()
-                                    if let st = q.spentTodayCNY {
-                                        Text(String(format: "今日-¥%.2f", st))
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(String(format: "¥%.2f", bal))
-                                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(bal < 5 ? DS.Palette.danger : DS.Palette.success)
-                                }
-                            } else if q.fiveHourUsed != nil || q.weeklyUsed != nil {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(q.account.isEmpty ? q.provider.capitalized : q.account)
-                                            .font(.system(size: 11))
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text(String(format: "5h %.0f%% · 7d %.0f%%", q.fiveHourUsed ?? 0, q.weeklyUsed ?? 0))
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    ProgressView(value: min((q.fiveHourUsed ?? 0) / 100.0, 1.0))
-                                        .tint((q.fiveHourUsed ?? 0) >= 80 ? DS.Palette.danger : DS.Palette.accent)
-                                }
-                            } else if let buckets = q.buckets, !buckets.isEmpty {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(q.account.isEmpty ? q.provider.capitalized : q.account)
-                                        .font(.system(size: 11, weight: .medium))
+                            let isActive = q.status.hasPrefix("active:")
+                            let displayName = q.account.isEmpty ? q.provider.capitalized : q.account
+                            VStack(alignment: .leading, spacing: 3.5) {
+                                HStack(spacing: 5) {
+                                    Text(q.provider.capitalized)
+                                        .font(.system(size: 8.8, weight: .semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.cyan.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.blue)
+                                    Text(displayName)
+                                        .font(.system(size: 10.5, weight: .medium))
                                         .lineLimit(1)
+                                    if isActive {
+                                        Text("使用中")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(.green)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if let bal = q.balanceCNY {
+                                        if let st = q.spentTodayCNY {
+                                            Text(String(format: "今日-¥%.2f", st))
+                                                .font(.system(size: 9.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(String(format: "¥%.2f", bal))
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(bal < 5 ? DS.Palette.danger : DS.Palette.success)
+                                    } else if q.fiveHourUsed != nil || q.weeklyUsed != nil {
+                                        Text(String(format: "5h %.0f%% · 7d %.0f%%", q.fiveHourUsed ?? 0, q.weeklyUsed ?? 0))
+                                            .font(.system(size: 9.8, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    } else if (q.buckets ?? [:]).isEmpty {
+                                        Text("已登录 · 待刷新")
+                                            .font(.system(size: 9.2))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                if let fh = q.fiveHourUsed {
+                                    ProgressView(value: min(max(fh / 100.0, 0), 1.0))
+                                        .tint(fh >= 80 ? DS.Palette.danger : DS.Palette.accent)
+                                }
+
+                                if let buckets = q.buckets, !buckets.isEmpty {
                                     ForEach(buckets.sorted(by: { $0.key < $1.key }), id: \.key) { k, v in
                                         HStack(spacing: 6) {
-                                            Text(k).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary)
+                                            Text(k)
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
                                             ProgressView(value: min(max(v / 100.0, 0), 1))
                                                 .tint(v >= 80 ? DS.Palette.danger : DS.Palette.accent)
-                                            Text(String(format: "%.0f%%", v)).font(.system(size: 9.5, design: .monospaced)).frame(width: 30, alignment: .trailing)
+                                                .frame(width: 68)
+                                            Text(String(format: "%.0f%%", v))
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .frame(width: 28, alignment: .trailing)
                                         }
                                     }
                                 }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }

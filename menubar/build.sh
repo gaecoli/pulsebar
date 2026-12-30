@@ -75,7 +75,16 @@ swiftc -O -whole-module-optimization \
 
 strip -x "$BIN" 2>/dev/null || true
 
-# 4. Ad-hoc sign single-binary bundle cleanly
-codesign --force --deep --sign - "$APP" 2>/dev/null || true
+# 4. Sign with a stable certificate when available (preserves macOS TCC permissions across rebuilds), else ad-hoc
+SIGN_ID="${PULSEBAR_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"((Developer ID Application|Apple Development|PulseBar Local Dev)[^"]*)".*/\1/p' | head -n 1 || true)
+fi
+if [ -n "$SIGN_ID" ]; then
+  codesign --force --deep --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --deep --sign - "$APP" 2>/dev/null || true
+  echo "Signed with identity: $SIGN_ID"
+else
+  codesign --force --deep --sign - "$APP" 2>/dev/null || true
+fi
 
 echo "Built Single-Process Native App: $APP (Binary $(du -sh "$BIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"
