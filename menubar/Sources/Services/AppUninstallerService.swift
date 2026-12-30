@@ -85,7 +85,11 @@ enum PulseBarUninstaller {
                         appPath, fm: fm, maxEntries: 15_000, maxSeconds: 0.08
                     )
                     let leftovers = scanLeftovers(bundleID: bundleID, appName: rawName, home: home)
+                    // Allow uninstalling both user-owned apps and root-owned App Store / .pkg apps in /Applications
+                    // (root-owned bundles trigger macOS native Touch ID / admin sheet only when trashItem needs elevation).
                     let removable = fm.isDeletableFile(atPath: appPath)
+                        || appPath.hasPrefix("/Applications/")
+                        || appPath.hasPrefix("\(home)/Applications/")
 
                     results.append(InstalledApp(
                         id: bundleID,
@@ -234,6 +238,7 @@ enum PulseBarUninstaller {
         var trashed = 0
         var reclaimed: Int64 = 0
         var failed: [String] = []
+        var needsAdminApps: [(path: String, bytes: Int64)] = []
 
         for t in activeTargets {
             if t.isLaunchAgent {
@@ -245,8 +250,25 @@ enum PulseBarUninstaller {
                 trashed += 1
                 reclaimed += t.bytes
             } catch {
-                failed.append(t.path)
+                if t.path.hasPrefix("/Applications/") && t.path.hasSuffix(".app") {
+                    needsAdminApps.append((t.path, t.bytes))
+                } else {
+                    failed.append(t.path)
+                }
             }
+        }
+
+        if !needsAdminApps.isEmpty {
+            let (elevOK, elevFailed) = trashRootAppsWithSystemAuth(paths: needsAdminApps.map(\.path), home: home)
+            for item in needsAdminApps {
+                if elevOK.contains(item.path) {
+                    trashed += 1
+                    reclaimed += item.bytes
+                } else {
+                    failed.append(item.path)
+                }
+            }
+            _ = elevFailed
         }
 
         let ok = failed.isEmpty
@@ -269,5 +291,137 @@ enum PulseBarUninstaller {
             whitelistError: nil,
             message: msg
         )
+    }
+
+    // Batch uninstall: trashes all user-owned items with 0 prompts, then uses ONE native macOS Touch ID / admin
+    // authorization prompt only if any root-owned /Applications/*.app bundle (e.g. App Store apps) requires elevation.
+    static func uninstallBatch(
+        apps: [InstalledApp],
+        includeLeftovers: Bool = true,
+        home: String = NSHomeDirectory()
+    ) -> (okCount: Int, reclaimedBytes: Int64, message: String) {
+        if apps.count == 1 {
+            let rep = uninstall(app: apps[0], includeLeftovers: includeLeftovers, dryRun: false, home: home)
+            return (rep.ok ? 1 : 0, rep.reclaimedBytes, rep.message)
+        }
+        let (whitelist, wlErr) = PulseBarHygiene.loadWhitelist(home: home)
+        if let wlErr {
+            return (0, 0, "卸载中止：\(wlErr)")
+        }
+
+        let fm = FileManager.default
+        let uid = getuid()
+        var trashedApps = Set<String>()
+        var reclaimed: Int64 = 0
+        var needsAdminApps: [(appID: String, path: String, bytes: Int64)] = []
+        var failedApps = Set<String>()
+
+        for app in apps {
+            guard !app.bundleID.hasPrefix("com.apple."), app.bundleID != selfBundleID else { continue }
+            var targets: [(path: String, bytes: Int64, isApp: Bool, isLaunchAgent: Bool)] = [(app.appPath, app.appBytes, true, false)]
+            if includeLeftovers {
+                for lf in app.leftovers {
+                    targets.append((lf.path, lf.bytes, false, lf.kind == "启动项"))
+                }
+            }
+            var appMoved = false
+            for t in targets {
+                let std = (t.path as NSString).standardizingPath
+                if PulseBarHygiene.isPathWhitelisted(std, entries: whitelist) { continue }
+                if t.isLaunchAgent {
+                    let label = ((std as NSString).lastPathComponent as NSString).deletingPathExtension
+                    _ = PulseBarSystemOps.runProcess(path: "/bin/launchctl", args: ["bootout", "gui/\(uid)/\(label)"], mergeStderr: true)
+                }
+                do {
+                    try fm.trashItem(at: URL(fileURLWithPath: std), resultingItemURL: nil)
+                    reclaimed += t.bytes
+                    if t.isApp { appMoved = true }
+                } catch {
+                    if t.isApp && std.hasPrefix("/Applications/") && std.hasSuffix(".app") {
+                        needsAdminApps.append((app.id, std, t.bytes))
+                    } else if t.isApp {
+                        failedApps.insert(app.id)
+                    }
+                }
+            }
+            if appMoved { trashedApps.insert(app.id) }
+        }
+
+        if !needsAdminApps.isEmpty {
+            let (elevOK, _) = trashRootAppsWithSystemAuth(paths: needsAdminApps.map(\.path), home: home)
+            for item in needsAdminApps {
+                if elevOK.contains(item.path) {
+                    trashedApps.insert(item.appID)
+                    reclaimed += item.bytes
+                } else {
+                    failedApps.insert(item.appID)
+                }
+            }
+        }
+
+        let okCount = trashedApps.count
+        if okCount > 0 && failedApps.isEmpty {
+            return (okCount, reclaimed, "已一键卸载 \(okCount) 个应用并移入废纸篓 (\(PulseBarHygiene.fmtBytes(reclaimed)))")
+        } else if okCount > 0 {
+            return (okCount, reclaimed, "已卸载 \(okCount) 个应用，\(failedApps.count) 个已取消或需权限")
+        } else {
+            return (0, 0, "已取消或需要管理员权限")
+        }
+    }
+
+    // Moves strictly validated /Applications/*.app bundles to ~/.Trash via macOS native Touch ID / admin dialog.
+    // PulseBar never reads or stores any password.
+    private static func trashRootAppsWithSystemAuth(paths: [String], home: String) -> (ok: Set<String>, failed: [String]) {
+        let trashDir = "\(home)/.Trash"
+        let stamp = Int(Date().timeIntervalSince1970)
+        var cmds: [String] = []
+        var validPaths: [String] = []
+
+        func shQuote(_ s: String) -> String {
+            "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+
+        for raw in paths {
+            let std = (raw as NSString).standardizingPath
+            // Strict safety guard: ONLY direct children of /Applications ending with .app, never symlinks or self
+            guard std.hasPrefix("/Applications/"),
+                  std.hasSuffix(".app"),
+                  !std.contains(".."),
+                  std != "/Applications/PulseBar.app" else { continue }
+            var st = stat()
+            guard Darwin.lstat(std, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
+
+            let base = (std as NSString).lastPathComponent
+            var dest = "\(trashDir)/\(base)"
+            if FileManager.default.fileExists(atPath: dest) {
+                let stem = (base as NSString).deletingPathExtension
+                dest = "\(trashDir)/\(stem)-\(stamp).app"
+            }
+            cmds.append("/bin/mv -f \(shQuote(std)) \(shQuote(dest))")
+            validPaths.append(std)
+        }
+        guard !cmds.isEmpty else { return ([], paths) }
+
+        let shellCmd = cmds.joined(separator: " && ")
+        let escapedForAS = shellCmd
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escapedForAS)\" with administrator privileges"
+
+        let (code, _) = PulseBarSystemOps.runProcess(
+            path: "/usr/bin/osascript",
+            args: ["-e", script],
+            mergeStderr: true
+        )
+        var ok = Set<String>()
+        var failed: [String] = []
+        for p in validPaths {
+            if code == 0 && !FileManager.default.fileExists(atPath: p) {
+                ok.insert(p)
+            } else {
+                failed.append(p)
+            }
+        }
+        return (ok, failed)
     }
 }

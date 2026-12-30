@@ -733,30 +733,14 @@ final class MonitorStore {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
             }
-            var okCount = 0
-            var totalBytes: Int64 = 0
-            var lastMessage = ""
-            for app in targets {
-                let report = PulseBarUninstaller.uninstall(app: app, includeLeftovers: includeLeftovers, dryRun: false)
-                lastMessage = report.message
-                if report.ok {
-                    okCount += 1
-                    totalBytes += report.reclaimedBytes
-                }
-            }
+            let batch = PulseBarUninstaller.uninstallBatch(apps: targets, includeLeftovers: includeLeftovers)
             let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
             let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
                 self.installedAppsForUninstall = updated
                 self.isMaintaining = false
             }
-            if targets.count == 1 {
-                self.showToast(lastMessage)
-            } else if okCount > 0 {
-                self.showToast("已一键卸载 \(okCount) 个应用并移入废纸篓 (\(PulseBarHygiene.fmtBytes(totalBytes)))")
-            } else {
-                self.showToast(lastMessage.isEmpty ? "卸载失败" : lastMessage)
-            }
+            self.showToast(batch.message)
         }
     }
 

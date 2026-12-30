@@ -332,20 +332,20 @@ struct PopoverView: View {
                     if store.cameraInUse {
                         Image(systemName: "video.fill")
                             .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(DS.Palette.success)
                     }
                     if store.micInUse {
                         Image(systemName: "mic.fill")
                             .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(DS.Palette.warning)
                     }
                     Text(store.cameraInUse && store.micInUse ? "音画中" : (store.cameraInUse ? "摄像头" : "麦克风"))
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(store.cameraInUse ? .green : .orange)
+                        .foregroundStyle(store.cameraInUse ? DS.Palette.success : DS.Palette.warning)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background((store.cameraInUse ? Color.green : Color.orange).opacity(0.16), in: Capsule())
+                .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
                 .help(store.cameraInUse && store.micInUse ? "摄像头与麦克风使用中" : (store.cameraInUse ? "摄像头使用中" : "麦克风使用中"))
             } else if !store.hostSampleTime.isEmpty {
                 Text(store.hostSampleTime)

@@ -45,7 +45,7 @@ enum DS {
         static let indigoSoft = Color(red: 0.55, green: 0.58, blue: 0.95)
         static let teal = Color(red: 0.10, green: 0.62, blue: 0.59)         // Calm Ocean-Teal (Disk)
         static let tealSoft = Color(red: 0.28, green: 0.76, blue: 0.72)
-        static let success = Color(red: 0.14, green: 0.65, blue: 0.46)      // Sage Emerald
+        static let success = Color(red: 0.12, green: 0.56, blue: 0.40)      // Calm Nordic Sage-Emerald
         static let warning = Color(red: 0.86, green: 0.55, blue: 0.14)      // Warm Amber
         static let danger = Color(red: 0.86, green: 0.28, blue: 0.29)       // Soft Coral Red
     }

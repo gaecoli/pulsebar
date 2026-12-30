@@ -242,31 +242,20 @@ extension PopoverView {
                             .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
 
                             if series.count >= 2 {
-                                Path { p in
-                                    p.move(to: CGPoint(x: xAt(0), y: hgt))
-                                    for (i, pt) in series.enumerated() {
-                                        p.addLine(to: CGPoint(x: xAt(i), y: yAt(pt.rx)))
-                                    }
-                                    p.addLine(to: CGPoint(x: xAt(series.count - 1), y: hgt))
-                                    p.closeSubpath()
-                                }
-                                .fill(LinearGradient(colors: [DS.Palette.success.opacity(0.20), DS.Palette.success.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+                                let rxPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.rx)) }
+                                let txPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.tx)) }
 
-                                Path { p in
-                                    for (i, pt) in series.enumerated() {
-                                        let ptCG = CGPoint(x: xAt(i), y: yAt(pt.rx))
-                                        if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
-                                    }
-                                }
-                                .stroke(DS.Palette.success, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                                smoothCurvePath(points: rxPts, closedToBottom: hgt)
+                                    .fill(LinearGradient(colors: [DS.Palette.success.opacity(0.18), DS.Palette.success.opacity(0.0)], startPoint: .top, endPoint: .bottom))
 
-                                Path { p in
-                                    for (i, pt) in series.enumerated() {
-                                        let ptCG = CGPoint(x: xAt(i), y: yAt(pt.tx))
-                                        if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
-                                    }
-                                }
-                                .stroke(DS.Palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [3, 2]))
+                                smoothCurvePath(points: txPts, closedToBottom: hgt)
+                                    .fill(LinearGradient(colors: [DS.Palette.accent.opacity(0.10), DS.Palette.accent.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+
+                                smoothCurvePath(points: rxPts, closedToBottom: nil)
+                                    .stroke(DS.Palette.success, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+
+                                smoothCurvePath(points: txPts, closedToBottom: nil)
+                                    .stroke(DS.Palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
 
                                 if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
                                     let hx = xAt(hi)
@@ -274,9 +263,9 @@ extension PopoverView {
                                         p.move(to: CGPoint(x: hx, y: 0))
                                         p.addLine(to: CGPoint(x: hx, y: hgt))
                                     }
-                                    .stroke(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                                    Circle().fill(Color.green).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
-                                    Circle().fill(Color.blue).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
+                                    .stroke(Color.primary.opacity(0.28), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+                                    Circle().fill(DS.Palette.success).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
+                                    Circle().fill(DS.Palette.accent).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
                                 }
                             }
 
@@ -317,7 +306,7 @@ extension PopoverView {
                                 HStack(spacing: 5) {
                                     ForEach(store.activeAgents, id: \.self) { ag in
                                         HStack(spacing: 3.5) {
-                                            Circle().fill(.green).frame(width: 5, height: 5)
+                                            Circle().fill(DS.Palette.success).frame(width: 5, height: 5)
                                             Text(ag)
                                                 .font(.system(size: 10, weight: .medium))
                                                 .lineLimit(1)
@@ -558,6 +547,33 @@ extension PopoverView {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+    }
+
+    // Smooth monotone cubic Bezier spline (horizontal tangents = silky curves with zero below-zero overshoot).
+    private func smoothCurvePath(points: [CGPoint], closedToBottom bottomY: CGFloat?) -> Path {
+        Path { p in
+            guard let first = points.first else { return }
+            if let bottomY {
+                p.move(to: CGPoint(x: first.x, y: bottomY))
+                p.addLine(to: first)
+            } else {
+                p.move(to: first)
+            }
+            for i in 1..<points.count {
+                let prev = points[i - 1]
+                let cur = points[i]
+                let midX = (prev.x + cur.x) * 0.5
+                p.addCurve(
+                    to: cur,
+                    control1: CGPoint(x: midX, y: prev.y),
+                    control2: CGPoint(x: midX, y: cur.y)
+                )
+            }
+            if let bottomY, let last = points.last {
+                p.addLine(to: CGPoint(x: last.x, y: bottomY))
+                p.closeSubpath()
+            }
+        }
     }
 
     func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {

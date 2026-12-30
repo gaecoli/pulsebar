@@ -50,7 +50,7 @@ extension PopoverView {
                                         .lineLimit(1)
                                     Text(disp.mode.rawValue)
                                         .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(disp.mode == .ddcHardware ? Color.green : Color.secondary)
+                                        .foregroundStyle(disp.mode == .ddcHardware ? DS.Palette.success : Color.secondary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
                                         .background(Color.primary.opacity(0.08), in: Capsule())
@@ -320,7 +320,7 @@ extension PopoverView {
                         HStack(spacing: 5) {
                             Image(systemName: "dot.radiowaves.right")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(DS.Palette.success)
                             Text("蓝牙")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
@@ -328,14 +328,14 @@ extension PopoverView {
                         Spacer()
                         let (tLbl, tCol): (String, Color) = {
                             if let tC = store.hostSoCTempC {
-                                let col: Color = tC >= 82 ? .red : (tC >= 62 ? .orange : .green)
+                                let col: Color = tC >= 82 ? DS.Palette.danger : (tC >= 62 ? DS.Palette.warning : DS.Palette.success)
                                 return (String(format: "%.1f°C", tC), col)
                             }
                             switch hw.thermalState {
-                            case .fair: return ("温热", .orange)
-                            case .serious: return ("偏热", .orange)
-                            case .critical: return ("过热", .red)
-                            default: return ("正常", .green)
+                            case .fair: return ("温热", DS.Palette.warning)
+                            case .serious: return ("偏热", DS.Palette.warning)
+                            case .critical: return ("过热", DS.Palette.danger)
+                            default: return ("正常", DS.Palette.success)
                             }
                         }()
                         Label(tLbl, systemImage: "thermometer.medium")
@@ -365,10 +365,10 @@ extension PopoverView {
                                     }
                                 }()
                                 let pctColor: Color = {
-                                    guard let p = bt.percent else { return .green }
-                                    if p <= 10 { return .red }
-                                    if p <= 20 { return .orange }
-                                    return .green
+                                    guard let p = bt.percent else { return DS.Palette.success }
+                                    if p <= 10 { return DS.Palette.danger }
+                                    if p <= 20 { return DS.Palette.warning }
+                                    return DS.Palette.success
                                 }()
                                 HStack(spacing: 8) {
                                     Image(systemName: iconName)
@@ -404,10 +404,10 @@ extension PopoverView {
                                     } else {
                                         Text("已连接")
                                             .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(.green)
+                                            .foregroundStyle(DS.Palette.success)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Color.green.opacity(0.14), in: Capsule())
+                                            .background(DS.Palette.success.opacity(0.12), in: Capsule())
                                     }
                                 }
                             }

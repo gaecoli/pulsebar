@@ -149,13 +149,13 @@ struct QuickMenuView: View {
                 // 3. System Preferences Card
                 sectionCard {
                     VStack(spacing: 7) {
-                        toggleRow(icon: "power.circle", tint: .green, title: "开机启动", isOn: $prefs.launchAtLogin)
+                        toggleRow(icon: "power.circle", tint: DS.Palette.success, title: "开机启动", isOn: $prefs.launchAtLogin)
                         Divider().opacity(0.14)
                         toggleRow(icon: "globe", tint: .blue, title: "时区自动对齐", isOn: $prefs.autoGuardAITZ)
                         Divider().opacity(0.14)
                         toggleRow(
                             icon: "dock.rectangle",
-                            tint: .purple,
+                            tint: DS.Palette.indigo,
                             title: "程序坞图标",
                             isOn: Binding(get: { !prefs.hideDockIcon }, set: { prefs.hideDockIcon = !$0 })
                         )

@@ -271,7 +271,7 @@ extension PopoverView {
                 HStack {
                     Image(systemName: "power.circle")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DS.Palette.success)
                     Text("开机启动项 · \(store.startupItems.count)")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
@@ -287,7 +287,7 @@ extension PopoverView {
                         ForEach(store.startupItems) { item in
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(item.running ? Color.green : (item.enabled ? Color.orange : Color.secondary.opacity(0.4)))
+                                    .fill(item.running ? DS.Palette.success : (item.enabled ? DS.Palette.warning : Color.secondary.opacity(0.4)))
                                     .frame(width: 6.5, height: 6.5)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.program)
@@ -317,8 +317,8 @@ extension PopoverView {
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
-                                        .background((item.enabled ? Color.orange : Color.green).opacity(0.18), in: Capsule())
-                                        .foregroundStyle(item.enabled ? .orange : .green)
+                                        .background((item.enabled ? DS.Palette.warning : DS.Palette.success).opacity(0.14), in: Capsule())
+                                        .foregroundStyle(item.enabled ? DS.Palette.warning : DS.Palette.success)
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(store.isMaintaining || !item.editable)
@@ -622,8 +622,8 @@ extension PopoverView {
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
-                                .background(Color.green.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.green)
+                                .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                                .foregroundStyle(DS.Palette.success)
                         }
                     }
                     Text(
