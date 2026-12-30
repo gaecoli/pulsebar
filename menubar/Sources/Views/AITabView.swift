@@ -296,7 +296,6 @@ extension PopoverView {
                                         }
                                     }
                                     .stroke(DS.Palette.warning, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                                    .shadow(color: DS.Palette.warning.opacity(0.22), radius: 2.5, x: 0, y: 1)
                                     .allowsHitTesting(false)
                                 }
                                 ForEach(Array(trendPts.enumerated()), id: \.offset) { _, pt in

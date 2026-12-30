@@ -982,7 +982,6 @@ extension PopoverView {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 30, height: 30)
-                    .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 5) {
