@@ -171,6 +171,7 @@ final class MonitorStore {
     }
     @ObservationIgnored private var toastWorkItem: DispatchWorkItem?
     @ObservationIgnored private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
+    @ObservationIgnored private let appOpQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.appops", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored private let diskQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.disk", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored private let diskLock = NSLock()
     @ObservationIgnored private var diskScanGen: Int = 0
@@ -235,7 +236,7 @@ final class MonitorStore {
                 UserDefaults.standard.set(self.currentVersion, forKey: seenKey)
             }
             if upgraded && report.removedCount > 0 {
-                self.showToast("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+                self.showToast(L("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Upgrade cleanup: removed \(report.removedCount) stale cache items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
             }
             self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
             malloc_zone_pressure_relief(nil, 0)
@@ -307,6 +308,15 @@ final class MonitorStore {
                 installedAppsForUninstall.removeAll(keepingCapacity: false)
                 purgeArtifacts.removeAll(keepingCapacity: false)
                 diskAnalysis = nil
+                largeFiles.removeAll(keepingCapacity: false)
+                duplicateGroups.removeAll(keepingCapacity: false)
+                listeningPorts.removeAll(keepingCapacity: false)
+                memBreakdown = nil
+                computeBreakdown = nil
+                localNetInfo = nil
+                diskLock.lock()
+                diskCache.removeAll(keepingCapacity: false)
+                diskLock.unlock()
                 AppIconCache.clear()
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
@@ -634,7 +644,7 @@ final class MonitorStore {
             &dispID
         )
         guard kr1 == kIOReturnSuccess || kr2 == kIOReturnSuccess else {
-            if !silent { showToast("常亮开启失败") }
+            if !silent { showToast(L("常亮开启失败", "Failed to enable keep-awake")) }
             return
         }
         sleepAssertionID = sysID
@@ -650,7 +660,7 @@ final class MonitorStore {
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(sec), execute: item)
         }
         if !silent {
-            showToast("常亮已开启 (\(label))")
+            showToast(L("常亮已开启 (\(label))", "Keep-awake enabled (\(label))"))
         }
     }
 
@@ -679,7 +689,7 @@ final class MonitorStore {
             DispatchQueue.main.async(execute: reset)
         }
         if !silent {
-            showToast("常亮已关闭")
+            showToast(L("常亮已关闭", "Keep-awake disabled"))
         }
     }
 
@@ -881,25 +891,6 @@ final class MonitorStore {
         }
     }
 
-    // 100% In-Process Diagnostics (~0.4ms, ZERO subprocesses!)
-    func runDoctorCheck(silent: Bool = false) {
-        bgQueue.async { [weak self] in
-            guard let self else { return }
-            _ = self.ledger.scanIncremental()
-            let parsed = self.ledger.runDiagnostics()
-            let analysis = PulseBarHygiene.analyze()
-            DispatchQueue.main.async {
-                self.doctorLines = parsed
-                self.analyzeReport = analysis
-                if !silent {
-                    self.selectedTab = .startup
-                    let warns = parsed.filter { !$0.ok }.count
-                    self.showToast(warns == 0 ? "自检通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
-                }
-            }
-        }
-    }
-
     func refreshUninstallApps(force: Bool = false) {
         guard !isScanningApps else { return }
         if !force && !installedAppsForUninstall.isEmpty && Date().timeIntervalSince(lastUninstallScan) < 15 {
@@ -931,11 +922,11 @@ final class MonitorStore {
             return targetBIDs.contains(bid)
         }
         if !running.isEmpty {
-            let label = targets.count == 1 ? targets[0].name : "\(running.count) 个运行中的应用"
-            showToast("正在关闭 \(label)…")
+            let label = targets.count == 1 ? targets[0].name : L("\(running.count) 个运行中的应用", "\(running.count) running apps")
+            showToast(L("正在关闭 \(label)…", "Quitting \(label)…"))
             for r in running { r.terminate() }
         }
-        bgQueue.async { [weak self] in
+        appOpQueue.async { [weak self] in
             guard let self else { return }
             if !running.isEmpty {
                 for _ in 0..<25 {
@@ -1035,11 +1026,12 @@ final class MonitorStore {
         guard !isScanningDuplicates else { return }
         isScanningDuplicates = true
         let root = diskAnalysis?.rootPath ?? lastDiskPath
-        diskQueue.async {
+        diskQueue.async { [weak self] in
             let groups = PulseBarDiskAnalyzer.scanDuplicateFiles(root: root)
             DispatchQueue.main.async {
-                MonitorStore.shared.duplicateGroups = groups
-                MonitorStore.shared.isScanningDuplicates = false
+                guard let self else { return }
+                self.duplicateGroups = groups
+                self.isScanningDuplicates = false
             }
         }
     }
@@ -1048,11 +1040,12 @@ final class MonitorStore {
         guard !isScanningLargeFiles else { return }
         isScanningLargeFiles = true
         let root = diskAnalysis?.rootPath ?? lastDiskPath
-        diskQueue.async {
+        diskQueue.async { [weak self] in
             let files = PulseBarDiskAnalyzer.scanTopLargeFiles(root: root)
             DispatchQueue.main.async {
-                MonitorStore.shared.largeFiles = files
-                MonitorStore.shared.isScanningLargeFiles = false
+                guard let self else { return }
+                self.largeFiles = files
+                self.isScanningLargeFiles = false
             }
         }
     }
@@ -1060,11 +1053,12 @@ final class MonitorStore {
     func refreshListeningPorts() {
         guard !isScanningPorts else { return }
         isScanningPorts = true
-        bgQueue.async {
+        bgQueue.async { [weak self] in
             let ports = PulseBarSystemOps.listListeningPorts()
             DispatchQueue.main.async {
-                MonitorStore.shared.listeningPorts = ports
-                MonitorStore.shared.isScanningPorts = false
+                guard let self else { return }
+                self.listeningPorts = ports
+                self.isScanningPorts = false
             }
         }
     }
@@ -1103,15 +1097,6 @@ final class MonitorStore {
         }
     }
 
-    func refreshAnalyze() {
-        bgQueue.async { [weak self] in
-            let analysis = PulseBarHygiene.analyze()
-            DispatchQueue.main.async {
-                self?.analyzeReport = analysis
-            }
-        }
-    }
-
     func runSafeClean(includeInstallers: Bool) {
         guard !isMaintaining else { return }
         isMaintaining = true
@@ -1130,19 +1115,19 @@ final class MonitorStore {
                 self.isMaintaining = false
             }
             if let err = report.whitelistError {
-                self.showToast("清理中止：\(err)")
+                self.showToast(L("清理中止：\(err)", "Cleanup aborted: \(err)"))
             } else if report.removedCount == 0 {
                 if report.skippedMounted.isEmpty {
-                    self.showToast("已经很干净了")
+                    self.showToast(L("已经很干净了", "Already clean"))
                 } else {
                     let names = report.skippedMounted.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.showToast("镜像正在使用无法推出：\(names)")
+                    self.showToast(L("镜像正在使用无法推出：\(names)", "Disk image in use, cannot eject: \(names)"))
                 }
             } else if report.ejectedCount > 0 {
-                self.showToast("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+                self.showToast(L("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Ejected \(report.ejectedCount) images and cleaned \(report.removedCount) items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
             } else {
-                let verb = report.trashedCount > 0 ? "已清理/移入废纸篓" : "已清理"
-                self.showToast("\(verb) \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+                let verb = report.trashedCount > 0 ? L("已清理/移入废纸篓", "Cleaned / trashed") : L("已清理", "Cleaned")
+                self.showToast("\(verb) \(report.removedCount) \(L("项", "items")) (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
             }
         }
     }
@@ -1161,16 +1146,9 @@ final class MonitorStore {
                 self.isMaintaining = false
             }
             let failed = report.steps.filter { !$0.ok }.count
-            self.showToast(failed == 0 ? "系统优化完成 (\(report.steps.count) 项)" : "优化完成，\(failed) 项跳过")
-        }
-    }
-
-    func refreshStartupItems() {
-        bgQueue.async { [weak self] in
-            let list = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
-            DispatchQueue.main.async {
-                self?.startupItems = list
-            }
+            self.showToast(failed == 0
+                ? L("系统优化完成 (\(report.steps.count) 项)", "Optimization complete (\(report.steps.count) steps)")
+                : L("优化完成，\(failed) 项跳过", "Optimization complete, \(failed) skipped"))
         }
     }
 
@@ -1265,7 +1243,7 @@ final class MonitorStore {
             }
 
             guard let ver = detectedVer, let tag = detectedTag else {
-                if manual { self.showToast("检查更新失败（请确认网络/代理）") }
+                if manual { self.showToast(L("检查更新失败（请确认网络/代理）", "Update check failed (check network/proxy)")) }
                 return
             }
             let zipURL = "https://github.com/gaecoli/pulsebar/releases/download/\(tag)/PulseBar-\(tag)-arm64.zip"
@@ -1276,9 +1254,9 @@ final class MonitorStore {
                 AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                 if manual {
                     if self.hasUpdate {
-                        self.showToast("发现新版本 v\(ver)")
+                        self.showToast(L("发现新版本 v\(ver)", "Update available: v\(ver)"))
                     } else {
-                        self.showToast("已是最新 v\(self.currentVersion)")
+                        self.showToast(L("已是最新 v\(self.currentVersion)", "Up to date (v\(self.currentVersion))"))
                     }
                 } else if self.hasUpdate && self.notifiedVersion != ver {
                     self.notifiedVersion = ver
@@ -1300,7 +1278,7 @@ final class MonitorStore {
         isUpdating = true
         let targetVer = latestVersion ?? "latest"
         let zipURL = updateAssetURL
-        showToast("正在升级至 v\(targetVer)…")
+        showToast(L("正在升级至 v\(targetVer)…", "Upgrading to v\(targetVer)…"))
         bgQueue.async { [weak self] in
             guard let self else { return }
             let brewBin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
@@ -1320,7 +1298,7 @@ final class MonitorStore {
             }
             guard let dl = zipURL, !dl.isEmpty else {
                 DispatchQueue.main.async { self.isUpdating = false }
-                self.showToast("未找到安装包")
+                self.showToast(L("未找到安装包", "Installer package not found"))
                 return
             }
             let expectedSHA = (self.expectedZipSHA256 ?? "").lowercased()
@@ -1428,11 +1406,11 @@ final class MonitorStore {
         if autoGuardedBundleIDs.contains(app.bundleID) {
             autoGuardedBundleIDs.remove(app.bundleID)
             UserDefaults.standard.set(Array(autoGuardedBundleIDs), forKey: "PulseBarAutoGuardBundleIDs")
-            showToast("已取消对齐 \(app.name)")
+            showToast(L("已取消对齐 \(app.name)", "Disabled auto-align for \(app.name)"))
         } else {
             autoGuardedBundleIDs.insert(app.bundleID)
             UserDefaults.standard.set(Array(autoGuardedBundleIDs), forKey: "PulseBarAutoGuardBundleIDs")
-            showToast("已开启 \(app.name) 自动对齐")
+            showToast(L("已开启 \(app.name) 自动对齐", "Enabled auto-align for \(app.name)"))
         }
     }
 
@@ -1503,10 +1481,10 @@ final class MonitorStore {
         }
         let wasRunning = !running.isEmpty
         if wasRunning {
-            showToast("正在以 \(safeTZ) 重启 \(app.name)…")
+            showToast(L("正在以 \(safeTZ) 重启 \(app.name)…", "Relaunching \(app.name) with \(safeTZ)…"))
             for r in running { r.terminate() }
         }
-        bgQueue.async { [weak self] in
+        appOpQueue.async { [weak self] in
             guard let self else { return }
             if wasRunning {
                 for _ in 0..<35 {
@@ -1519,9 +1497,11 @@ final class MonitorStore {
                 args: ["--env", "TZ=\(safeTZ)", "--env", "LC_ALL=\(safeLoc)", "-a", app.appPath]
             )
             if code == 0 {
-                self.showToast(wasRunning ? "已重启 \(app.name) (\(safeTZ))" : "已启动 \(app.name) (\(safeTZ))")
+                self.showToast(wasRunning
+                    ? L("已重启 \(app.name) (\(safeTZ))", "Relaunched \(app.name) (\(safeTZ))")
+                    : L("已启动 \(app.name) (\(safeTZ))", "Launched \(app.name) (\(safeTZ))"))
             } else {
-                self.showToast("启动 \(app.name) 失败")
+                self.showToast(L("启动 \(app.name) 失败", "Failed to launch \(app.name)"))
             }
         }
     }
@@ -1564,7 +1544,7 @@ final class MonitorStore {
                     )
                     if code == 0 {
                         _ = self.runQuickProcess(path: "/usr/bin/open", args: ["-a", "cmux"])
-                        self.showToast("已打开 cmux (\(safeTZ))")
+                        self.showToast(L("已打开 cmux (\(safeTZ))", "Opened cmux (\(safeTZ))"))
                         return
                     }
                 }
@@ -1597,9 +1577,11 @@ final class MonitorStore {
                 default: appName = "Terminal"
                 }
                 let (code, _) = self.runQuickProcess(path: "/usr/bin/open", args: ["-a", appName, cmdURL.path])
-                self.showToast(code == 0 ? "已打开 \(appName) (\(safeTZ))" : "打开 \(appName) 失败")
+                self.showToast(code == 0
+                    ? L("已打开 \(appName) (\(safeTZ))", "Opened \(appName) (\(safeTZ))")
+                    : L("打开 \(appName) 失败", "Failed to open \(appName)"))
             } catch {
-                self.showToast("创建终端脚本失败")
+                self.showToast(L("创建终端脚本失败", "Failed to create terminal script"))
             }
         }
     }
