@@ -1,0 +1,435 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+extension MonitorStore {
+    func openMaintenanceTab(_ tab: MonitorTab = .clean) {
+        selectedTab = tab
+        refreshMaintenance(force: false)
+    }
+
+    // 5-second throttled lazy loader: loads all maintenance cards concurrently
+    func refreshMaintenance(force: Bool = false) {
+        refreshUninstallApps(force: force)
+        refreshPurgeArtifacts(force: force)
+        if force || diskAnalysis == nil {
+            scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
+            prewarmQuickDiskScopes()
+        }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
+            return
+        }
+        lastMaintenanceScan = now
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.ledger.scanIncremental()
+            let parsed = self.ledger.runDiagnostics()
+            let analysis = PulseBarHygiene.analyze()
+            let startups = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+            DispatchQueue.main.async {
+                self.doctorLines = parsed
+                self.analyzeReport = analysis
+                self.startupItems = startups
+            }
+        }
+    }
+
+    func scanDiskSpace(path: String, force: Bool = false) {
+        let target = (path as NSString).standardizingPath
+        lastDiskPath = target
+        diskLock.lock()
+        diskScanGen &+= 1
+        let myGen = diskScanGen
+        let cached = !force ? diskCache[target] : nil
+        diskLock.unlock()
+
+        // Instant 0ms switch when directory was scanned within the last 5 minutes
+        if let cached, Date().timeIntervalSince(cached.ts) < 300 {
+            DispatchQueue.main.async {
+                self.diskAnalysis = cached.report
+                self.isScanningDisk = false
+            }
+            return
+        }
+
+        // Phase 0 (<0.5ms): Instantly render the target directory listing (Mole live_scan UX)
+        let shallow = PulseBarDiskAnalyzer.quickListDirectory(target)
+        DispatchQueue.main.async {
+            self.diskAnalysis = shallow
+            self.isScanningDisk = !shallow.isFinal
+        }
+        if shallow.isFinal {
+            diskLock.lock()
+            diskCache[target] = (shallow, Date())
+            diskLock.unlock()
+            return
+        }
+
+        // Phase 1: Stream multi-core POSIX directory sizes without blocking UI
+        diskQueue.async { [weak self] in
+            guard let self else { return }
+            let isCancelledCheck: @Sendable () -> Bool = { [weak self] in
+                guard let self else { return true }
+                self.diskLock.lock()
+                let cancelled = (self.diskScanGen != myGen)
+                self.diskLock.unlock()
+                return cancelled
+            }
+            let report = PulseBarDiskAnalyzer.scanDirectory(
+                target,
+                isCancelled: isCancelledCheck,
+                onProgress: { partial in
+                    guard !isCancelledCheck() else { return }
+                    DispatchQueue.main.async {
+                        MonitorStore.shared.diskAnalysis = partial
+                    }
+                }
+            )
+            self.diskLock.lock()
+            let stillCurrent = (self.diskScanGen == myGen) && report.isFinal
+            if stillCurrent {
+                if self.diskCache.count >= 32 {
+                    if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
+                        self.diskCache.removeValue(forKey: oldestKey)
+                    }
+                }
+                self.diskCache[target] = (report, Date())
+            }
+            self.diskLock.unlock()
+            guard stillCurrent else { return }
+            DispatchQueue.main.async {
+                self.diskAnalysis = report
+                self.isScanningDisk = false
+            }
+        }
+    }
+
+    func prewarmQuickDiskScopes() {
+        let home = NSHomeDirectory()
+        let scopes = ["\(home)/Downloads", "\(home)/Desktop", "/Applications", "\(home)/Library"]
+        bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.visiblePanels > 0 else { return }
+            for raw in scopes {
+                guard self.visiblePanels > 0 else { return }
+                let std = (raw as NSString).standardizingPath
+                self.diskLock.lock()
+                let hasFresh = self.diskCache[std].map { Date().timeIntervalSince($0.ts) < 300 } ?? false
+                self.diskLock.unlock()
+                if hasFresh { continue }
+                let rep = PulseBarDiskAnalyzer.scanDirectory(std)
+                if rep.isFinal {
+                    self.diskLock.lock()
+                    if self.diskCache.count >= 32 {
+                        if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
+                            self.diskCache.removeValue(forKey: oldestKey)
+                        }
+                    }
+                    self.diskCache[std] = (rep, Date())
+                    self.diskLock.unlock()
+                }
+            }
+        }
+    }
+
+    func trashDiskEntry(_ entry: PulseBarDiskAnalyzer.Entry) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        let curRoot = diskAnalysis?.rootPath ?? NSHomeDirectory()
+        diskQueue.async { [weak self] in
+            guard let self else { return }
+            let res = PulseBarDiskAnalyzer.trashEntry(entry)
+            self.diskLock.lock()
+            self.diskCache.removeAll()
+            self.diskLock.unlock()
+            let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
+            let analysis = PulseBarHygiene.analyze()
+            self.diskLock.lock()
+            self.diskCache[curRoot] = (updated, Date())
+            self.diskLock.unlock()
+            DispatchQueue.main.async {
+                self.diskAnalysis = updated
+                self.analyzeReport = analysis
+                self.isMaintaining = false
+            }
+            self.showToast(res.message)
+        }
+    }
+
+    func refreshUninstallApps(force: Bool = false) {
+        guard !isScanningApps else { return }
+        if !force && !installedAppsForUninstall.isEmpty && Date().timeIntervalSince(lastUninstallScan) < 15 {
+            return
+        }
+        isScanningApps = true
+        lastUninstallScan = Date()
+        let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        bgQueue.async { [weak self] in
+            let list = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
+            DispatchQueue.main.async {
+                self?.installedAppsForUninstall = list
+                self?.isScanningApps = false
+            }
+        }
+    }
+
+    func uninstallApp(_ app: PulseBarUninstaller.InstalledApp, includeLeftovers: Bool = true) {
+        uninstallApps([app], includeLeftovers: includeLeftovers)
+    }
+
+    func uninstallApps(_ apps: [PulseBarUninstaller.InstalledApp], includeLeftovers: Bool = true) {
+        let targets = apps.filter(\.isRemovable)
+        guard !isMaintaining, !targets.isEmpty else { return }
+        isMaintaining = true
+        let targetBIDs = Set(targets.map(\.bundleID))
+        let running = NSWorkspace.shared.runningApplications.filter {
+            guard let bid = $0.bundleIdentifier else { return false }
+            return targetBIDs.contains(bid)
+        }
+        if !running.isEmpty {
+            let label = targets.count == 1 ? targets[0].name : L("\(running.count) 个运行中的应用", "\(running.count) running apps")
+            showToast(L("正在关闭 \(label)…", "Quitting \(label)…"))
+            for r in running { r.terminate() }
+        }
+        appOpQueue.async { [weak self] in
+            guard let self else { return }
+            if !running.isEmpty {
+                for _ in 0..<25 {
+                    if running.allSatisfy({ $0.isTerminated }) { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+            let batch = PulseBarUninstaller.uninstallBatch(apps: targets, includeLeftovers: includeLeftovers)
+            let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
+            DispatchQueue.main.async {
+                self.installedAppsForUninstall = updated
+                self.isMaintaining = false
+            }
+            self.showToast(batch.message)
+        }
+    }
+
+    func refreshPurgeArtifacts(force: Bool = false) {
+        guard !isScanningPurge else { return }
+        if !force && !purgeArtifacts.isEmpty { return }
+        isScanningPurge = true
+        bgQueue.async { [weak self] in
+            let list = PulseBarPurge.scan()
+            DispatchQueue.main.async {
+                self?.purgeArtifacts = list
+                self?.isScanningPurge = false
+            }
+        }
+    }
+
+    func purgeArtifactsAction(_ items: [PulseBarPurge.Artifact]) {
+        guard !isMaintaining, !items.isEmpty else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let rep = PulseBarPurge.purge(artifacts: items, dryRun: false)
+            let updated = PulseBarPurge.scan()
+            DispatchQueue.main.async {
+                self.purgeArtifacts = updated
+                self.isMaintaining = false
+            }
+            self.showToast(rep.message)
+        }
+    }
+
+    func revealInFinder(path: String) {
+        let url = URL(fileURLWithPath: path)
+        DispatchQueue.main.async {
+            if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                self.showToast(L("路径不存在", "Path not found"))
+            }
+        }
+    }
+
+    func openInTerminal(path: String) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+            showToast(L("路径不存在", "Path not found"))
+            return
+        }
+        let dirURL = isDir.boolValue ? URL(fileURLWithPath: path) : URL(fileURLWithPath: path).deletingLastPathComponent()
+        let termURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let cfg = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([dirURL], withApplicationAt: termURL, configuration: cfg) { _, err in
+            if err != nil {
+                DispatchQueue.main.async {
+                    self.showToast(L("无法打开终端", "Could not open Terminal"))
+                }
+            }
+        }
+    }
+
+    func copyAIUsageMarkdown() {
+        let md = ledger.exportUsageMarkdown()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        showToast(L("已复制 AI 用量 Markdown", "Copied AI usage Markdown"))
+    }
+
+    func refreshMemoryBreakdown() {
+        memBreakdown = machService.sampleMemoryBreakdown()
+    }
+
+    func refreshComputeBreakdown() {
+        computeBreakdown = machService.sampleComputeBreakdown()
+    }
+
+    func refreshLocalNetworkInfo() {
+        localNetInfo = machService.sampleLocalNetwork()
+    }
+
+    func refreshDuplicateFiles() {
+        guard !isScanningDuplicates else { return }
+        isScanningDuplicates = true
+        let root = diskAnalysis?.rootPath ?? lastDiskPath
+        diskQueue.async { [weak self] in
+            let groups = PulseBarDiskAnalyzer.scanDuplicateFiles(root: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.duplicateGroups = groups
+                self.isScanningDuplicates = false
+            }
+        }
+    }
+
+    func refreshLargeFiles() {
+        guard !isScanningLargeFiles else { return }
+        isScanningLargeFiles = true
+        let root = diskAnalysis?.rootPath ?? lastDiskPath
+        diskQueue.async { [weak self] in
+            let files = PulseBarDiskAnalyzer.scanTopLargeFiles(root: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.largeFiles = files
+                self.isScanningLargeFiles = false
+            }
+        }
+    }
+
+    func refreshListeningPorts() {
+        guard !isScanningPorts else { return }
+        isScanningPorts = true
+        bgQueue.async { [weak self] in
+            let ports = PulseBarSystemOps.listListeningPorts()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.listeningPorts = ports
+                self.isScanningPorts = false
+            }
+        }
+    }
+
+    func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
+        let ok = PulseBarSystemOps.stopListeningPort(pid: port.pid)
+        if ok {
+            showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                self.refreshListeningPorts()
+            }
+        } else {
+            showToast(L("无法终止 PID \(port.pid)", "Could not stop PID \(port.pid)"))
+        }
+    }
+
+    func exportAIUsageCSV() {
+        let csv = ledger.exportUsageCSV()
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "pulsebar-ai-usage.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.canCreateDirectories = true
+        panel.begin { resp in
+            guard resp == .OK, let url = panel.url else { return }
+            do {
+                try csv.write(to: url, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                DispatchQueue.main.async {
+                    self.showToast(L("已导出 AI 用量 CSV", "Exported AI usage CSV"))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.showToast(L("导出失败", "Export failed"))
+                }
+            }
+        }
+    }
+
+    func runSafeClean(includeInstallers: Bool) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let report = PulseBarHygiene.cleanup(
+                includeSystem: true,
+                includeInstallers: includeInstallers,
+                dryRun: false
+            )
+            let analysis = PulseBarHygiene.analyze()
+            let parsed = self.ledger.runDiagnostics()
+            DispatchQueue.main.async {
+                self.analyzeReport = analysis
+                self.doctorLines = parsed
+                self.isMaintaining = false
+            }
+            if let err = report.whitelistError {
+                self.showToast(L("清理中止：\(err)", "Cleanup aborted: \(err)"))
+            } else if report.removedCount == 0 {
+                if report.skippedMounted.isEmpty {
+                    self.showToast(L("已经很干净了", "Already clean"))
+                } else {
+                    let names = report.skippedMounted.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                    self.showToast(L("镜像正在使用无法推出：\(names)", "Disk image in use, cannot eject: \(names)"))
+                }
+            } else if report.ejectedCount > 0 {
+                self.showToast(L("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Ejected \(report.ejectedCount) images and cleaned \(report.removedCount) items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
+            } else {
+                let verb = report.trashedCount > 0 ? L("已清理/移入废纸篓", "Cleaned / trashed") : L("已清理", "Cleaned")
+                self.showToast("\(verb) \(report.removedCount) \(L("项", "items")) (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
+            }
+        }
+    }
+
+    func runOptimize() {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let report = PulseBarSystemOps.optimize(dryRun: false)
+            let parsed = self.ledger.runDiagnostics()
+            let analysis = PulseBarHygiene.analyze()
+            DispatchQueue.main.async {
+                self.doctorLines = parsed
+                self.analyzeReport = analysis
+                self.isMaintaining = false
+            }
+            let failed = report.steps.filter { !$0.ok }.count
+            self.showToast(failed == 0
+                ? L("系统优化完成 (\(report.steps.count) 项)", "Optimization complete (\(report.steps.count) steps)")
+                : L("优化完成，\(failed) 项跳过", "Optimization complete, \(failed) skipped"))
+        }
+    }
+
+    func toggleStartupItem(_ item: PulseBarSystemOps.StartupItem) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = PulseBarSystemOps.setStartupItemEnabled(item, enabled: !item.enabled)
+            let list = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+            DispatchQueue.main.async {
+                self.startupItems = list
+                self.isMaintaining = false
+            }
+            self.showToast(res.message)
+        }
+    }
+
+}
