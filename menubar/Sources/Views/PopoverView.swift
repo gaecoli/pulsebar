@@ -130,7 +130,14 @@ struct PopoverView: View {
         .frame(width: DS.Size.panelWidth, height: DS.Size.panelHeight)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
         )
         .background(keyboardShortcutsLayer)
         .onAppear {
@@ -187,26 +194,31 @@ struct PopoverView: View {
         let warns = store.doctorLines.filter { !$0.ok }.count
 
         return VStack(alignment: .leading, spacing: 8) {
-            // Brand header (drag handle area)
-            HStack(spacing: 7) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(DS.Palette.accent)
-                VStack(alignment: .leading, spacing: 0.5) {
+            // Brand header (drag handle area, guaranteed single-line)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(DS.Palette.accent)
                     Text("PulseBar")
-                        .font(.system(size: 13, weight: .bold))
-                    Text("v\(store.currentVersion)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 2)
-                Text("\(hs.score)")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(hCol)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(hCol.opacity(0.16), in: Capsule())
-                    .help("系统健康分：\(hs.score)（\(hs.label)）")
+                HStack(spacing: 5) {
+                    Text("v\(store.currentVersion)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+                    Text("\(hs.score)分")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(hCol)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(hCol.opacity(0.16), in: Capsule())
+                        .help("系统健康分：\(hs.score)（\(hs.label)）")
+                }
             }
             .padding(.horizontal, 6)
             .padding(.top, 4)
@@ -296,7 +308,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(width: DS.Size.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.black.opacity(0.10))
+        .background(Color.primary.opacity(0.035))
     }
 
     private var headerBar: some View {

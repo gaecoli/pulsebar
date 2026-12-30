@@ -23,17 +23,17 @@ enum DS {
     }
 
     enum Size {
-        static let panelWidth: CGFloat = 720
-        static let panelHeight: CGFloat = 560
-        static let sidebarWidth: CGFloat = 152
+        static let panelWidth: CGFloat = 736
+        static let panelHeight: CGFloat = 568
+        static let sidebarWidth: CGFloat = 172
         static let ringGauge: CGFloat = 48
         static let ringStroke: CGFloat = 4.5
     }
 
     enum Palette {
-        static let windowScrim = Color(nsColor: .windowBackgroundColor).opacity(0.50)
-        static let cardFill = Color(nsColor: .controlBackgroundColor).opacity(0.50)
-        static let surfaceSubtle = Color.primary.opacity(0.06)
+        static let windowScrim = Color(nsColor: .windowBackgroundColor).opacity(0.14)
+        static let cardFill = Color(nsColor: .controlBackgroundColor).opacity(0.26)
+        static let surfaceSubtle = Color.primary.opacity(0.05)
         static let accent = Color.blue
         static let success = Color.green
         static let warning = Color.orange

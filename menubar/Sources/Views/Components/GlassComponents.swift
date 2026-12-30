@@ -34,7 +34,7 @@ struct VisualEffectBackdrop: NSViewRepresentable {
         v.material = material
         v.blendingMode = blending
         v.state = .active
-        v.isEmphasized = true
+        v.isEmphasized = false
         v.wantsLayer = true
         v.layer?.cornerRadius = DS.Radius.panel
         v.layer?.cornerCurve = .continuous
@@ -61,12 +61,23 @@ struct LiquidGlassCard<Content: View>: View {
             .padding(pad)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                    .fill(DS.Palette.cardFill)
+                ZStack {
+                    RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                        .fill(DS.Palette.cardFill)
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
             )
     }
 }

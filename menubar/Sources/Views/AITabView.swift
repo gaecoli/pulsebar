@@ -102,22 +102,28 @@ extension PopoverView {
                 VStack(spacing: 4) {
                     GeometryReader { geo in
                         let barH = max(geo.size.height, 1)
-                        HStack(alignment: .bottom, spacing: range == .d7 ? 6 : 2) {
+                        HStack(alignment: .bottom, spacing: range == .d7 ? 8 : 3) {
                             ForEach(days) { d in
                                 let isHov = hoveredDay?.shortDate == d.shortDate
+                                let hasVal = d.total.total > 0
                                 let frac = CGFloat(Double(d.total.total) / maxTot)
-                                RoundedRectangle(cornerRadius: range == .d7 ? 5 : 2, style: .continuous)
-                                    .fill(
-                                        isHov
-                                        ? LinearGradient(colors: [.blue, .cyan], startPoint: .bottom, endPoint: .top)
-                                        : LinearGradient(colors: [Color.green.opacity(0.8), Color.blue.opacity(0.9)], startPoint: .bottom, endPoint: .top)
-                                    )
-                                    .opacity(hoveredDay == nil || isHov ? 1.0 : 0.42)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: max(2, frac * barH))
-                                    .onHover { inside in
-                                        hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
-                                    }
+                                ZStack(alignment: .bottom) {
+                                    RoundedRectangle(cornerRadius: range == .d7 ? 6 : 2.5, style: .continuous)
+                                        .fill(
+                                            !hasVal
+                                            ? LinearGradient(colors: [Color.primary.opacity(0.10), Color.primary.opacity(0.10)], startPoint: .bottom, endPoint: .top)
+                                            : (isHov
+                                               ? LinearGradient(colors: [.blue, .cyan], startPoint: .bottom, endPoint: .top)
+                                               : LinearGradient(colors: [Color.mint.opacity(0.85), Color.blue.opacity(0.92)], startPoint: .bottom, endPoint: .top))
+                                        )
+                                        .opacity(hoveredDay == nil || isHov ? 1.0 : 0.42)
+                                        .frame(width: range == .d7 ? 20 : 8, height: hasVal ? max(4, frac * barH) : 2.5)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

@@ -87,17 +87,39 @@ final class MachMetricsService {
         prevProcUptime = 0
     }
 
-    // Zero-subprocess machine label ("user's MacBook Pro", "user's Mac mini", etc.) via IORegistry & sysctl.
+    // Zero-subprocess machine label: prefers real macOS Computer Name ("Peter的Mac Mini"),
+    // then Apple Silicon IODeviceTree:/product marketing name ("Mac mini"), then hw.model.
     private static func resolveDeviceLabel() -> String {
+        if let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !localized.isEmpty, localized.lowercased() != "localhost" {
+            return localized
+        }
         let user = NSUserName()
         let model = resolveMarketingModel()
         if !user.isEmpty && !model.isEmpty {
             return "\(user)'s \(model)"
         }
-        return model.isEmpty ? (Host.current().localizedName ?? "Mac") : model
+        return model.isEmpty ? "Mac" : model
     }
 
     private static func resolveMarketingModel() -> String {
+        // 1. Apple Silicon stores marketing product-name at IODeviceTree:/product
+        let dtEntry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        if dtEntry != 0 {
+            defer { IOObjectRelease(dtEntry) }
+            if let prop = IORegistryEntryCreateCFProperty(dtEntry, "product-name" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+                var raw = ""
+                if let data = prop as? Data {
+                    raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\0 \t\n")) ?? ""
+                } else if let str = prop as? String {
+                    raw = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if !raw.isEmpty {
+                    return raw.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespaces) ?? raw
+                }
+            }
+        }
+        // 2. Fallback: IOPlatformExpertDevice
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
         if svc != 0 {
             defer { IOObjectRelease(svc) }
@@ -116,6 +138,7 @@ final class MachMetricsService {
                 }
             }
         }
+        // 3. Fallback: hw.model
         var size: Int = 0
         if sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 {
             var buf = [CChar](repeating: 0, count: size)
@@ -134,7 +157,7 @@ final class MachMetricsService {
                 for item in prefixes where hw.hasPrefix(item.prefix) {
                     return item.label
                 }
-                return "Mac"
+                return hw
             }
         }
         return "Mac"
