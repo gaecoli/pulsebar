@@ -19,7 +19,7 @@ enum HeadlessCLI {
             runClean(args: Array(args.dropFirst(2)))
             return true
         case "analyze":
-            let targetPath = args.dropFirst().first
+            let targetPath = args.dropFirst(2).first
             runAnalyze(path: targetPath)
             return true
         case "optimize":
