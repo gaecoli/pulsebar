@@ -40,6 +40,7 @@ pulsebar clean [--dry-run]      # Mole-inspired preview/whitelist cleanup (--ins
 pulsebar optimize [--dry-run]   # Safe non-sudo maintenance: hygiene, DNS, QuickLook cache & malloc relief
 pulsebar startup [enable|disable <label>]  # Reversible LaunchAgent startup manager (launchctl, never deletes plists)
 pulsebar uninstall [list | <app> --dry-run] # Smart App Uninstaller (strict bundle-ID residue scan, moves to Trash)
+pulsebar purge [--dry-run] [--all]          # Fast Darwin lstat project artifact purge (node_modules, target, .build, dist)
 pulsebar report                 # 7-day Markdown usage summary
 pulsebar once                   # JSON summary snapshot
 ```

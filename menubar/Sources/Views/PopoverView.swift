@@ -97,7 +97,7 @@ struct PopoverView: View {
                     .padding(.vertical, 2)
                     .padding(.trailing, 2)
                 }
-                .frame(height: store.selectedTab == .ai ? 441 : 475)
+                .frame(height: store.selectedTab == .ai ? 536 : 570)
 
                 footerBar
             }

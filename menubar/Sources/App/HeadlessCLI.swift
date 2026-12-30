@@ -30,6 +30,9 @@ enum HeadlessCLI {
         case "uninstall":
             runUninstall(args: Array(args.dropFirst(2)))
             return true
+        case "purge":
+            runPurge(args: Array(args.dropFirst(2)))
+            return true
         case "report":
             runReport()
             return true
@@ -66,6 +69,7 @@ enum HeadlessCLI {
           pulsebar startup disable <label>  Disable & unload a user LaunchAgent (reversible)
           pulsebar uninstall [list]         List installed apps & detected user leftovers
           pulsebar uninstall <name|id> [--dry-run]  Move app + leftovers to Trash (reversible)
+          pulsebar purge [--dry-run] [--all]        Scan/trash rebuildable project artifacts (node_modules, target, .build, dist)
           pulsebar report          Generate 7-day Markdown usage report
           pulsebar once            Print JSON summary snapshot and exit
         """)
@@ -309,6 +313,25 @@ enum HeadlessCLI {
         print(rep.ok ? "[OK] \(rep.message)" : "[WARN] \(rep.message)")
         if !rep.skippedByWhitelist.isEmpty {
             print("Protected by whitelist: \(rep.skippedByWhitelist.count) item(s)")
+        }
+    }
+
+    private static func runPurge(args: [String]) {
+        let dryRun = args.contains("--dry-run") || !args.contains("--all")
+        let list = PulseBarPurge.scan()
+        print("━━━ Project Build Artifacts (\(list.count)) ━━━")
+        if list.isEmpty {
+            print("All clean! No rebuildable project artifacts (>=512KB) found.")
+            return
+        }
+        for a in list.prefix(30) {
+            let sz = PulseBarHygiene.fmtBytes(a.bytes) + (a.truncated ? "+" : "")
+            print("  \(a.projectName)/\(a.kind) — \(sz)  (\(a.path))")
+        }
+        let rep = PulseBarPurge.purge(artifacts: list, dryRun: dryRun)
+        print("\n\(rep.message)")
+        if dryRun {
+            print("Tip: pass `--all` to move all listed artifacts to macOS Trash.")
         }
     }
 

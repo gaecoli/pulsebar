@@ -621,8 +621,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSViewController()
         vc.view = hostingView
 
+        let screen = statusItem?.button?.window?.screen ?? NSScreen.main
+        let panelW: CGFloat = DS.Size.panelWidth
+        let maxH = (screen?.visibleFrame.height ?? 800) - 24
+        let panelH: CGFloat = min(DS.Size.panelHeight, max(560, maxH))
+
         let p = FloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 600),
+            contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -636,14 +641,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        if let btn = statusItem?.button, let bw = btn.window, let screen = bw.screen ?? NSScreen.main {
+        if let btn = statusItem?.button, let bw = btn.window, let sf = (bw.screen ?? screen)?.visibleFrame {
             let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
-            let sf = screen.visibleFrame
-            let x = min(max(btnRect.midX - 200, sf.minX + 10), sf.maxX - 410)
-            p.setFrameOrigin(NSPoint(x: x, y: sf.maxY - 614))
-        } else if let screen = NSScreen.main {
-            let sf = screen.visibleFrame
-            p.setFrameOrigin(NSPoint(x: sf.maxX - 420, y: sf.maxY - 620))
+            let x = min(max(btnRect.midX - panelW / 2, sf.minX + 10), sf.maxX - panelW - 10)
+            p.setFrameOrigin(NSPoint(x: x, y: sf.maxY - panelH - 12))
+        } else if let sf = screen?.visibleFrame {
+            p.setFrameOrigin(NSPoint(x: sf.maxX - panelW - 20, y: sf.maxY - panelH - 16))
         }
 
         p.makeKeyAndOrderFront(nil)

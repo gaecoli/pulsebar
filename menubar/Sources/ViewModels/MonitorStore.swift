@@ -68,7 +68,9 @@ final class MonitorStore {
     var analyzeReport: PulseBarHygiene.AnalyzeReport?
     var startupItems: [PulseBarSystemOps.StartupItem] = []
     var installedAppsForUninstall: [PulseBarUninstaller.InstalledApp] = []
+    var purgeArtifacts: [PulseBarPurge.Artifact] = []
     var isScanningApps = false
+    var isScanningPurge = false
     var isMaintaining = false
 
     // Zero-I/O real-time system health score (0-100, Mole-inspired)
@@ -263,6 +265,7 @@ final class MonitorStore {
                 analyzeReport = nil
                 startupItems.removeAll(keepingCapacity: false)
                 installedAppsForUninstall.removeAll(keepingCapacity: false)
+                purgeArtifacts.removeAll(keepingCapacity: false)
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
                 topMemProcs.removeAll(keepingCapacity: false)
@@ -636,9 +639,10 @@ final class MonitorStore {
         refreshMaintenance(force: false)
     }
 
-    // 5-second throttled lazy loader: loads all 4 maintenance cards concurrently (doctor+analyze+startup ~4ms, apps ~190ms)
+    // 5-second throttled lazy loader: loads all maintenance cards concurrently
     func refreshMaintenance(force: Bool = false) {
         refreshUninstallApps(force: force)
+        refreshPurgeArtifacts(force: force)
         let now = Date()
         if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
             return
@@ -718,6 +722,34 @@ final class MonitorStore {
                 self.isMaintaining = false
             }
             self.showToast(report.message)
+        }
+    }
+
+    func refreshPurgeArtifacts(force: Bool = false) {
+        guard !isScanningPurge else { return }
+        if !force && !purgeArtifacts.isEmpty { return }
+        isScanningPurge = true
+        bgQueue.async { [weak self] in
+            let list = PulseBarPurge.scan()
+            DispatchQueue.main.async {
+                self?.purgeArtifacts = list
+                self?.isScanningPurge = false
+            }
+        }
+    }
+
+    func purgeArtifactsAction(_ items: [PulseBarPurge.Artifact]) {
+        guard !isMaintaining, !items.isEmpty else { return }
+        isMaintaining = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let rep = PulseBarPurge.purge(artifacts: items, dryRun: false)
+            let updated = PulseBarPurge.scan()
+            DispatchQueue.main.async {
+                self.purgeArtifacts = updated
+                self.isMaintaining = false
+            }
+            self.showToast(rep.message)
         }
     }
 
