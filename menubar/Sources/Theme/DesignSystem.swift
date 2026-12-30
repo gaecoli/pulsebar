@@ -57,32 +57,32 @@ enum DS {
         }
 
         static let windowScrim = adaptive(
-            light: NSColor(calibratedRed: 0.972, green: 0.980, blue: 0.992, alpha: 0.80),
-            dark: NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 0.72)
+            light: NSColor(calibratedRed: 0.958, green: 0.966, blue: 0.980, alpha: 0.92),
+            dark: NSColor(calibratedRed: 0.095, green: 0.105, blue: 0.13, alpha: 0.90)
         )
         static let sidebarFill = adaptive(
-            light: NSColor(calibratedRed: 0.925, green: 0.942, blue: 0.968, alpha: 0.84),
-            dark: NSColor(calibratedRed: 0.085, green: 0.095, blue: 0.12, alpha: 0.82)
+            light: NSColor(calibratedRed: 0.918, green: 0.933, blue: 0.960, alpha: 0.94),
+            dark: NSColor(calibratedRed: 0.075, green: 0.084, blue: 0.108, alpha: 0.94)
         )
         static let cardFill = adaptive(
-            light: NSColor(calibratedRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.90),
-            dark: NSColor(calibratedRed: 0.16, green: 0.175, blue: 0.21, alpha: 0.74)
+            light: NSColor(calibratedRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.98),
+            dark: NSColor(calibratedRed: 0.145, green: 0.160, blue: 0.195, alpha: 0.94)
         )
         static let cardBorder = adaptive(
-            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.09),
-            dark: NSColor(calibratedWhite: 1.0, alpha: 0.10)
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.13),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.12)
         )
         static let cardShadow = adaptive(
-            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.38, alpha: 0.06),
-            dark: NSColor(calibratedWhite: 0.0, alpha: 0.28)
+            light: NSColor(calibratedRed: 0.10, green: 0.18, blue: 0.34, alpha: 0.055),
+            dark: NSColor(calibratedWhite: 0.0, alpha: 0.30)
         )
         static let surfaceSubtle = adaptive(
-            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.048),
-            dark: NSColor(calibratedWhite: 1.0, alpha: 0.065)
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.052),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.07)
         )
         static let hairline = adaptive(
-            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.10),
-            dark: NSColor(calibratedWhite: 1.0, alpha: 0.10)
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.12),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.11)
         )
         static let trackBg = adaptive(
             light: NSColor(calibratedRed: 0.14, green: 0.22, blue: 0.36, alpha: 0.10),

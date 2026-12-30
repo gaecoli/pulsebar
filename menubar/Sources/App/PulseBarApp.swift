@@ -473,22 +473,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in sys {
             let lblW = measure(item.full, fLbl)
             let valW = measure(item.val, fVal)
-            let cw = max(lblW, max(measure("99%", fVal), valW))
+            let cw = ceil(max(lblW, max(measure("99%", fVal), valW)))
             cols.append(ColSpec(width: cw) { ox in
-                drawText(item.full, fLbl, x: ox + floor((cw - lblW) / 2.0), y: 11.8, alpha: 0.90)
-                drawText(item.val, fVal, x: ox + floor((cw - valW) / 2.0), y: 1.0, alpha: 1.0)
+                drawText(item.full, fLbl, x: ox + floor((cw - lblW) * 2.0) / 2.0, y: 12.0, alpha: 0.92)
+                drawText(item.val, fVal, x: ox + floor((cw - valW) * 2.0) / 2.0, y: 1.0, alpha: 1.0)
             })
         }
 
         if prefs.showBarNet {
             let arrowW = measure("↓", fNet)
             let speedW = max(measure("999K", fNet), max(measure(rxVal, fNet), measure(txVal, fNet)))
-            let cw = arrowW + 1.5 + speedW
+            let cw = ceil(arrowW + 1.5 + speedW)
             cols.append(ColSpec(width: cw) { ox in
-                drawText("↓", fNet, x: ox, y: 11.4, alpha: 0.82)
-                drawText(rxVal, fNet, x: ox + cw - measure(rxVal, fNet), y: 11.4)
-                drawText("↑", fNet, x: ox, y: 1.4, alpha: 0.82)
-                drawText(txVal, fNet, x: ox + cw - measure(txVal, fNet), y: 1.4)
+                drawText("↓", fNet, x: ox, y: 11.5, alpha: 0.86)
+                drawText(rxVal, fNet, x: ox + cw - measure(rxVal, fNet), y: 11.5)
+                drawText("↑", fNet, x: ox, y: 1.5, alpha: 0.86)
+                drawText(txVal, fNet, x: ox + cw - measure(txVal, fNet), y: 1.5)
             })
         }
 

@@ -50,25 +50,14 @@ struct LiquidGlassCard<Content: View>: View {
             .padding(pad)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                        .fill(DS.Palette.cardFill)
-                }
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    .fill(DS.Palette.cardFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.85), DS.Palette.cardBorder],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
+                    .strokeBorder(DS.Palette.cardBorder, lineWidth: 0.5)
             )
-            .shadow(color: DS.Palette.cardShadow, radius: 8, x: 0, y: 2)
+            .shadow(color: DS.Palette.cardShadow, radius: 4, x: 0, y: 1.5)
     }
 }
 
@@ -91,7 +80,7 @@ struct CompactRingGauge: View {
                     .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
                     .stroke(
                         LinearGradient(colors: [startCol, endCol], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        style: StrokeStyle(lineWidth: DS.Size.ringStroke, lineCap: .round)
+                        style: StrokeStyle(lineWidth: 4.5, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
 
