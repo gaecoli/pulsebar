@@ -72,6 +72,8 @@ final class MonitorStore {
     var startupItems: [PulseBarSystemOps.StartupItem] = []
     var installedAppsForUninstall: [PulseBarUninstaller.InstalledApp] = []
     var purgeArtifacts: [PulseBarPurge.Artifact] = []
+    var diskAnalysis: PulseBarDiskAnalyzer.DirectoryReport?
+    var isScanningDisk = false
     var isScanningApps = false
     var isScanningPurge = false
     var isMaintaining = false
@@ -269,6 +271,7 @@ final class MonitorStore {
                 startupItems.removeAll(keepingCapacity: false)
                 installedAppsForUninstall.removeAll(keepingCapacity: false)
                 purgeArtifacts.removeAll(keepingCapacity: false)
+                diskAnalysis = nil
                 AppIconCache.clear()
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
@@ -652,6 +655,9 @@ final class MonitorStore {
     func refreshMaintenance(force: Bool = false) {
         refreshUninstallApps(force: force)
         refreshPurgeArtifacts(force: force)
+        if force || diskAnalysis == nil {
+            scanDiskSpace(path: diskAnalysis?.rootPath ?? NSHomeDirectory())
+        }
         let now = Date()
         if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
             return
@@ -668,6 +674,36 @@ final class MonitorStore {
                 self.analyzeReport = analysis
                 self.startupItems = startups
             }
+        }
+    }
+
+    func scanDiskSpace(path: String) {
+        let target = (path as NSString).standardizingPath
+        DispatchQueue.main.async { self.isScanningDisk = true }
+        bgQueue.async { [weak self] in
+            let report = PulseBarDiskAnalyzer.scanDirectory(target)
+            DispatchQueue.main.async {
+                self?.diskAnalysis = report
+                self?.isScanningDisk = false
+            }
+        }
+    }
+
+    func trashDiskEntry(_ entry: PulseBarDiskAnalyzer.Entry) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        let curRoot = diskAnalysis?.rootPath ?? NSHomeDirectory()
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = PulseBarDiskAnalyzer.trashEntry(entry)
+            let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
+            let analysis = PulseBarHygiene.analyze()
+            DispatchQueue.main.async {
+                self.diskAnalysis = updated
+                self.analyzeReport = analysis
+                self.isMaintaining = false
+            }
+            self.showToast(res.message)
         }
     }
 

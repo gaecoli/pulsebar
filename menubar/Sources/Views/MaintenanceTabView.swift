@@ -34,8 +34,9 @@ extension PopoverView {
     // MARK: - 3 Dedicated Top-Level Mole Stages (清理优化 / 软件卸载 / 启动与自检)
 
     var cleanOptimizeStage: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DS.Spacing.md) {
             maintenanceHeroCard
+            maintenanceDiskAnalyzerCard
             maintenanceCleanCard
             maintenancePurgeCard
         }
@@ -172,6 +173,171 @@ extension PopoverView {
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || purgeBytes == 0)
                     .help("将可重建的项目构建产物移入废纸篓（node_modules / target / .build / dist）")
+                }
+            }
+        }
+    }
+
+    // MARK: - 1B. 磁盘空间透视（类 Mole / DaisyDisk 交互式目录与大文件分析）
+
+    private var maintenanceDiskAnalyzerCard: some View {
+        let home = NSHomeDirectory()
+        let quickScopes: [(label: String, path: String)] = [
+            ("主目录", home),
+            ("下载", "\(home)/Downloads"),
+            ("桌面", "\(home)/Desktop"),
+            ("资源库", "\(home)/Library"),
+            ("应用", "/Applications")
+        ]
+        let rep = store.diskAnalysis
+        let curPath = rep?.rootPath ?? home
+        let displayPath = curPath.replacingOccurrences(of: home, with: "~")
+        let canGoUp = curPath != "/" && curPath != home && curPath != "/Applications"
+        let maxBytes = max(rep?.entries.first?.bytes ?? 1, 1)
+
+        return LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.pie.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                    Text("磁盘空间透视")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    if let rep, rep.totalBytes > 0 {
+                        Text("\(PulseBarHygiene.fmtBytes(rep.totalBytes)) · \(rep.elapsedMs)ms")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if canGoUp {
+                        Button {
+                            let parent = (curPath as NSString).deletingLastPathComponent
+                            store.scanDiskSpace(path: parent.isEmpty ? home : parent)
+                        } label: {
+                            Label("上一级", systemImage: "chevron.left")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(DS.Palette.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        store.revealInFinder(path: curPath)
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(DS.Palette.surfaceSubtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("在 Finder 中打开当前目录")
+                }
+
+                // Quick-jump scope chips + current breadcrumb
+                HStack(spacing: 4.5) {
+                    ForEach(quickScopes, id: \.path) { sc in
+                        let active = curPath == (sc.path as NSString).standardizingPath
+                        Button {
+                            store.scanDiskSpace(path: sc.path)
+                        } label: {
+                            Text(sc.label)
+                                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
+                                .background(active ? DS.Palette.accent.opacity(0.13) : DS.Palette.surfaceSubtle, in: Capsule())
+                                .foregroundStyle(active ? DS.Palette.accent : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 4)
+                    Text(displayPath)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+
+                if store.isScanningDisk && (rep?.entries.isEmpty ?? true) {
+                    Text("正在极速扫描目录占用…")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } else if let rep, !rep.entries.isEmpty {
+                    let denom = max(Double(rep.totalBytes), 1.0)
+                    VStack(spacing: 4.5) {
+                        ForEach(rep.entries.prefix(10)) { item in
+                            let ratio = min(1.0, max(0.03, Double(item.bytes) / Double(maxBytes)))
+                            let sharePct = Double(item.bytes) * 100.0 / denom
+                            HStack(spacing: 7) {
+                                Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(item.isDirectory ? DS.Palette.accent : .secondary)
+                                    .frame(width: 15)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(String(format: "%@ · 占 %.0f%%", item.isDirectory ? "文件夹 · 点击进入" : "大文件", sharePct))
+                                        .font(.system(size: 8.8))
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(DS.Palette.surfaceSubtle)
+                                        Capsule()
+                                            .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
+                                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
+                                    }
+                                }
+                                .frame(width: 58, height: 4.5)
+
+                                Text(PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : ""))
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .frame(width: 62, alignment: .trailing)
+
+                                Button {
+                                    store.revealInFinder(path: item.path)
+                                } label: {
+                                    Image(systemName: "arrow.up.forward.square")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("在 Finder 中定位")
+
+                                if item.canTrash {
+                                    Button {
+                                        store.trashDiskEntry(item)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(DS.Palette.danger)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(store.isMaintaining)
+                                    .help("移入废纸篓（可随时还原）")
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .onTapGesture {
+                                if item.isDirectory {
+                                    store.scanDiskSpace(path: item.path)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    maintenanceCheckRow(ok: true, label: "当前目录很干净", detail: "无 ≥512 KB 的大文件或目录")
                 }
             }
         }

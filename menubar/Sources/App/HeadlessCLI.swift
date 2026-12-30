@@ -19,7 +19,8 @@ enum HeadlessCLI {
             runClean(args: Array(args.dropFirst(2)))
             return true
         case "analyze":
-            runAnalyze()
+            let targetPath = args.dropFirst().first
+            runAnalyze(path: targetPath)
             return true
         case "optimize":
             runOptimize(dryRun: args.contains("--dry-run"))
@@ -215,7 +216,20 @@ enum HeadlessCLI {
         }
     }
 
-    private static func runAnalyze() {
+    private static func runAnalyze(path: String? = nil) {
+        if let path, !path.isEmpty {
+            let expanded = path.hasPrefix("~/")
+                ? "\(NSHomeDirectory())/\(path.dropFirst(2))"
+                : (path == "~" ? NSHomeDirectory() : path)
+            let rep = PulseBarDiskAnalyzer.scanDirectory(expanded, limit: 20)
+            print("━━━ Disk Space Explorer: \(rep.rootPath) (\(PulseBarHygiene.fmtBytes(rep.totalBytes)), \(rep.elapsedMs) ms) ━━━")
+            for item in rep.entries {
+                let kind = item.isDirectory ? "[DIR ]" : "[FILE]"
+                let sz = (PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : "")).padding(toLength: 10, withPad: " ", startingAt: 0)
+                print("  \(kind) \(sz)  \(item.name)")
+            }
+            return
+        }
         let report = PulseBarHygiene.analyze()
         if let err = report.whitelistError {
             print("Analyze ABORTED: \(err)")
