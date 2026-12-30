@@ -31,6 +31,7 @@ final class MonitorStore {
     var hostBatteryPct: Int = -1
     var hostCharging: Bool = false
     var hostBatteryHealthPct: Int = -1
+    var hostBatteryCycles: Int = -1
     var hostBatteryWatts: Double?
     var hostAdapterWatts: Int?
     var hostSoCTempC: Double?
@@ -39,6 +40,16 @@ final class MonitorStore {
     var activeAgents: [String] = []
     var topCPUProcs: [ProcInfo] = []
     var topMemProcs: [ProcInfo] = []
+
+    var hostUptimeText: String {
+        let sec = Int(ProcessInfo.processInfo.systemUptime)
+        let days = sec / 86400
+        let hours = (sec % 86400) / 3600
+        let mins = (sec % 3600) / 60
+        if days > 0 { return "\(days)天 \(hours)小时" }
+        if hours > 0 { return "\(hours)小时 \(mins)分" }
+        return "\(max(1, mins))分钟"
+    }
 
     // 2. In-process AI Token / Quota / Alert value types (zero JSON marshaling/unmarshaling!)
     var live: LiveSnapshot?
@@ -349,7 +360,7 @@ final class MonitorStore {
         let bat = includeProcesses ? machService.sampleBattery() : nil
         let socTemp = includeProcesses ? machService.sampleSoCTemperature() : nil
         let idleSec = includeProcesses ? machService.sampleIdleSeconds() : nil
-        let procs = includeProcesses ? machService.sampleProcesses(limit: 3) : nil
+        let procs = includeProcesses ? machService.sampleProcesses(limit: 6) : nil
         let nowStr = includeProcesses ? Self.timeFmt.string(from: Date()) : nil
 
         DispatchQueue.main.async { [weak self] in
@@ -391,6 +402,7 @@ final class MonitorStore {
                     if self.hostBatteryPct != b.pct { self.hostBatteryPct = b.pct }
                     if self.hostCharging != b.charging { self.hostCharging = b.charging }
                     if self.hostBatteryHealthPct != b.healthPct { self.hostBatteryHealthPct = b.healthPct }
+                    if self.hostBatteryCycles != b.cycles { self.hostBatteryCycles = b.cycles }
                     if self.hostBatteryWatts != b.watts { self.hostBatteryWatts = b.watts }
                     if self.hostAdapterWatts != b.adapterWatts { self.hostAdapterWatts = b.adapterWatts }
                     if b.pct > 0 && b.pct <= 15 && !b.charging {

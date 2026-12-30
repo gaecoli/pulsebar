@@ -126,6 +126,35 @@ extension PopoverView {
                             )
                         }
                     }
+
+                    if store.hostBatteryHealthPct > 0 || store.hostBatteryCycles > 0 {
+                        Divider().opacity(0.18)
+                        HStack(spacing: 8) {
+                            Image(systemName: store.hostCharging ? "battery.100percent.bolt" : "battery.100percent")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(store.hostBatteryHealthPct >= 80 ? DS.Palette.success : DS.Palette.warning)
+                            if store.hostBatteryHealthPct > 0 {
+                                Text("健康度 \(store.hostBatteryHealthPct)%")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            }
+                            if store.hostBatteryCycles > 0 {
+                                Text("· 循环 \(store.hostBatteryCycles) 次")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let aw = store.hostAdapterWatts, store.hostCharging {
+                                Text("\(aw)W 电源")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let w = store.hostBatteryWatts, abs(w) >= 0.2 {
+                                Text(w > 0 ? String(format: "+%.1fW", w) : String(format: "%.1fW", w))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(w > 0 ? DS.Palette.success : .secondary)
+                            }
+                        }
+                    }
                 }
             }
 

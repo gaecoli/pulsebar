@@ -326,7 +326,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.hostDeviceLabel)
                     .font(.system(size: 13, weight: .semibold))
-                Text(presenceText)
+                Text("\(presenceText) · 已运行 \(store.hostUptimeText)")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }

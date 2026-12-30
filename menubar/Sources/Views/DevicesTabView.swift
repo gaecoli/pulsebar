@@ -41,16 +41,35 @@ extension PopoverView {
                                 HStack(spacing: 6) {
                                     Image(systemName: disp.isBuiltIn ? "laptopcomputer" : "display")
                                         .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(disp.isBuiltIn ? Color.secondary : Color.blue)
+                                        .foregroundStyle(disp.isBuiltIn ? Color.secondary : DS.Palette.accent)
                                     Text(disp.name)
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                         .lineLimit(1)
+                                    if let port = disp.portLabel, !port.isEmpty {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "cable.connector")
+                                                .font(.system(size: 8, weight: .semibold))
+                                            Text(port)
+                                                .font(.system(size: 8.8, weight: .semibold, design: .monospaced))
+                                        }
+                                        .foregroundStyle(DS.Palette.accent)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1.5)
+                                        .background(DS.Palette.accent.opacity(0.11), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.22), lineWidth: 0.5))
+                                    }
                                     Text(disp.mode.rawValue)
                                         .font(.system(size: 8.5, weight: .semibold))
                                         .foregroundStyle(disp.mode == .ddcHardware ? DS.Palette.success : Color.secondary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
-                                        .background(Color.primary.opacity(0.08), in: Capsule())
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                    if let ms = disp.modeSummary {
+                                        Text(ms)
+                                            .font(.system(size: 8.8, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                     Spacer()
                                     Button {
                                         onClose?()

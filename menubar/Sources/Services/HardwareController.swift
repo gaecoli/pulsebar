@@ -36,6 +36,8 @@ final class HardwareController {
         let isBuiltIn: Bool
         var brightness: Double // 0.0 ... 1.0
         var mode: BrightnessMode
+        var portLabel: String? = nil      // e.g. "HDMI", "USB-C · DP", "内置"
+        var modeSummary: String? = nil    // e.g. "1920×1080 · 120Hz"
         var inputSources: [VCPChoice] = []
         var currentInput: UInt16? = nil
         var displayModes: [VCPChoice] = []
@@ -180,6 +182,7 @@ final class HardwareController {
 
         let activeIDs = Array(displayIDs.prefix(Int(count)))
         let externalAVServices = discoverExternalAVServices()
+        let portMap = probeDisplayPortLabels()
         var extIndex = 0
         var newDDCMap: [CGDirectDisplayID: UnsafeMutableRawPointer] = [:]
         var result: [DisplayItem] = []
@@ -188,22 +191,29 @@ final class HardwareController {
             let builtIn = CGDisplayIsBuiltin(did) != 0
             let rawName = screenNames[did] ?? (builtIn ? "内置显示器" : "外接显示器")
             let name = rawName.isEmpty ? (builtIn ? "内置显示器" : "外接显示器") : rawName
+            let portLbl: String? = builtIn
+                ? "内置"
+                : (portMap[name.lowercased()] ?? portMap.first(where: { $0.key.contains(name.lowercased()) || name.lowercased().contains($0.key) })?.value ?? portMap.values.first)
+            let modeSum: String? = {
+                guard let m = CGDisplayCopyDisplayMode(did) else { return nil }
+                let hz = Int(round(m.refreshRate))
+                return hz > 0 ? "\(m.pixelWidth)×\(m.pixelHeight) · \(hz)Hz" : "\(m.pixelWidth)×\(m.pixelHeight)"
+            }()
 
             // 1. Try native Apple DisplayServices first (works for Built-in + Studio Display + Pro Display XDR)
             var nativeVal: Float = 0.5
             if let getFn = dsGetBrightness, getFn(did, &nativeVal) == 0, nativeVal >= 0, nativeVal <= 1 {
-                result.append(DisplayItem(id: did, name: name, isBuiltIn: builtIn, brightness: Double(nativeVal), mode: .appleNative))
+                result.append(DisplayItem(id: did, name: name, isBuiltIn: builtIn, brightness: Double(nativeVal), mode: .appleNative, portLabel: portLbl, modeSummary: modeSum))
                 continue
             }
 
-            // 2. External display: try Apple Silicon IOAVService DDC/CI (VCP 0x10 Luminance + dynamic 0xF3 Capabilities)
+            // 2. External display: try Apple Silicon IOAVService DDC/CI (VCP 0x10 Luminance + dynamic 0xF3 Capabilities + 0x60 Active Input)
             if !builtIn, extIndex < externalAVServices.count {
                 let svc = externalAVServices[extIndex]
                 extIndex += 1
                 if let (cur, maxVal) = readDDCVCP(service: svc, vcp: 0x10), maxVal > 0 {
                     newDDCMap[did] = svc
                     let pct = min(max(Double(cur) / Double(maxVal), 0), 1)
-                    // Dynamically query monitor's own VESA DDC/CI Capabilities (0xF3) once per monitor (never hardcoded!)
                     let caps: CachedDDCCaps
                     if let cached = ddcCapsCache[did] {
                         caps = cached
@@ -211,15 +221,24 @@ final class HardwareController {
                         caps = probeDDCCapabilities(service: svc)
                         ddcCapsCache[did] = caps
                     }
-                    let curInput: UInt16? = caps.inputs.isEmpty ? nil : readDDCVCP(service: svc, vcp: 0x60)?.0
-                    let curMode: UInt16? = caps.modes.isEmpty ? nil : readDDCVCP(service: svc, vcp: caps.modeVCP)?.0
+                    // Always probe VCP 0x60 (active input) even if 0xF3 Capabilities was empty, and mask low byte for VESA MCCS compatibility
+                    let rawInput = readDDCVCP(service: svc, vcp: 0x60)?.0
+                    let curInput: UInt16? = rawInput.map { $0 & 0xFF }.flatMap { $0 > 0 ? $0 : nil }
+                    var inputs = caps.inputs
+                    if let ci = curInput, !inputs.contains(where: { $0.code == ci }) {
+                        inputs.append(VCPChoice(code: ci, label: Self.inputSourceLabel(ci)))
+                    }
+                    let curMode: UInt16? = caps.modes.isEmpty ? nil : readDDCVCP(service: svc, vcp: caps.modeVCP).map { $0.0 & 0xFF }
+                    let effectivePort = curInput.map { Self.inputSourceLabel($0) } ?? portLbl
                     result.append(DisplayItem(
                         id: did,
                         name: name,
                         isBuiltIn: false,
                         brightness: pct,
                         mode: .ddcHardware,
-                        inputSources: caps.inputs,
+                        portLabel: effectivePort,
+                        modeSummary: modeSum,
+                        inputSources: inputs,
                         currentInput: curInput,
                         displayModes: caps.modes,
                         displayModeVCP: caps.modeVCP,
@@ -231,7 +250,7 @@ final class HardwareController {
 
             // 3. Fallback: software Gamma dimming (works universally on any monitor/HDMI adapter)
             let soft = softwareGammaValues[did] ?? 1.0
-            result.append(DisplayItem(id: did, name: name, isBuiltIn: builtIn, brightness: soft, mode: .softwareGamma))
+            result.append(DisplayItem(id: did, name: name, isBuiltIn: builtIn, brightness: soft, mode: .softwareGamma, portLabel: portLbl, modeSummary: modeSum))
         }
 
         // Release old retained CFTypeRefs that are no longer needed
@@ -312,6 +331,49 @@ final class HardwareController {
         }
         let gain = CGGammaValue(max(0.22, min(1.0, brightness)))
         CGSetDisplayTransferByFormula(displayID, 0, gain, 1.0, 0, gain, 1.0, 0, gain, 1.0)
+    }
+
+    // Native in-process IOKit display physical port probe (<0.3ms, zero subprocesses):
+    // Reads HDMI / USB-C / DisplayPort / Thunderbolt channel directly from IOPortTransportStateDisplayPort.
+    private func probeDisplayPortLabels() -> [String: String] {
+        guard let matching = IOServiceMatching("IOPortTransportStateDisplayPort") else { return [:] }
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return [:] }
+        defer { IOObjectRelease(iter) }
+
+        var map: [String: String] = [:]
+        var obj = IOIteratorNext(iter)
+        while obj != 0 {
+            defer {
+                IOObjectRelease(obj)
+                obj = IOIteratorNext(iter)
+            }
+            let active = (IORegistryEntryCreateCFProperty(obj, "Active" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
+            guard active else { continue }
+            guard let prod = IORegistryEntryCreateCFProperty(obj, "ProductName" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
+                  !prod.isEmpty else { continue }
+            let portType = (IORegistryEntryCreateCFProperty(obj, "ParentBuiltInPortTypeDescription" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
+            let portNum = (IORegistryEntryCreateCFProperty(obj, "ParentPortNumber" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
+            let meta = IORegistryEntryCreateCFProperty(obj, "Metadata" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any]
+            let dfp = (meta?["DFP Type Description"] as? String) ?? ""
+
+            let label: String
+            if !portType.isEmpty {
+                if !dfp.isEmpty && dfp.lowercased() != portType.lowercased() {
+                    label = "\(portType) → \(dfp)"
+                } else if portNum > 1 {
+                    label = "\(portType) \(portNum)"
+                } else {
+                    label = portType
+                }
+            } else if !dfp.isEmpty {
+                label = dfp
+            } else {
+                continue
+            }
+            map[prod.lowercased()] = label
+        }
+        return map
     }
 
     // MARK: - Apple Silicon IOAVService DDC/CI (VCP 0x10)
