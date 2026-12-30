@@ -231,7 +231,7 @@ struct QuickMenuView: View {
                     Button {
                         NSApplication.shared.terminate(nil)
                     } label: {
-                        Text("退出 PulseBar")
+                        Text("退出")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
