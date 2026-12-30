@@ -138,7 +138,7 @@ extension PopoverView {
                                                             .foregroundStyle(active ? Color.white : Color.primary)
                                                             .padding(.horizontal, 7)
                                                             .padding(.vertical, 2.5)
-                                                            .background(active ? Color.purple : Color.primary.opacity(0.08), in: Capsule())
+                                                            .background(active ? DS.Palette.indigo : Color.primary.opacity(0.08), in: Capsule())
                                                     }
                                                     .buttonStyle(.plain)
                                                 }
@@ -397,7 +397,7 @@ extension PopoverView {
                                             if bt.isCharging {
                                                 Image(systemName: "bolt.fill")
                                                     .font(.system(size: 8.5))
-                                                    .foregroundStyle(.yellow)
+                                                    .foregroundStyle(DS.Palette.warning)
                                             }
                                         }
                                         if let detail = bt.detail {

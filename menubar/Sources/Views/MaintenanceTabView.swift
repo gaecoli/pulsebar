@@ -58,7 +58,7 @@ extension PopoverView {
 
     private var maintenanceHeroCard: some View {
         let hs = store.healthScore
-        let scoreColor: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
+        let scoreColor: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
         let warns = store.doctorLines.filter { !$0.ok }.count
         let safeBytes = store.analyzeReport?.safeCleanBytes ?? 0
         let instBytes = store.analyzeReport?.installerBytes ?? 0
@@ -121,9 +121,9 @@ extension PopoverView {
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
-                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
-                            .foregroundStyle(.blue)
+                            .background(DS.Palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.26), lineWidth: 0.6))
+                            .foregroundStyle(DS.Palette.accent)
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining)
@@ -166,8 +166,8 @@ extension PopoverView {
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
-                            .background((purgeBytes > 0 ? Color.purple.opacity(0.18) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .foregroundStyle(purgeBytes > 0 ? .purple : .secondary)
+                            .background((purgeBytes > 0 ? DS.Palette.indigo.opacity(0.12) : DS.Palette.surfaceSubtle), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .foregroundStyle(purgeBytes > 0 ? DS.Palette.indigo : .secondary)
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || purgeBytes == 0)
@@ -185,7 +185,7 @@ extension PopoverView {
                 HStack {
                     Image(systemName: "sparkles")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(DS.Palette.accent)
                     Text("空间清理与分析")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
@@ -344,13 +344,13 @@ extension PopoverView {
                 HStack(spacing: 6) {
                     Image(systemName: "shippingbox.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.purple)
+                        .foregroundStyle(DS.Palette.indigo)
                     Text("开发项目产物清理 (Purge)")
                         .font(.system(size: 11, weight: .semibold))
                     if total > 0 {
                         Text("\(items.count) 项 · \(PulseBarHygiene.fmtBytes(total))")
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.purple)
+                            .foregroundStyle(DS.Palette.indigo)
                     }
                     Spacer()
                     Text("node_modules / target / .build / dist")
@@ -373,8 +373,8 @@ extension PopoverView {
                                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                                     .padding(.horizontal, 5.5)
                                     .padding(.vertical, 1.5)
-                                    .background(Color.purple.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(.purple)
+                                    .background(DS.Palette.indigo.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(DS.Palette.indigo)
                                 Text(art.projectName)
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .lineLimit(1)
@@ -488,8 +488,9 @@ extension PopoverView {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.vertical, 5.5)
+                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
 
                 if !selectedApps.isEmpty {
                     HStack(spacing: 8) {
@@ -639,7 +640,7 @@ extension PopoverView {
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.09))
                         Capsule()
-                            .fill(LinearGradient(colors: [.orange, .pink], startPoint: .leading, endPoint: .trailing))
+                            .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
                             .frame(width: max(4, geo.size.width * CGFloat(ratio)))
                     }
                 }
@@ -740,7 +741,7 @@ extension PopoverView {
                 HStack(spacing: 6) {
                     Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(warns == 0 ? .mint : .orange)
+                        .foregroundStyle(warns == 0 ? DS.Palette.success : DS.Palette.warning)
                     Text(warns == 0 ? "系统自检 · 全部通过 (\(store.doctorLines.count))" : "系统自检 · \(warns) 项告警")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
@@ -775,7 +776,7 @@ extension PopoverView {
 
     private func maintenanceCheckRow(ok: Bool, label: String, detail: String) -> some View {
         let fg: Color = ok ? Color.primary : Color.orange
-        let iconColor: Color = ok ? Color.mint : Color.orange
+        let iconColor: Color = ok ? DS.Palette.success : DS.Palette.warning
         let bg: Color = ok ? Color.white.opacity(0.06) : Color.orange.opacity(0.14)
         return HStack(alignment: .top, spacing: 6) {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")

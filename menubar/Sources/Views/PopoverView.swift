@@ -286,7 +286,7 @@ struct PopoverView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
+                .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
 
                 HStack {
                     Text("v\(store.currentVersion) · ⌘⇧M")
@@ -475,7 +475,7 @@ struct PopoverView: View {
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
+            .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
             .help("当前版本 v\(store.currentVersion)")
 
             Spacer()

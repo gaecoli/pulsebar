@@ -4,16 +4,22 @@ extension PopoverView {
     // MARK: - Tab 2: AI 算力
 
     var aiRangeBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(TokenRange.allCases, id: \.self) { r in
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) { range = r }
                 } label: {
                     Text(r.rawValue)
-                        .font(.system(size: 11, weight: range == r ? .semibold : .regular))
+                        .font(.system(size: 11, weight: range == r ? .semibold : .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4.5)
-                        .background(range == r ? Color.white.opacity(0.2) : Color.clear, in: Capsule())
+                        .background {
+                            if range == r {
+                                Capsule()
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
+                                    .shadow(color: Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
+                            }
+                        }
                         .foregroundStyle(range == r ? .primary : .secondary)
                         .contentShape(Capsule())
                 }
@@ -21,7 +27,8 @@ extension PopoverView {
             }
         }
         .padding(3)
-        .background(Color.black.opacity(0.12), in: Capsule())
+        .background(DS.Palette.surfaceSubtle, in: Capsule())
+        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
     }
 
     var aiTab: some View {
@@ -54,26 +61,27 @@ extension PopoverView {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(String(format: "$%.2f", stats.usd))
-                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
                         Text(String(format: "省 $%.2f", stats.savedUSD))
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
-                            .background(Color.green.opacity(0.22), in: Capsule())
-                            .foregroundStyle(.green)
+                            .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                            .foregroundStyle(DS.Palette.success)
                     }
                 }
                 HStack(spacing: 0) {
-                    miniStat(label: "Input", value: fmtTok(stats.input), color: .cyan)
-                    Divider().frame(height: 20).opacity(0.25)
-                    miniStat(label: "Output", value: fmtTok(stats.output), color: .purple)
-                    Divider().frame(height: 20).opacity(0.25)
-                    miniStat(label: "Cache", value: fmtTok(stats.cacheRead), color: .mint)
-                    Divider().frame(height: 20).opacity(0.25)
-                    miniStat(label: "命中率", value: String(format: "%.1f%%", stats.hitPct), color: .green)
+                    miniStat(label: "Input", value: fmtTok(stats.input), color: DS.Palette.accent)
+                    Divider().frame(height: 20).opacity(0.2)
+                    miniStat(label: "Output", value: fmtTok(stats.output), color: DS.Palette.indigo)
+                    Divider().frame(height: 20).opacity(0.2)
+                    miniStat(label: "Cache", value: fmtTok(stats.cacheRead), color: DS.Palette.teal)
+                    Divider().frame(height: 20).opacity(0.2)
+                    miniStat(label: "命中率", value: String(format: "%.1f%%", stats.hitPct), color: DS.Palette.success)
                 }
-                .padding(.vertical, 6)
-                .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.vertical, 7)
+                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
             }
         }
     }
@@ -87,7 +95,7 @@ extension PopoverView {
                     if let hd = hoveredDay {
                         Text("\(hd.shortDate) · \(fmtTok(hd.total.total)) · 命中\(String(format: "%.0f%%", hd.cacheHitRatePct)) · \(hd.total.events)次")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(DS.Palette.accent)
                     } else {
                         Text(range == .d7 ? "7 天走势" : "30 天走势")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -108,13 +116,13 @@ extension PopoverView {
                                 let hasVal = d.total.total > 0
                                 let frac = CGFloat(Double(d.total.total) / maxTot)
                                 ZStack(alignment: .bottom) {
-                                    RoundedRectangle(cornerRadius: range == .d7 ? 6 : 2.5, style: .continuous)
+                                    RoundedRectangle(cornerRadius: range == .d7 ? 5 : 2.5, style: .continuous)
                                         .fill(
                                             !hasVal
-                                            ? LinearGradient(colors: [Color.primary.opacity(0.10), Color.primary.opacity(0.10)], startPoint: .bottom, endPoint: .top)
+                                            ? LinearGradient(colors: [Color.primary.opacity(0.08), Color.primary.opacity(0.08)], startPoint: .bottom, endPoint: .top)
                                             : (isHov
-                                               ? LinearGradient(colors: [.blue, .cyan], startPoint: .bottom, endPoint: .top)
-                                               : LinearGradient(colors: [Color.mint.opacity(0.85), Color.blue.opacity(0.92)], startPoint: .bottom, endPoint: .top))
+                                               ? LinearGradient(colors: [DS.Palette.indigo, DS.Palette.accent], startPoint: .bottom, endPoint: .top)
+                                               : LinearGradient(colors: [DS.Palette.accentSoft.opacity(0.85), DS.Palette.accent], startPoint: .bottom, endPoint: .top))
                                         )
                                         .opacity(hoveredDay == nil || isHov ? 1.0 : 0.42)
                                         .frame(width: range == .d7 ? 20 : 8, height: hasVal ? max(4, frac * barH) : 2.5)
@@ -170,22 +178,22 @@ extension PopoverView {
                             Text(m.model).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                             Text(m.tool)
                                 .font(.system(size: 9, weight: .medium))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.cyan.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.blue)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                .foregroundStyle(DS.Palette.accent)
                             Spacer()
                             Text(fmtTok(m.totalTokens))
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             Text(String(format: "$%.2f", m.usd))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.1))
+                                Capsule().fill(DS.Palette.surfaceSubtle)
                                 Capsule()
-                                    .fill(LinearGradient(colors: [.mint, .cyan, .blue], startPoint: .leading, endPoint: .trailing))
+                                    .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
                                     .frame(width: max(6, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
                             }
                         }
@@ -194,7 +202,7 @@ extension PopoverView {
                             Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
                             Spacer()
                             Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(DS.Palette.success)
                         }
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -224,20 +232,20 @@ extension PopoverView {
                                 HStack(spacing: 5) {
                                     Text(q.provider.capitalized)
                                         .font(.system(size: 8.8, weight: .semibold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color.cyan.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1.5)
+                                        .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                        .foregroundStyle(DS.Palette.accent)
                                     Text(displayName)
                                         .font(.system(size: 10.5, weight: .medium))
                                         .lineLimit(1)
                                     if isActive {
                                         Text("使用中")
                                             .font(.system(size: 8.5, weight: .semibold))
-                                            .padding(.horizontal, 4.5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.green.opacity(0.18), in: Capsule())
-                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(DS.Palette.success)
                                     }
                                     Spacer(minLength: 4)
                                     if let bal = q.balanceCNY {
