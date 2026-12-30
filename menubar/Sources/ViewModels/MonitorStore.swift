@@ -63,18 +63,45 @@ final class MonitorStore {
     var latestVersion: String?
     var updateAssetURL: String?
     var isUpdating = false
-    enum DoctorSheetTab: String, CaseIterable {
-        case check = "自检"
+    enum MaintenanceSection: String, CaseIterable {
+        case optimize = "优化"
         case clean = "清理"
+        case uninstall = "卸载"
         case startup = "启动项"
     }
 
+    var selectedTab: MonitorTab = .overview
+    var maintenanceSection: MaintenanceSection = .optimize
     var doctorLines: [(ok: Bool, label: String, detail: String)] = []
-    var showDoctorSheet = false
-    var doctorSheetTab: DoctorSheetTab = .check
     var analyzeReport: PulseBarHygiene.AnalyzeReport?
     var startupItems: [PulseBarSystemOps.StartupItem] = []
+    var installedAppsForUninstall: [PulseBarUninstaller.InstalledApp] = []
+    var isScanningApps = false
     var isMaintaining = false
+
+    // Zero-I/O real-time system health score (0-100, Mole-inspired)
+    var healthScore: (score: Int, label: String) {
+        var s = 100
+        if let mem = nativeMemUsedPct {
+            if mem >= 90 { s -= 20 } else if mem >= 80 { s -= 10 } else if mem >= 70 { s -= 4 }
+        }
+        if let freeGB = finderDiskFreeGB, freeGB > 0 {
+            if freeGB < 15 { s -= 25 } else if freeGB < 40 { s -= 12 } else if freeGB < 80 { s -= 5 }
+        }
+        if let temp = hostSoCTempC {
+            if temp >= 85 { s -= 15 } else if temp >= 72 { s -= 6 }
+        }
+        let warns = doctorLines.filter { !$0.ok }.count
+        s -= min(20, warns * 8)
+        if let rep = analyzeReport {
+            let cleanable = rep.safeCleanBytes + rep.installerBytes
+            if cleanable >= 500 * 1024 * 1024 { s -= 8 }
+            else if cleanable >= 100 * 1024 * 1024 { s -= 4 }
+        }
+        let clamped = max(0, min(100, s))
+        let label = clamped >= 85 ? "极佳" : (clamped >= 65 ? "良好" : "建议维护")
+        return (clamped, label)
+    }
     var autoGuardedBundleIDs: Set<String> = {
         if let saved = UserDefaults.standard.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String] {
             return Set(saved)
@@ -99,6 +126,8 @@ final class MonitorStore {
     @ObservationIgnored private var expectedZipSHA256: String?
     @ObservationIgnored private var lastLedgerScan: Date = .distantPast
     @ObservationIgnored private var lastAppsScan: Date = .distantPast
+    @ObservationIgnored private var lastMaintenanceScan: Date = .distantPast
+    @ObservationIgnored private var lastUninstallScan: Date = .distantPast
     @ObservationIgnored private var notifiedVersion: String = ""
     @ObservationIgnored private var alertedTimestamps: [String: Date] = [:]
     @ObservationIgnored private var lastContentHash = ""
@@ -198,10 +227,12 @@ final class MonitorStore {
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + 900, repeating: .seconds(900), leeway: .seconds(180))
         t.setEventHandler { [weak self] in
-            guard let self else { return }
-            _ = self.ledger.scanIncremental()
-            self.ledger.startWatching()
-            self.checkForUpdates(manual: false)
+            autoreleasepool {
+                guard let self else { return }
+                _ = self.ledger.scanIncremental()
+                self.ledger.startWatching()
+                self.checkForUpdates(manual: false)
+            }
         }
         t.resume()
         self.updateTimer = t
@@ -239,13 +270,17 @@ final class MonitorStore {
                 doctorLines.removeAll(keepingCapacity: false)
                 analyzeReport = nil
                 startupItems.removeAll(keepingCapacity: false)
-                showDoctorSheet = false
+                installedAppsForUninstall.removeAll(keepingCapacity: false)
+                availableAIApps.removeAll(keepingCapacity: false)
+                topCPUProcs.removeAll(keepingCapacity: false)
+                topMemProcs.removeAll(keepingCapacity: false)
+                lastMaintenanceScan = .distantPast
+                lastUninstallScan = .distantPast
                 bgQueue.async { [weak self] in
                     guard let self else { return }
                     self.ledger.stopWatching()
                     self.ledger.flushState(force: false)
                     self.machService.trimIdleCaches()
-                    self.availableAIApps.removeAll(keepingCapacity: false)
                     malloc_zone_pressure_relief(nil, 0)
                 }
             }
@@ -470,21 +505,7 @@ final class MonitorStore {
     }
 
     private func runQuickProcess(path: String, args: [String]) -> (Int32, String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        defer { try? pipe.fileHandleForReading.close() }
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
-        } catch {
-            return (-1, error.localizedDescription)
-        }
+        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: true)
     }
 
     func evaluateAutoKeepAwake() {
@@ -618,8 +639,49 @@ final class MonitorStore {
         }
     }
 
+    func openMaintenanceTab(section: MaintenanceSection = .optimize) {
+        selectedTab = .maintenance
+        maintenanceSection = section
+        refreshMaintenanceSection(force: false)
+    }
+
+    // 5-second throttled lazy loader for the Maintenance tab
+    func refreshMaintenanceSection(force: Bool = false) {
+        let sec = maintenanceSection
+        if sec == .uninstall {
+            refreshUninstallApps(force: force)
+            return
+        }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 {
+            if sec == .startup && startupItems.isEmpty {
+                refreshStartupItems()
+            } else if sec == .clean && analyzeReport == nil {
+                refreshAnalyze()
+            } else if sec == .optimize && doctorLines.isEmpty {
+                runDoctorCheck(silent: true)
+            }
+            return
+        }
+        lastMaintenanceScan = now
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.ledger.scanIncremental()
+            let parsed = self.ledger.runDiagnostics()
+            let analysis = PulseBarHygiene.analyze()
+            let startups = (sec == .startup || !self.startupItems.isEmpty)
+                ? PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+                : nil
+            DispatchQueue.main.async {
+                self.doctorLines = parsed
+                self.analyzeReport = analysis
+                if let startups { self.startupItems = startups }
+            }
+        }
+    }
+
     // 100% In-Process Diagnostics (~0.4ms, ZERO subprocesses!)
-    func runDoctorCheck() {
+    func runDoctorCheck(silent: Bool = false) {
         bgQueue.async { [weak self] in
             guard let self else { return }
             _ = self.ledger.scanIncremental()
@@ -628,12 +690,67 @@ final class MonitorStore {
             DispatchQueue.main.async {
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
-                self.doctorSheetTab = .check
-                withAnimation(.easeOut(duration: 0.16)) {
-                    self.showDoctorSheet = true
+                if !silent {
+                    self.selectedTab = .maintenance
+                    self.maintenanceSection = .optimize
+                    let warns = parsed.filter { !$0.ok }.count
+                    self.showToast(warns == 0 ? "自检通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
                 }
-                let warns = parsed.filter { !$0.ok }.count
-                self.showToast(warns == 0 ? "诊断通过 (\(parsed.count) 项)" : "发现 \(warns) 项告警")
+            }
+        }
+    }
+
+    func refreshUninstallApps(force: Bool = false) {
+        guard !isScanningApps else { return }
+        if !force && !installedAppsForUninstall.isEmpty && Date().timeIntervalSince(lastUninstallScan) < 15 {
+            return
+        }
+        isScanningApps = true
+        lastUninstallScan = Date()
+        let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        bgQueue.async { [weak self] in
+            let list = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
+            DispatchQueue.main.async {
+                self?.installedAppsForUninstall = list
+                self?.isScanningApps = false
+            }
+        }
+    }
+
+    func uninstallApp(_ app: PulseBarUninstaller.InstalledApp, includeLeftovers: Bool = true) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        let running = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == app.bundleID }
+        if !running.isEmpty {
+            showToast("正在关闭 \(app.name)…")
+            for r in running { r.terminate() }
+        }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            if !running.isEmpty {
+                for _ in 0..<25 {
+                    if running.allSatisfy({ $0.isTerminated }) { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+            let report = PulseBarUninstaller.uninstall(app: app, includeLeftovers: includeLeftovers, dryRun: false)
+            let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
+            DispatchQueue.main.async {
+                self.installedAppsForUninstall = updated
+                self.isMaintaining = false
+            }
+            self.showToast(report.message)
+        }
+    }
+
+    func revealInFinder(path: String) {
+        let url = URL(fileURLWithPath: path)
+        DispatchQueue.main.async {
+            if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                self.showToast("路径不存在")
             }
         }
     }
@@ -746,21 +863,7 @@ final class MonitorStore {
     }
 
     private func runStdoutProcess(path: String, args: [String]) -> (Int32, String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
-        } catch {
-            return (-1, "")
-        }
+        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: false)
     }
 
     private func systemProxyCurlArgs() -> [String] {

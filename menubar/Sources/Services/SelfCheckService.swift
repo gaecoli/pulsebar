@@ -43,6 +43,8 @@ enum PulseBarHygiene {
         let itemCount: Int
         let bytes: Int64
         let cleanableByDefault: Bool // false = review-only (installers, dev caches, Trash)
+        let openPath: String?
+        let truncated: Bool
     }
 
     struct AnalyzeReport {
@@ -116,7 +118,7 @@ enum PulseBarHygiene {
         return (entries, nil)
     }
 
-    private static func isWhitelisted(_ path: String, entries: [String]) -> Bool {
+    static func isPathWhitelisted(_ path: String, entries: [String]) -> Bool {
         guard !entries.isEmpty else { return false }
         let std = (path as NSString).standardizingPath
         for w in entries {
@@ -150,7 +152,7 @@ enum PulseBarHygiene {
         func consider(_ path: String, kind: String, scope: Scope, bytes: Int64) {
             let std = (path as NSString).standardizingPath
             guard seen.insert(std).inserted else { return }
-            if isWhitelisted(std, entries: whitelist) {
+            if isPathWhitelisted(std, entries: whitelist) {
                 skipped.append(std)
                 return
             }
@@ -357,37 +359,37 @@ enum PulseBarHygiene {
         let fm = FileManager.default
         var categories: [AnalyzeCategory] = []
 
-        func bucket(_ id: String, _ label: String, _ detail: String, cleanable: Bool, filter: (Item) -> Bool) -> Int64 {
+        func bucket(_ id: String, _ label: String, _ detail: String, cleanable: Bool, openPath: String? = nil, filter: (Item) -> Bool) -> Int64 {
             let matched = scanRes.items.filter(filter)
             guard !matched.isEmpty else { return 0 }
             let total = matched.reduce(Int64(0)) { $0 + $1.bytes }
-            categories.append(AnalyzeCategory(id: id, label: label, detail: detail, itemCount: matched.count, bytes: total, cleanableByDefault: cleanable))
+            categories.append(AnalyzeCategory(id: id, label: label, detail: detail, itemCount: matched.count, bytes: total, cleanableByDefault: cleanable, openPath: openPath, truncated: false))
             return total
         }
 
-        let selfBytes = bucket("self", "PulseBar 旧残留", "旧缓存 / 迁移前遗留 / 旧 LaunchAgent", cleanable: true) { $0.scope == .self }
-        let brewBytes = bucket("brew-stale", "Homebrew 超期缓存", "超过 7 天的下载包与 bottle", cleanable: true) { $0.kind == "brew-stale" }
-        let logBytes = bucket("crash-log", "超期崩溃日志", "超过 14 天的 DiagnosticReports", cleanable: true) { $0.kind == "crash-log" }
-        let installerBytes = bucket("installers", "下载目录安装包", "~/Downloads/*.{dmg,pkg,iso}（仅移入废纸篓）", cleanable: false) { $0.scope == .installers }
+        let selfBytes = bucket("self", "PulseBar 旧残留", "旧缓存 / 迁移遗留 / 旧启动代理", cleanable: true, openPath: "\(home)/.cache/pulsebar") { $0.scope == .self }
+        let brewBytes = bucket("brew-stale", "Homebrew 超期缓存", "超过 7 天的下载包与 bottle", cleanable: true, openPath: "\(home)/Library/Caches/Homebrew/downloads") { $0.kind == "brew-stale" }
+        let logBytes = bucket("crash-log", "超期崩溃日志", "超过 14 天的系统诊断日志", cleanable: true, openPath: "\(home)/Library/Logs/DiagnosticReports") { $0.kind == "crash-log" }
+        let installerBytes = bucket("installers", "下载目录安装包", "仅移入废纸篓，自动跳过挂载中镜像", cleanable: false, openPath: "\(home)/Downloads") { $0.scope == .installers }
 
         var reviewBytes: Int64 = 0
         for (label, rel) in devCacheCandidates {
             let full = "\(home)/\(rel)"
             var st = stat()
             guard Darwin.lstat(full, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
-            let bytes = directoryBytesNoFollow(full, fm: fm)
+            let (bytes, trunc) = directoryBytesBounded(full, fm: fm)
             guard bytes >= 1024 * 1024 else { continue } // Hide tiny <1MB noise
             reviewBytes += bytes
-            categories.append(AnalyzeCategory(id: "dev:\(rel)", label: label, detail: "开发缓存（仅供评估，不自动删除）", itemCount: 1, bytes: bytes, cleanableByDefault: false))
+            categories.append(AnalyzeCategory(id: "dev:\(rel)", label: label, detail: "开发缓存 · 点击在 Finder 中打开", itemCount: 1, bytes: bytes, cleanableByDefault: false, openPath: full, truncated: trunc))
         }
 
         let trashPath = "\(home)/.Trash"
         var trashSt = stat()
         if Darwin.lstat(trashPath, &trashSt) == 0, (trashSt.st_mode & S_IFMT) == S_IFDIR {
-            let trashBytes = directoryBytesNoFollow(trashPath, fm: fm)
+            let (trashBytes, trunc) = directoryBytesBounded(trashPath, fm: fm)
             if trashBytes >= 1024 * 1024 {
                 reviewBytes += trashBytes
-                categories.append(AnalyzeCategory(id: "trash", label: "废纸篓", detail: "~/.Trash（如需释放请手动清空）", itemCount: 1, bytes: trashBytes, cleanableByDefault: false))
+                categories.append(AnalyzeCategory(id: "trash", label: "废纸篓", detail: "如需释放请手动清空 · 点击打开", itemCount: 1, bytes: trashBytes, cleanableByDefault: false, openPath: trashPath, truncated: trunc))
             }
         }
 
@@ -417,29 +419,16 @@ enum PulseBarHygiene {
     }
 
     private static func detectMountedDMGPaths() -> Set<String> {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        proc.arguments = ["info"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return [] }
-            var paths = Set<String>()
-            for line in text.split(separator: "\n") where line.hasPrefix("image-path") {
-                if let colon = line.firstIndex(of: ":") {
-                    let p = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !p.isEmpty { paths.insert((p as NSString).standardizingPath) }
-                }
+        let (code, text) = PulseBarSystemOps.runProcess(path: "/usr/bin/hdiutil", args: ["info"], mergeStderr: false)
+        guard code == 0, !text.isEmpty else { return [] }
+        var paths = Set<String>()
+        for line in text.split(separator: "\n") where line.hasPrefix("image-path") {
+            if let colon = line.firstIndex(of: ":") {
+                let p = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !p.isEmpty { paths.insert((p as NSString).standardizingPath) }
             }
-            return paths
-        } catch {
-            return []
         }
+        return paths
     }
 
     private static func isRegularNonEmptyFile(_ path: String) -> Bool {
@@ -448,12 +437,29 @@ enum PulseBarHygiene {
         return (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0
     }
 
-    private static func directoryBytesNoFollow(_ root: String, fm: FileManager) -> Int64 {
+    static func directoryBytesBounded(
+        _ root: String,
+        fm: FileManager = .default,
+        maxEntries: Int = 25_000,
+        maxSeconds: TimeInterval = 0.12
+    ) -> (bytes: Int64, truncated: Bool) {
         var total: Int64 = 0
+        var visited = 0
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds + UInt64(maxSeconds * 1_000_000_000)
         var stack: [String] = [root]
         while let dir = stack.popLast() {
+            if visited >= maxEntries || DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                return (total, true)
+            }
             guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for name in entries {
+                visited += 1
+                if visited > maxEntries {
+                    return (total, true)
+                }
+                if (visited & 0xFF) == 0 && DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                    return (total, true)
+                }
                 let full = "\(dir)/\(name)"
                 var st = stat()
                 guard Darwin.lstat(full, &st) == 0 else { continue }
@@ -465,6 +471,10 @@ enum PulseBarHygiene {
                 }
             }
         }
-        return total
+        return (total, false)
+    }
+
+    private static func directoryBytesNoFollow(_ root: String, fm: FileManager) -> Int64 {
+        directoryBytesBounded(root, fm: fm, maxEntries: 25_000, maxSeconds: 0.12).bytes
     }
 }

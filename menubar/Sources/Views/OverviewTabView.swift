@@ -35,6 +35,20 @@ extension PopoverView {
                                 .padding(.vertical, 1.5)
                                 .background(tCol.opacity(0.14), in: Capsule())
                         }
+                        let hs = store.healthScore
+                        let hCol: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
+                        Button {
+                            store.openMaintenanceTab(section: .optimize)
+                        } label: {
+                            Text("\(hs.score)分")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(hCol)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(hCol.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("系统健康分（点击进入「维护」）")
                         Spacer()
                         Text(String(format: "%d核 · %.2f", store.hostCPUCores, store.hostLoad1))
                             .font(.system(size: 9, design: .monospaced))
@@ -413,7 +427,7 @@ extension PopoverView {
                 HStack(spacing: 5) {
                     quickMiniBtn("清 DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
                     quickMiniBtn("清洁", icon: "sparkles") { store.startCleanScreen() }
-                    quickMiniBtn("诊断", icon: "checkmark.shield") { store.runDoctorCheck() }
+                    quickMiniBtn("维护", icon: "wrench.and.screwdriver") { store.openMaintenanceTab() }
                     quickMiniBtn("周报", icon: "doc.on.doc") { store.copyWeeklyReport() }
                     quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }
                 }

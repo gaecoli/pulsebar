@@ -93,49 +93,32 @@ final class EgressGeoService {
     }
 
     private func probeSurgePoP() -> (policy: String, iata: String)? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: Self.surgeCLIPath)
-        proc.arguments = ["http", "probe", "https://api.anthropic.com"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0, let out = String(data: data, encoding: .utf8) else { return nil }
-            var policy = ""
-            var iata = ""
-            for raw in out.components(separatedBy: "\n") {
-                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                let low = t.lowercased()
-                if low.hasPrefix("policy:") {
-                    policy = String(t.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-                } else if low.hasPrefix("cf-ray:") {
-                    let val = String(t.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-                    if let dash = val.lastIndex(of: "-") {
-                        iata = String(val[val.index(after: dash)...]).trimmingCharacters(in: .whitespaces).uppercased()
-                    }
+        let (code, out) = PulseBarSystemOps.runProcess(
+            path: Self.surgeCLIPath,
+            args: ["http", "probe", "https://api.anthropic.com"],
+            mergeStderr: false
+        )
+        guard code == 0, !out.isEmpty else { return nil }
+        var policy = ""
+        var iata = ""
+        for raw in out.components(separatedBy: "\n") {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let low = t.lowercased()
+            if low.hasPrefix("policy:") {
+                policy = String(t.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            } else if low.hasPrefix("cf-ray:") {
+                let val = String(t.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                if let dash = val.lastIndex(of: "-") {
+                    iata = String(val[val.index(after: dash)...]).trimmingCharacters(in: .whitespaces).uppercased()
                 }
             }
-            return iata.isEmpty ? nil : (policy, iata)
-        } catch {
-            return nil
         }
+        return iata.isEmpty ? nil : (policy, iata)
     }
 
     // Uses short-lived `/usr/bin/curl` instead of in-process URLSession so CFNetwork/BoringSSL/TLS trust caches
     // (+18 MB Real Memory Size RSS) are NEVER mapped into PulseBar's address space!
     private func probeIPWhoIs() -> EgressTZInfo? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        proc.arguments = ["-fsSL", "-m", "3", "-A", "PulseBar/2.0", "https://ipwho.is/"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-
         struct GeoDTO: Decodable {
             struct TZ: Decodable { let id: String? }
             let success: Bool?
@@ -144,19 +127,18 @@ final class EgressGeoService {
             let timezone: TZ?
         }
 
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0,
-                  let dto = try? JSONDecoder().decode(GeoDTO.self, from: data),
-                  dto.success == true,
-                  let tz = dto.timezone?.id, !tz.isEmpty else { return nil }
-            let cc = (dto.country_code ?? "US").uppercased()
-            let loc = Self.countryLocaleTable[cc] ?? "en_US.UTF-8"
-            return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc)
-        } catch {
-            return nil
-        }
+        let (code, out) = PulseBarSystemOps.runProcess(
+            path: "/usr/bin/curl",
+            args: ["-fsSL", "-m", "3", "-A", "PulseBar/2.0", "https://ipwho.is/"],
+            mergeStderr: false
+        )
+        guard code == 0,
+              let data = out.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(GeoDTO.self, from: data),
+              dto.success == true,
+              let tz = dto.timezone?.id, !tz.isEmpty else { return nil }
+        let cc = (dto.country_code ?? "US").uppercased()
+        let loc = Self.countryLocaleTable[cc] ?? "en_US.UTF-8"
+        return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc)
     }
 }

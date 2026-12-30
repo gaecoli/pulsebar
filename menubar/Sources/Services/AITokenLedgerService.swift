@@ -1588,29 +1588,29 @@ final class AITokenLedgerService {
 
     func runDiagnostics() -> [(ok: Bool, label: String, detail: String)] {
         var rows: [(ok: Bool, label: String, detail: String)] = []
-        rows.append((true, "Single-Process Engine", "pure Swift + PBL3 LZ4 binary ledger (0 daemons)"))
+        rows.append((true, "单进程引擎", "纯 Swift 原生 · 0 后台守护进程"))
 
         var st = stat()
         if Darwin.lstat(binaryLedgerPath, &st) == 0 {
             let perm = st.st_mode & 0o777
             let isSym = (st.st_mode & S_IFMT) == S_IFLNK
             if isSym {
-                rows.append((false, "Binary Ledger (PBL3)", "ledger.pbl is a symlink"))
+                rows.append((false, "本地账本存储", "ledger.pbl 为符号链接，存在安全风险"))
             } else if (perm & 0o077) != 0 {
-                rows.append((false, "Binary Ledger (PBL3)", String(format: "mode %04o too open (want 0600)", perm)))
+                rows.append((false, "本地账本存储", String(format: "权限 %04o 过宽（建议 0600 仅本机可读）", perm)))
             } else {
-                rows.append((true, "Binary Ledger (PBL3)", String(format: "mode %04o, %lld B (varint+LZ4)", perm, st.st_size)))
+                rows.append((true, "本地账本存储", String(format: "0600 仅本机可读 · %lld B (LZ4)", st.st_size)))
             }
         } else {
-            rows.append((true, "Binary Ledger (PBL3)", "in-memory ready (flushes on token change)"))
+            rows.append((true, "本地账本存储", "内存就绪（有新记录时自动落盘）"))
         }
 
-        rows.append((true, "Ledger Integrity", "PBL3 v3, tz=\(ledgerTZIdentifier), files=\(trackedFilesCount), buckets=\(bucketsCount)"))
+        rows.append((true, "账本完整性", "PBL3 v3 · 时区 \(ledgerTZIdentifier) · 已追踪 \(trackedFilesCount) 文件 / \(bucketsCount) 分桶"))
 
         let (_, summary) = buildSnapshots(refreshQuotasAndGeo: false)
         if let ph = summary.providerHealth {
             let active = ph.map { "\($0.provider):\($0.status)(\($0.eventsTotal))" }.joined(separator: " ")
-            rows.append((true, "AI Providers", active))
+            rows.append((true, "AI 工具数据源", active))
         }
 
         let surgeDir = "\(home)/Library/Application Support/Surge/Profiles"
@@ -1622,51 +1622,50 @@ final class AITokenLedgerService {
                 return m1 < m2
             }), let text = try? String(contentsOfFile: latestConf, encoding: .utf8) {
                 if text.contains("udp-policy-not-supported-behaviour = REJECT") {
-                    rows.append((true, "Surge UDP Guard", "REJECT on unsupported UDP (no QUIC leak)"))
+                    rows.append((true, "Surge 防泄漏", "已拒绝不支持的 UDP（无 QUIC 泄漏）"))
                 } else {
-                    rows.append((false, "Surge UDP Guard", "missing udp-policy-not-supported-behaviour = REJECT"))
+                    rows.append((false, "Surge 防泄漏", "缺少 udp-policy-not-supported-behaviour = REJECT"))
                 }
             }
         }
 
         let pubV6 = Self.detectPublicIPv6Addresses()
         if pubV6.isEmpty {
-            rows.append((true, "IPv6 Leak Check", "no global public IPv6 bound"))
+            rows.append((true, "IPv6 泄漏检查", "安全，无公网 IPv6 地址暴露"))
         } else {
-            rows.append((false, "IPv6 Leak Check", "public IPv6 active: \(pubV6.joined(separator: ", "))"))
+            rows.append((false, "IPv6 泄漏检查", "检测到公网 IPv6：\(pubV6.joined(separator: ", "))"))
         }
 
         let envTZ = ProcessInfo.processInfo.environment["TZ"] ?? ""
-        rows.append((true, "Zero-Invasion TZ", envTZ.isEmpty ? "global TZ untouched (per-app isolation)" : "isolated TZ=\(envTZ)"))
+        rows.append((true, "零入侵时区隔离", envTZ.isEmpty ? "未污染全局时区，按应用独立隔离" : "已隔离 TZ=\(envTZ)"))
 
         let extPaths = [
             Bundle.main.resourceURL?.appendingPathComponent("chrome-ext/manifest.json").path,
             "/Applications/PulseBar.app/Contents/Resources/chrome-ext/manifest.json"
         ].compactMap { $0 }
         if extPaths.contains(where: { FileManager.default.fileExists(atPath: $0) }) {
-            rows.append((true, "Chrome AI Shield", "MV3 TZ + WebRTC + Accept-Language ready"))
+            rows.append((true, "Chrome 隔离扩展", "MV3 时区 + WebRTC + 语言伪装就绪"))
         }
 
         let hygiene = PulseBarHygiene.scan(home: home, includeSystem: false, includeInstallers: true)
         if let wlErr = hygiene.whitelistError {
-            rows.append((false, "Hygiene & Installers", wlErr))
+            rows.append((false, "缓存与安装包", wlErr))
         } else {
             let selfItems = hygiene.items.filter { $0.scope == .self }
             let dlInstallers = hygiene.items.filter { $0.scope == .installers }
             if selfItems.isEmpty && dlInstallers.isEmpty {
-                rows.append((true, "Hygiene & Installers", "clean (0 stale caches/installers)"))
+                rows.append((true, "缓存与安装包", "干净，无无用残留与安装包"))
             } else {
                 var parts: [String] = []
                 if !selfItems.isEmpty {
                     let b = selfItems.reduce(Int64(0)) { $0 + $1.bytes }
-                    parts.append("\(selfItems.count) stale (\(PulseBarHygiene.fmtBytes(b)))")
+                    parts.append("\(selfItems.count) 项旧残留（\(PulseBarHygiene.fmtBytes(b))）")
                 }
                 if !dlInstallers.isEmpty {
                     let b = dlInstallers.reduce(Int64(0)) { $0 + $1.bytes }
-                    parts.append("\(dlInstallers.count) Downloads installer(s) (\(PulseBarHygiene.fmtBytes(b)))")
+                    parts.append("\(dlInstallers.count) 个下载安装包（\(PulseBarHygiene.fmtBytes(b))）")
                 }
-                let hint = selfItems.isEmpty ? "pulsebar clean --dry-run" : "pulsebar doctor --clean"
-                rows.append((selfItems.isEmpty, "Hygiene & Installers", "\(parts.joined(separator: ", ")) — \(hint)"))
+                rows.append((selfItems.isEmpty, "缓存与安装包", parts.joined(separator: "，") + " · 可在「清理」中一键处理"))
             }
         }
 

@@ -6,12 +6,14 @@ import AppKit
 enum MonitorTab: String, CaseIterable {
     case overview = "概览"
     case ai = "AI"
+    case maintenance = "维护"
     case devices = "设备"
 
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .ai: return "sparkles"
+        case .maintenance: return "wrench.and.screwdriver"
         case .devices: return "display.2"
         }
     }
@@ -34,7 +36,6 @@ struct PopoverView: View {
     var hw = HardwareController.shared
     @Bindable var fed = FederationService.shared
     var onClose: (() -> Void)? = nil
-    @State var tab: MonitorTab = .overview
     @State var range: TokenRange = .today
     @State var procSort: ProcSort = .cpu
     @State var hoveredNetID: Int?
@@ -42,6 +43,8 @@ struct PopoverView: View {
     @State var hoveredProcID: String?
     @State var pairCodeInput: String = ""
     @State var pairingTargetID: String?
+    @State var uninstallSearch: String = ""
+    @State var expandedAppID: String?
     @Namespace var tabNS
 
     var body: some View {
@@ -77,31 +80,27 @@ struct PopoverView: View {
                 }
                 glassTabBar
 
-                if tab == .ai {
+                if store.selectedTab == .ai {
                     aiRangeBar
                 }
 
                 ScrollView(.vertical, showsIndicators: true) {
                     Group {
-                        switch tab {
+                        switch store.selectedTab {
                         case .overview: overviewTab
                         case .ai: aiTab
+                        case .maintenance: maintenanceTab
                         case .devices: devicesTab
                         }
                     }
                     .padding(.vertical, 2)
                     .padding(.trailing, 2)
                 }
-                .frame(height: tab == .ai ? 441 : 475)
+                .frame(height: store.selectedTab == .ai ? 441 : 475)
 
                 footerBar
             }
             .padding(12)
-
-            if store.showDoctorSheet {
-                doctorOverlayView
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
 
             if let toast = store.toastText {
                 Text(toast)
@@ -122,9 +121,14 @@ struct PopoverView: View {
         .background(keyboardShortcutsLayer)
         .onAppear {
             store.setPanelVisible(true)
+            if store.selectedTab == .maintenance {
+                store.refreshMaintenanceSection(force: false)
+            }
         }
-        .onChange(of: tab) { _, newTab in
-            if newTab == .devices {
+        .onChange(of: store.selectedTab) { _, newTab in
+            if newTab == .maintenance {
+                store.refreshMaintenanceSection(force: false)
+            } else if newTab == .devices {
                 hw.refreshOnOpen()
                 fed.refreshPairedStatuses()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
@@ -141,319 +145,24 @@ struct PopoverView: View {
 
     private var keyboardShortcutsLayer: some View {
         Group {
-            Button("") { tab = .overview }.keyboardShortcut("1", modifiers: .command)
-            Button("") { tab = .ai }.keyboardShortcut("2", modifiers: .command)
-            Button("") { tab = .devices }.keyboardShortcut("3", modifiers: .command)
-            Button("") { store.triggerRefresh() }.keyboardShortcut("r", modifiers: .command)
+            Button("") { store.selectedTab = .overview }.keyboardShortcut("1", modifiers: .command)
+            Button("") { store.selectedTab = .ai }.keyboardShortcut("2", modifiers: .command)
+            Button("") { store.openMaintenanceTab() }.keyboardShortcut("3", modifiers: .command)
+            Button("") { store.selectedTab = .devices }.keyboardShortcut("4", modifiers: .command)
             Button("") {
-                if store.showDoctorSheet {
-                    withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
+                if store.selectedTab == .maintenance {
+                    store.refreshMaintenanceSection(force: true)
                 } else {
-                    onClose?()
+                    store.triggerRefresh()
                 }
+            }.keyboardShortcut("r", modifiers: .command)
+            Button("") {
+                onClose?()
             }.keyboardShortcut(.escape, modifiers: [])
         }
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
-    }
-
-    private var doctorOverlayView: some View {
-        let warns = store.doctorLines.filter { !$0.ok }.count
-        return ZStack {
-            Color.black.opacity(0.38)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
-                }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(warns == 0 ? .mint : .orange)
-                        .font(.system(size: 14, weight: .bold))
-                    Text(doctorSheetTitle(warns: warns))
-                        .font(.system(size: 12.5, weight: .bold))
-                    Spacer()
-                    if store.doctorSheetTab == .check {
-                        Button {
-                            let text = store.doctorLines.map { "[\($0.ok ? "PASS" : "WARN")] \($0.label): \($0.detail)" }.joined(separator: "\n")
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(text, forType: .string)
-                            store.showToast("自检报告已复制")
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .frame(width: 22, height: 22)
-                                .background(Color.white.opacity(0.12), in: Circle())
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("复制自检报告")
-                    }
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { store.showDoctorSheet = false }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 22, height: 22)
-                            .background(Color.white.opacity(0.12), in: Circle())
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                doctorTabPicker
-
-                Divider().opacity(0.25)
-
-                Group {
-                    switch store.doctorSheetTab {
-                    case .check:
-                        doctorCheckContent
-                    case .clean:
-                        doctorCleanContent
-                    case .startup:
-                        doctorStartupContent
-                    }
-                }
-            }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.92))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.9)
-            )
-            .shadow(color: Color.black.opacity(0.35), radius: 16, y: 6)
-            .padding(14)
-        }
-    }
-
-    private func doctorSheetTitle(warns: Int) -> String {
-        switch store.doctorSheetTab {
-        case .check:
-            return warns == 0 ? "系统诊断 · 全部通过 (\(store.doctorLines.count))" : "系统诊断 · \(warns) 项告警"
-        case .clean:
-            return "清理分析 · 预览与白名单"
-        case .startup:
-            return "开机启动项 · \(store.startupItems.count) 项"
-        }
-    }
-
-    private var doctorTabPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(MonitorStore.DoctorSheetTab.allCases, id: \.self) { t in
-                Button {
-                    store.doctorSheetTab = t
-                    if t == .clean {
-                        store.refreshAnalyze()
-                    } else if t == .startup {
-                        store.refreshStartupItems()
-                    }
-                } label: {
-                    Text(t.rawValue)
-                        .font(.system(size: 11, weight: store.doctorSheetTab == t ? .semibold : .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            Capsule().fill(store.doctorSheetTab == t ? Color.white.opacity(0.22) : Color.clear)
-                        )
-                        .foregroundStyle(store.doctorSheetTab == t ? .primary : .secondary)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(Color.black.opacity(0.14), in: Capsule())
-    }
-
-    private var doctorCheckContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(store.doctorLines.enumerated()), id: \.offset) { _, item in
-                        doctorRow(ok: item.ok, label: item.label, detail: item.detail)
-                    }
-                }
-            }
-            .frame(maxHeight: 320)
-
-            HStack(spacing: 6) {
-                Button {
-                    store.runOptimize()
-                } label: {
-                    Label(store.isMaintaining ? "优化中…" : "一键优化", systemImage: "wand.and.stars")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .foregroundStyle(.blue)
-                }
-                .buttonStyle(.plain)
-                .disabled(store.isMaintaining)
-                .help("安全清理残留 + 刷新 DNS + 重建 QuickLook 缩略图缓存 + 回收空闲内存页")
-
-                Button {
-                    store.doctorSheetTab = .clean
-                    store.refreshAnalyze()
-                } label: {
-                    Label("扫描清理", systemImage: "sparkles")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private var doctorCleanContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let rep = store.analyzeReport {
-                if let err = rep.whitelistError {
-                    doctorRow(ok: false, label: "白名单异常", detail: err)
-                } else if rep.categories.isEmpty {
-                    doctorRow(ok: true, label: "非常干净", detail: "未发现无用残留、超期缓存或下载目录安装包")
-                } else {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(rep.categories, id: \.id) { cat in
-                                let badge = cat.cleanableByDefault ? "可清理" : "仅供参考"
-                                let detailText = "\(PulseBarHygiene.fmtBytes(cat.bytes)) · \(cat.itemCount) 项 · \(cat.detail)"
-                                doctorRow(ok: !cat.cleanableByDefault, label: "\(cat.label) [\(badge)]", detail: detailText)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 285)
-                }
-
-                if rep.whitelistCount > 0 {
-                    Text("已按 ~/.config/pulsebar/whitelist 保护 \(rep.whitelistCount) 项")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 6) {
-                    Button {
-                        store.runSafeClean(includeInstallers: false)
-                    } label: {
-                        let label = rep.safeCleanBytes > 0 ? "清理缓存 (\(PulseBarHygiene.fmtBytes(rep.safeCleanBytes)))" : "清理安全缓存"
-                        Label(store.isMaintaining ? "清理中…" : label, systemImage: "trash")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .foregroundStyle(.blue)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.isMaintaining || rep.safeCleanBytes == 0)
-
-                    if rep.installerBytes > 0 {
-                        Button {
-                            store.runSafeClean(includeInstallers: true)
-                        } label: {
-                            Label("安装包进废纸篓", systemImage: "arrow.up.trash")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .foregroundStyle(.orange)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(store.isMaintaining)
-                        .help("仅将 ~/Downloads/*.{dmg,pkg,iso} 移入废纸篓，自动跳过挂载中镜像")
-                    }
-                }
-            } else {
-                Text("正在扫描分析…")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 20)
-            }
-        }
-    }
-
-    private var doctorStartupContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if store.startupItems.isEmpty {
-                doctorRow(ok: true, label: "无用户 LaunchAgents", detail: "~/Library/LaunchAgents 下暂无启动项")
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(store.startupItems) { item in
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(item.running ? Color.green : (item.enabled ? Color.orange : Color.secondary.opacity(0.4)))
-                                    .frame(width: 7, height: 7)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.program)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(item.enabled ? .primary : .secondary)
-                                    Text(item.label)
-                                        .font(.system(size: 9.2, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    store.toggleStartupItem(item)
-                                } label: {
-                                    Text(item.enabled ? "禁用" : "启用")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background((item.enabled ? Color.orange : Color.green).opacity(0.18), in: Capsule())
-                                        .foregroundStyle(item.enabled ? .orange : .green)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(store.isMaintaining || !item.editable)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                    }
-                }
-                .frame(maxHeight: 315)
-            }
-
-            Text("使用原生 launchctl disable/enable，可随时恢复，不会删除 plist")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func doctorRow(ok: Bool, label: String, detail: String) -> some View {
-        let fg: Color = ok ? Color.primary : Color.orange
-        let iconColor: Color = ok ? Color.mint : Color.orange
-        let bg: Color = ok ? Color.white.opacity(0.06) : Color.orange.opacity(0.14)
-        return HStack(alignment: .top, spacing: 6) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(iconColor)
-                .font(.system(size: 11))
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(fg)
-                if !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var headerBar: some View {
@@ -559,28 +268,29 @@ struct PopoverView: View {
     }
 
     private var glassTabBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(MonitorTab.allCases, id: \.self) { t in
+                let isSelected = store.selectedTab == t
                 Button {
-                    tab = t
+                    store.selectedTab = t
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: t.icon)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                         Text(t.rawValue)
-                            .font(.system(size: 12, weight: tab == t ? .semibold : .medium))
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6.5)
+                    .padding(.vertical, 6)
                     .background {
-                        if tab == t {
+                        if isSelected {
                             Capsule()
                                 .fill(Color.white.opacity(0.22))
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
                                 .matchedGeometryEffect(id: "activeTab", in: tabNS)
                         }
                     }
-                    .foregroundStyle(tab == t ? .primary : .secondary)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)

@@ -7,7 +7,7 @@ struct QuickMenuView: View {
     var store: MonitorStore
     @Bindable var prefs: MenuBarPreferences
     var onOpenMain: () -> Void
-    var onOpenDoctor: () -> Void
+    var onOpenMaintenance: () -> Void
     var onClose: () -> Void
 
     private let awakeChoices: [(label: String, sec: Int?, badge: String)] = [
@@ -201,16 +201,16 @@ struct QuickMenuView: View {
                         onClose()
                         onOpenMain()
                     }
+                    actionTile("维护", icon: "wrench.and.screwdriver") {
+                        onClose()
+                        onOpenMaintenance()
+                    }
+                    actionTile("优化", icon: "wand.and.stars") {
+                        store.runOptimize()
+                    }
                     actionTile("清洁", icon: "sparkles") {
                         onClose()
                         store.startCleanScreen()
-                    }
-                    actionTile("清 DNS", icon: "arrow.triangle.2.circlepath") {
-                        store.flushDNS()
-                    }
-                    actionTile("诊断", icon: "checkmark.shield") {
-                        onClose()
-                        onOpenDoctor()
                     }
                 }
 

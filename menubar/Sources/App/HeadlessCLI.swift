@@ -27,6 +27,9 @@ enum HeadlessCLI {
         case "startup":
             runStartup(args: Array(args.dropFirst(2)))
             return true
+        case "uninstall":
+            runUninstall(args: Array(args.dropFirst(2)))
+            return true
         case "report":
             runReport()
             return true
@@ -61,6 +64,8 @@ enum HeadlessCLI {
           pulsebar startup         List user LaunchAgent startup items (add --all for /Library)
           pulsebar startup enable <label>   Enable & load a user LaunchAgent
           pulsebar startup disable <label>  Disable & unload a user LaunchAgent (reversible)
+          pulsebar uninstall [list]         List installed apps & detected user leftovers
+          pulsebar uninstall <name|id> [--dry-run]  Move app + leftovers to Trash (reversible)
           pulsebar report          Generate 7-day Markdown usage report
           pulsebar once            Print JSON summary snapshot and exit
         """)
@@ -265,6 +270,45 @@ enum HeadlessCLI {
             let run = it.running ? "run" : "idle"
             let lock = it.editable ? "" : " [ro]"
             print("[\(state) | \(run)] \(it.label) (\(it.program))\(lock)")
+        }
+    }
+
+    private static func runUninstall(args: [String]) {
+        let dryRun = args.contains("--dry-run")
+        let nonFlags = args.filter { !$0.hasPrefix("-") }
+        let apps = PulseBarUninstaller.listInstalledApps()
+
+        guard let target = nonFlags.first, target != "list" else {
+            print("━━━ Installed Apps (\(apps.count)) ━━━")
+            for a in apps.prefix(30) {
+                let sz = PulseBarHygiene.fmtBytes(a.totalBytes) + (a.appTruncated ? "+" : "")
+                let lf = a.leftovers.isEmpty ? "" : " (+\(a.leftovers.count) leftovers, \(PulseBarHygiene.fmtBytes(a.leftoverBytes)))"
+                let ver = a.version.isEmpty ? "" : " v\(a.version)"
+                print("  \(a.name)\(ver) [\(a.bundleID)] — \(sz)\(lf)")
+            }
+            if apps.count > 30 {
+                print("  ... and \(apps.count - 30) more")
+            }
+            return
+        }
+
+        let low = target.lowercased()
+        guard let app = apps.first(where: { $0.bundleID.lowercased() == low || $0.name.lowercased() == low }) else {
+            print("App not found (exact name or bundleID required): \(target)")
+            return
+        }
+
+        print("Target: \(app.name) [\(app.bundleID)] — \(app.appPath) (\(PulseBarHygiene.fmtBytes(app.appBytes)))")
+        if !app.leftovers.isEmpty {
+            print("Leftovers (\(app.leftovers.count)):")
+            for lf in app.leftovers {
+                print("  - [\(lf.kind)] \(lf.path) (\(PulseBarHygiene.fmtBytes(lf.bytes)))")
+            }
+        }
+        let rep = PulseBarUninstaller.uninstall(app: app, includeLeftovers: true, dryRun: dryRun)
+        print(rep.ok ? "[OK] \(rep.message)" : "[WARN] \(rep.message)")
+        if !rep.skippedByWhitelist.isEmpty {
+            print("Protected by whitelist: \(rep.skippedByWhitelist.count) item(s)")
         }
     }
 

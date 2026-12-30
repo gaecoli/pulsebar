@@ -235,8 +235,9 @@ enum PulseBarSystemOps {
         return running
     }
 
-    // Fast POSIX spawn runner (~3.5ms vs ~79ms for Foundation.Process.waitUntilExit).
-    private static func runProcess(path: String, args: [String]) -> (Int32, String) {
+    // Shared fast POSIX spawn runner (~3.5ms vs ~79ms for Foundation.Process.waitUntilExit).
+    // When `mergeStderr` is false, stderr is routed to /dev/null so stdout stays clean for parsers.
+    static func runProcess(path: String, args: [String], mergeStderr: Bool = true) -> (Int32, String) {
         var fds: [Int32] = [0, 0]
         guard Darwin.pipe(&fds) == 0 else { return (-1, "") }
         let readFD = fds[0]
@@ -246,7 +247,11 @@ enum PulseBarSystemOps {
         posix_spawn_file_actions_init(&fileActions)
         posix_spawn_file_actions_addclose(&fileActions, readFD)
         posix_spawn_file_actions_adddup2(&fileActions, writeFD, STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&fileActions, writeFD, STDERR_FILENO)
+        if mergeStderr {
+            posix_spawn_file_actions_adddup2(&fileActions, writeFD, STDERR_FILENO)
+        } else {
+            posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        }
         posix_spawn_file_actions_addclose(&fileActions, writeFD)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
 

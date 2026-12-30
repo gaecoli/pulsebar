@@ -21,7 +21,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Resolve version & toolchain
         id: meta
@@ -53,6 +53,7 @@ jobs:
           "$BIN" clean --dry-run
           "$BIN" optimize --dry-run
           "$BIN" startup
+          "$BIN" uninstall list
 
       - name: Publish GitHub Release
         run: |
