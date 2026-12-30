@@ -73,9 +73,10 @@ enum PulseBarUninstaller {
                           bundleID != selfBundleID,
                           seen.insert(bundleID).inserted else { return }
 
-                    let name = (dict["CFBundleDisplayName"] as? String)
+                    let rawName = (dict["CFBundleDisplayName"] as? String)
                         ?? (dict["CFBundleName"] as? String)
                         ?? String(entry.dropLast(4))
+                    let displayName = resolveLocalizedAppName(appPath: appPath, fallback: rawName, fm: fm)
                     let version = (dict["CFBundleShortVersionString"] as? String)
                         ?? (dict["CFBundleVersion"] as? String)
                         ?? ""
@@ -83,12 +84,12 @@ enum PulseBarUninstaller {
                     let (appBytes, truncated) = PulseBarHygiene.directoryBytesBounded(
                         appPath, fm: fm, maxEntries: 15_000, maxSeconds: 0.08
                     )
-                    let leftovers = scanLeftovers(bundleID: bundleID, appName: name, home: home)
+                    let leftovers = scanLeftovers(bundleID: bundleID, appName: rawName, home: home)
                     let removable = fm.isDeletableFile(atPath: appPath)
 
                     results.append(InstalledApp(
                         id: bundleID,
-                        name: name,
+                        name: displayName,
                         bundleID: bundleID,
                         version: version,
                         appPath: appPath,
@@ -107,6 +108,24 @@ enum PulseBarUninstaller {
             return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
         return results
+    }
+
+    private static func resolveLocalizedAppName(appPath: String, fallback: String, fm: FileManager) -> String {
+        for lproj in ["zh-Hans.lproj", "zh_CN.lproj"] {
+            let stringsPath = "\(appPath)/Contents/Resources/\(lproj)/InfoPlist.strings"
+            if let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: Any] {
+                if let name = (dict["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+                if let name = (dict["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+            }
+        }
+        let sysName = fm.displayName(atPath: appPath)
+        let stripped = sysName.hasSuffix(".app") ? String(sysName.dropLast(4)) : sysName
+        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
     }
 
     // Strict bundleID (and exact safe appName >= 4 chars) residue scanner — never fuzzy-matches!

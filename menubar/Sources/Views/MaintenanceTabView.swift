@@ -1,6 +1,35 @@
 import SwiftUI
 import AppKit
 
+// Lightweight bounded icon cache (~16KB per 32pt icon, cleared on panel hide for zero idle RSS).
+enum AppIconCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 48
+        return c
+    }()
+
+    static func icon(forPath path: String) -> NSImage {
+        let key = path as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        let raw = NSWorkspace.shared.icon(forFile: path)
+        let target = NSSize(width: 32, height: 32)
+        let resized = NSImage(size: target, flipped: false) { rect in
+            raw.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return true
+        }
+        cache.setObject(resized, forKey: key)
+        return resized
+    }
+
+    static func clear() {
+        cache.removeAllObjects()
+    }
+}
+import AppKit
+
 extension PopoverView {
     // MARK: - 3 Dedicated Top-Level Mole Stages (清理优化 / 软件卸载 / 启动与自检)
 
@@ -397,7 +426,9 @@ extension PopoverView {
         let filtered = q.isEmpty
             ? store.installedAppsForUninstall
             : store.installedAppsForUninstall.filter {
-                $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q)
+                $0.name.lowercased().contains(q)
+                    || $0.bundleID.lowercased().contains(q)
+                    || $0.appPath.lowercased().contains(q)
             }
         let visibleApps = (showAllApps || !q.isEmpty) ? filtered : Array(filtered.prefix(8))
         let maxAppBytes = max(store.installedAppsForUninstall.map(\.totalBytes).max() ?? 1, 1)
@@ -474,31 +505,42 @@ extension PopoverView {
         let sizeStr = PulseBarHygiene.fmtBytes(app.totalBytes) + (app.appTruncated ? "+" : "")
         let ratio = min(1.0, max(0.03, Double(app.totalBytes) / Double(maxBytes)))
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1.5) {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(nsImage: AppIconCache.icon(forPath: app.appPath))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+                    .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+
+                VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 5) {
                         Text(app.name)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
                         if !app.version.isEmpty {
                             Text("v\(app.version)")
-                                .font(.system(size: 9, design: .monospaced))
+                                .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                         if app.isRunning {
                             Text("运行中")
                                 .font(.system(size: 8.5, weight: .semibold))
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
                                 .background(Color.green.opacity(0.18), in: Capsule())
                                 .foregroundStyle(.green)
                         }
                     }
-                    Text("\(app.bundleID) · 残留 \(app.leftovers.count) 项 (\(PulseBarHygiene.fmtBytes(app.leftoverBytes)))")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Text(
+                        app.leftovers.isEmpty
+                            ? "无用户残留"
+                            : "含 \(app.leftovers.count) 项残留 · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))"
+                    )
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 GeometryReader { geo in
@@ -509,11 +551,11 @@ extension PopoverView {
                             .frame(width: max(4, geo.size.width * CGFloat(ratio)))
                     }
                 }
-                .frame(width: 72, height: 4.5)
+                .frame(width: 64, height: 4.5)
 
                 Text(sizeStr)
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .frame(width: 68, alignment: .trailing)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .frame(width: 66, alignment: .trailing)
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -529,7 +571,7 @@ extension PopoverView {
                 Divider().opacity(0.18)
                 VStack(alignment: .leading, spacing: 3.5) {
                     HStack {
-                        Text("主程序 · \(app.appPath) (\(PulseBarHygiene.fmtBytes(app.appBytes)))")
+                        Text("\(app.bundleID) · \(app.appPath) (\(PulseBarHygiene.fmtBytes(app.appBytes)))")
                             .font(.system(size: 9.2, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -583,9 +625,9 @@ extension PopoverView {
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.white.opacity(expanded ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.white.opacity(expanded ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: - 5. 系统自检（宽屏 2 列网格）

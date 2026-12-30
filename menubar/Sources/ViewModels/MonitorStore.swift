@@ -269,6 +269,7 @@ final class MonitorStore {
                 startupItems.removeAll(keepingCapacity: false)
                 installedAppsForUninstall.removeAll(keepingCapacity: false)
                 purgeArtifacts.removeAll(keepingCapacity: false)
+                AppIconCache.clear()
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
                 topMemProcs.removeAll(keepingCapacity: false)
