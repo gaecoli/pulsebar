@@ -29,11 +29,18 @@ enum PulseBarHygiene {
         let dryRun: Bool
         let removedCount: Int
         let trashedCount: Int
+        let ejectedCount: Int
         let reclaimedBytes: Int64
         let skippedByWhitelist: [String]
         let skippedMounted: [String]
         let whitelistError: String?
         let details: [String]
+    }
+
+    struct MountedImage {
+        let imagePath: String
+        let device: String
+        let mountPoints: [String]
     }
 
     struct AnalyzeCategory {
@@ -281,6 +288,7 @@ enum PulseBarHygiene {
                 dryRun: dryRun,
                 removedCount: 0,
                 trashedCount: 0,
+                ejectedCount: 0,
                 reclaimedBytes: 0,
                 skippedByWhitelist: [],
                 skippedMounted: [],
@@ -290,22 +298,38 @@ enum PulseBarHygiene {
         }
 
         let fm = FileManager.default
-        let mounted: Set<String> = (includeInstallers && !dryRun)
-            ? (mountedImages ?? detectMountedDMGPaths())
-            : (mountedImages ?? [])
+        let mountedMap: [String: MountedImage] = (includeInstallers && !dryRun && mountedImages == nil)
+            ? detectMountedDMGs()
+            : [:]
+        let forcedMounted: Set<String> = mountedImages ?? []
 
         var removed = 0
         var trashed = 0
+        var ejected = 0
         var reclaimed: Int64 = 0
         var skippedMounted: [String] = []
         var details: [String] = []
         details.reserveCapacity(result.items.count)
 
         for item in result.items {
-            if item.scope == .installers && mounted.contains(item.path) {
-                skippedMounted.append(item.path)
-                details.append("skip(mounted): \((item.path as NSString).lastPathComponent)")
-                continue
+            var didEject = false
+            if item.scope == .installers && !dryRun {
+                if forcedMounted.contains(item.path) {
+                    skippedMounted.append(item.path)
+                    details.append("skip(mounted): \((item.path as NSString).lastPathComponent)")
+                    continue
+                }
+                if let img = mountedMap[item.path] {
+                    if ejectMountedDMG(img) {
+                        ejected += 1
+                        didEject = true
+                    } else {
+                        skippedMounted.append(item.path)
+                        let mp = img.mountPoints.first ?? img.device
+                        details.append("skip(busy-mounted): \((item.path as NSString).lastPathComponent) (\(mp))")
+                        continue
+                    }
+                }
             }
 
             if dryRun {
@@ -322,12 +346,14 @@ enum PulseBarHygiene {
                     trashed += 1
                     removed += 1
                     reclaimed += item.bytes
-                    details.append("trashed [\(item.kind)]: \((item.path as NSString).lastPathComponent) (\(fmtBytes(item.bytes)))")
+                    let prefix = didEject ? "ejected+trashed" : "trashed"
+                    details.append("\(prefix) [\(item.kind)]: \((item.path as NSString).lastPathComponent) (\(fmtBytes(item.bytes)))")
                 } else {
                     try fm.removeItem(atPath: item.path)
                     removed += 1
                     reclaimed += item.bytes
-                    details.append("removed [\(item.kind)]: \((item.path as NSString).lastPathComponent) (\(fmtBytes(item.bytes)))")
+                    let prefix = didEject ? "ejected+removed" : "removed"
+                    details.append("\(prefix) [\(item.kind)]: \((item.path as NSString).lastPathComponent) (\(fmtBytes(item.bytes)))")
                 }
             } catch {
                 continue
@@ -338,6 +364,7 @@ enum PulseBarHygiene {
             dryRun: dryRun,
             removedCount: removed,
             trashedCount: trashed,
+            ejectedCount: ejected,
             reclaimedBytes: reclaimed,
             skippedByWhitelist: result.skippedByWhitelist,
             skippedMounted: skippedMounted,
@@ -370,7 +397,7 @@ enum PulseBarHygiene {
         let selfBytes = bucket("self", "PulseBar 旧残留", "旧缓存 / 迁移遗留 / 旧启动代理", cleanable: true, openPath: "\(home)/.cache/pulsebar") { $0.scope == .self }
         let brewBytes = bucket("brew-stale", "Homebrew 超期缓存", "超过 7 天的下载包与 bottle", cleanable: true, openPath: "\(home)/Library/Caches/Homebrew/downloads") { $0.kind == "brew-stale" }
         let logBytes = bucket("crash-log", "超期崩溃日志", "超过 14 天的系统诊断日志", cleanable: true, openPath: "\(home)/Library/Logs/DiagnosticReports") { $0.kind == "crash-log" }
-        let installerBytes = bucket("installers", "下载目录安装包", "仅移入废纸篓，自动跳过挂载中镜像", cleanable: false, openPath: "\(home)/Downloads") { $0.scope == .installers }
+        let installerBytes = bucket("installers", "下载目录安装包", "自动推出闲置 DMG 后移入废纸篓（使用中会跳过）", cleanable: false, openPath: "\(home)/Downloads") { $0.scope == .installers }
 
         var reviewBytes: Int64 = 0
         for (label, rel) in devCacheCandidates {
@@ -427,17 +454,60 @@ enum PulseBarHygiene {
         return "\(bytes) B"
     }
 
-    private static func detectMountedDMGPaths() -> Set<String> {
+    static func detectMountedDMGs() -> [String: MountedImage] {
         let (code, text) = PulseBarSystemOps.runProcess(path: "/usr/bin/hdiutil", args: ["info"], mergeStderr: false)
-        guard code == 0, !text.isEmpty else { return [] }
-        var paths = Set<String>()
-        for line in text.split(separator: "\n") where line.hasPrefix("image-path") {
-            if let colon = line.firstIndex(of: ":") {
-                let p = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !p.isEmpty { paths.insert((p as NSString).standardizingPath) }
+        guard code == 0, !text.isEmpty else { return [:] }
+        var result: [String: MountedImage] = [:]
+        var curPath: String?
+        var curDevice: String?
+        var curMounts: [String] = []
+
+        func flush() {
+            if let path = curPath, let dev = curDevice {
+                result[path] = MountedImage(imagePath: path, device: dev, mountPoints: curMounts)
+            }
+            curPath = nil
+            curDevice = nil
+            curMounts = []
+        }
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.hasPrefix("====") {
+                flush()
+                continue
+            }
+            if line.hasPrefix("image-path") {
+                if let colon = line.firstIndex(of: ":") {
+                    let p = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !p.isEmpty { curPath = (p as NSString).standardizingPath }
+                }
+            } else if line.hasPrefix("/dev/disk") {
+                let cols = line.split(separator: "\t", omittingEmptySubsequences: true)
+                if let first = cols.first {
+                    let dev = first.trimmingCharacters(in: .whitespaces)
+                    if curDevice == nil { curDevice = dev }
+                }
+                for col in cols.dropFirst() {
+                    let trimmed = col.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("/Volumes/") {
+                        curMounts.append(trimmed)
+                    }
+                }
             }
         }
-        return paths
+        flush()
+        return result
+    }
+
+    // Safely eject a mounted DMG without -force: macOS automatically refuses if any app/file on the volume is busy.
+    private static func ejectMountedDMG(_ img: MountedImage) -> Bool {
+        let (code, _) = PulseBarSystemOps.runProcess(
+            path: "/usr/sbin/diskutil",
+            args: ["eject", img.device],
+            mergeStderr: true
+        )
+        return code == 0
     }
 
     private static func isRegularNonEmptyFile(_ path: String) -> Bool {

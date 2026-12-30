@@ -796,7 +796,14 @@ final class MonitorStore {
             if let err = report.whitelistError {
                 self.showToast("清理中止：\(err)")
             } else if report.removedCount == 0 {
-                self.showToast(report.skippedMounted.isEmpty ? "已经很干净了" : "已跳过挂载中的 DMG")
+                if report.skippedMounted.isEmpty {
+                    self.showToast("已经很干净了")
+                } else {
+                    let names = report.skippedMounted.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                    self.showToast("镜像正在使用无法推出：\(names)")
+                }
+            } else if report.ejectedCount > 0 {
+                self.showToast("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
             } else {
                 let verb = report.trashedCount > 0 ? "已清理/移入废纸篓" : "已清理"
                 self.showToast("\(verb) \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")

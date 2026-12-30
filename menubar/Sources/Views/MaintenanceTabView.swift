@@ -127,7 +127,7 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || instBytes == 0)
-                    .help("将 ~/Downloads/*.{dmg,pkg,iso} 移入废纸篓（跳过挂载中 DMG）")
+                    .help("将 ~/Downloads/*.{dmg,pkg,iso} 移入废纸篓（闲置已挂载 DMG 会先自动推出）")
 
                     Button {
                         store.purgeArtifactsAction(store.purgeArtifacts)
