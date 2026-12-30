@@ -32,11 +32,43 @@ enum DS {
     }
 
     enum Palette {
-        // Luminous neutral surfaces (bright airy frost in Light, deep calm slate in Dark)
-        static let windowScrim = Color(nsColor: .windowBackgroundColor).opacity(0.26)
-        static let cardFill = Color(nsColor: .controlBackgroundColor).opacity(0.62)
-        static let surfaceSubtle = Color.primary.opacity(0.045)
-        static let hairline = Color.primary.opacity(0.08)
+        // Adaptive cool pearl-porcelain light surfaces + deep slate dark surfaces (zero muddy gray)
+        private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+            Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .darkAqua
+                    || appearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .vibrantDark
+                    ? dark : light
+            })
+        }
+
+        static let windowScrim = adaptive(
+            light: NSColor(calibratedRed: 0.972, green: 0.980, blue: 0.992, alpha: 0.80),
+            dark: NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 0.72)
+        )
+        static let sidebarFill = adaptive(
+            light: NSColor(calibratedRed: 0.925, green: 0.942, blue: 0.968, alpha: 0.84),
+            dark: NSColor(calibratedRed: 0.085, green: 0.095, blue: 0.12, alpha: 0.82)
+        )
+        static let cardFill = adaptive(
+            light: NSColor(calibratedRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.90),
+            dark: NSColor(calibratedRed: 0.16, green: 0.175, blue: 0.21, alpha: 0.74)
+        )
+        static let cardBorder = adaptive(
+            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.09),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.10)
+        )
+        static let cardShadow = adaptive(
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.38, alpha: 0.06),
+            dark: NSColor(calibratedWhite: 0.0, alpha: 0.28)
+        )
+        static let surfaceSubtle = adaptive(
+            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.048),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.065)
+        )
+        static let hairline = adaptive(
+            light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.10),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.10)
+        )
 
         // Curated, eye-friendly semantic accents (no harsh neon)
         static let accent = Color(red: 0.16, green: 0.45, blue: 0.94)       // Refined Sapphire

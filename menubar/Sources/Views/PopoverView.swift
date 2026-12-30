@@ -67,7 +67,7 @@ struct PopoverView: View {
             HStack(spacing: 0) {
                 sidebarRail
                 Rectangle()
-                    .fill(Color.primary.opacity(0.11))
+                    .fill(DS.Palette.hairline)
                     .frame(width: 1)
                     .ignoresSafeArea()
                 VStack(spacing: 8) {
@@ -118,7 +118,6 @@ struct PopoverView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
             }
 
             if let toast = store.toastText {
@@ -319,7 +318,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(width: DS.Size.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.062))
+        .background(DS.Palette.sidebarFill)
     }
 
     private var headerBar: some View {
@@ -356,13 +355,6 @@ struct PopoverView: View {
                 .padding(.vertical, 3)
                 .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
                 .help(store.cameraInUse && store.micInUse ? "摄像头与麦克风使用中" : (store.cameraInUse ? "摄像头使用中" : "麦克风使用中"))
-            } else if !store.hostSampleTime.isEmpty {
-                Text(store.hostSampleTime)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.1), in: Capsule())
             }
             // Keep-awake coffee duration menu (single click picks duration or turns off)
             Menu {

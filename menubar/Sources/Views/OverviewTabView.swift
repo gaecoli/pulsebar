@@ -467,11 +467,20 @@ extension PopoverView {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Text(shortRegion)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(info.tz)
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe.americas.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(DS.Palette.accent)
+                        Text(shortRegion)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2.5)
+                    .background(DS.Palette.accent.opacity(0.09), in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.20), lineWidth: 0.6))
+                    .help("当前 AI 出口区域：\(info.tz)")
                 }
                 HStack(spacing: 6) {
                     isolatedTerminalMenu(label: "隔离启动")

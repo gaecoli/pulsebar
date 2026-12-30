@@ -61,14 +61,14 @@ struct LiquidGlassCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.68), DS.Palette.hairline],
+                            colors: [Color.white.opacity(0.85), DS.Palette.cardBorder],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
                         lineWidth: 0.75
                     )
             )
-            .shadow(color: Color.black.opacity(0.045), radius: 7, x: 0, y: 2)
+            .shadow(color: DS.Palette.cardShadow, radius: 8, x: 0, y: 2)
     }
 }
 
