@@ -294,7 +294,7 @@ struct PopoverView: View {
                 .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
 
                 HStack {
-                    Text("⌘⇧M · 可拖动")
+                    Text("⌘⇧M")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.secondary.opacity(0.75))
                     Spacer()
