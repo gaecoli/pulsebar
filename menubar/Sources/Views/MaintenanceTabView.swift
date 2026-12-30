@@ -345,7 +345,7 @@ extension PopoverView {
                     Image(systemName: "shippingbox.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DS.Palette.indigo)
-                    Text("开发项目产物清理 (Purge)")
+                    Text("构建产物清理")
                         .font(.system(size: 11, weight: .semibold))
                     if total > 0 {
                         Text("\(items.count) 项 · \(PulseBarHygiene.fmtBytes(total))")
@@ -444,7 +444,7 @@ extension PopoverView {
                     Image(systemName: "trash.square")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.orange)
-                    Text("已装软件与智能卸载 · \(store.installedAppsForUninstall.count) 个应用")
+                    Text("已装应用 · \(store.installedAppsForUninstall.count) 个")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     if !removableFiltered.isEmpty {

@@ -5,11 +5,11 @@ import AppKit
 
 enum MonitorTab: String, CaseIterable {
     case overview = "概览"
-    case ai = "AI 算力"
-    case clean = "清理优化"
-    case uninstall = "软件卸载"
-    case startup = "启动与自检"
-    case devices = "外设互联"
+    case ai = "AI 用量"
+    case clean = "空间清理"
+    case uninstall = "应用卸载"
+    case startup = "系统体检"
+    case devices = "设备控制"
 
     var icon: String {
         switch self {
@@ -66,7 +66,10 @@ struct PopoverView: View {
 
             HStack(spacing: 0) {
                 sidebarRail
-                Divider().opacity(0.18)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.11))
+                    .frame(width: 1)
+                    .ignoresSafeArea()
                 VStack(spacing: 8) {
                     headerBar
                         .background(WindowDragArea())
@@ -115,6 +118,7 @@ struct PopoverView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
             }
 
             if let toast = store.toastText {
@@ -286,9 +290,14 @@ struct PopoverView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Button(action: { store.checkForUpdates(manual: true) }) {
-                    Label(store.hasUpdate ? "立即升级" : "检查更新", systemImage: "arrow.down.circle")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 5) {
+                        Label(store.hasUpdate ? "有新版本 v\(store.latestVersion ?? "")" : "检查更新", systemImage: "arrow.down.circle")
+                            .font(.system(size: 11, weight: store.hasUpdate ? .semibold : .medium))
+                        if store.hasUpdate {
+                            Circle().fill(DS.Palette.accent).frame(width: 6, height: 6)
+                        }
+                        Spacer(minLength: 0)
+                    }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
@@ -310,7 +319,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(width: DS.Size.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.024))
+        .background(Color.primary.opacity(0.062))
     }
 
     private var headerBar: some View {

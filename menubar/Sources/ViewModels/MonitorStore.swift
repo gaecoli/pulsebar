@@ -119,7 +119,7 @@ final class MonitorStore {
         let ts = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
         return ts > 0 ? Date(timeIntervalSince1970: ts) : .distantPast
     }()
-    @ObservationIgnored private let autoUpdateCheckInterval: TimeInterval = 86400 // Match Sparkle/Mole default: 24h
+    @ObservationIgnored private let autoUpdateCheckInterval: TimeInterval = 21600 // Auto-check every 6h
     @ObservationIgnored private var expectedZipSHA256: String?
     @ObservationIgnored private var lastLedgerScan: Date = .distantPast
     @ObservationIgnored private var lastAppsScan: Date = .distantPast
@@ -935,10 +935,13 @@ final class MonitorStore {
             var detectedTag: String?
             var detectedSHA: String?
 
-            // 1) Primary: Cask feed gives BOTH version & SHA-256 in a single tiny GET (just like Sparkle appcast.xml!)
+            // 1) Primary: Cask feed gives BOTH version & SHA-256 in a single tiny GET (cache-busted on manual check)
+            let caskURL = manual
+                ? "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb?t=\(Int(Date().timeIntervalSince1970))"
+                : "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"
             let (caskCode, caskText) = self.runStdoutProcess(
                 path: "/usr/bin/curl",
-                args: proxyArgs + ["-fsSL", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"]
+                args: proxyArgs + ["-fsSL", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", caskURL]
             )
             if caskCode == 0 {
                 for line in caskText.split(separator: "\n") {
