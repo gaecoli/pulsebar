@@ -76,7 +76,10 @@ enum PulseBarHygiene {
         ("Bun Cache", ".bun/install/cache"),
         ("pip Cache", "Library/Caches/pip"),
         ("uv Cache", ".cache/uv"),
+        ("Poetry Cache", "Library/Caches/pypoetry"),
         ("Yarn Cache", "Library/Caches/Yarn"),
+        ("Gradle Cache", ".gradle/caches"),
+        ("Maven Repo", ".m2/repository"),
         ("Go Build Cache", "Library/Caches/go-build"),
         ("Cargo Cache", ".cargo/registry/cache")
     ]
