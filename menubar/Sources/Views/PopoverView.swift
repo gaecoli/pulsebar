@@ -192,7 +192,7 @@ struct PopoverView: View {
 
     private var sidebarRail: some View {
         let hs = store.healthScore
-        let hCol: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
+        let hCol: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
         let warns = store.doctorLines.filter { !$0.ok }.count
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -260,8 +260,9 @@ struct PopoverView: View {
                         .background {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color.white.opacity(0.18))
-                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7))
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.82))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.6))
+                                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
                                     .matchedGeometryEffect(id: "activeTab", in: tabNS)
                             }
                         }
@@ -304,7 +305,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(width: DS.Size.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.035))
+        .background(Color.primary.opacity(0.024))
     }
 
     private var headerBar: some View {
@@ -555,17 +556,17 @@ struct PopoverView: View {
     }
 
     func gaugeColors(_ pct: Double, defaultPair: [Color]) -> [Color] {
-        if pct >= 85 { return [.orange, .red] }
-        if pct >= 70 { return [.yellow, .orange] }
+        if pct >= 88 { return [DS.Palette.warning, DS.Palette.danger] }
+        if pct >= 72 { return [DS.Palette.warning.opacity(0.75), DS.Palette.warning] }
         return defaultPair
     }
 
     var presenceColor: Color {
         switch store.hostPresence {
-        case "active": return .green
-        case "working": return .purple
-        case "idle": return .orange
-        default: return .gray
+        case "active": return DS.Palette.success
+        case "working": return DS.Palette.accent
+        case "idle": return DS.Palette.warning
+        default: return .secondary
         }
     }
 

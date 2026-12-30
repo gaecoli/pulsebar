@@ -4,7 +4,7 @@ extension PopoverView {
     // MARK: - Tab 1: 概览
 
     var overviewTab: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: DS.Spacing.md) {
             let hostAlerts = (store.live?.alerts ?? []).filter { $0.category != "network" }
             if !hostAlerts.isEmpty {
                 LiquidGlassCard(padding: 8) {
@@ -21,37 +21,40 @@ extension PopoverView {
                 }
             }
 
-            LiquidGlassCard(padding: 8) {
-                VStack(alignment: .leading, spacing: 5) {
+            LiquidGlassCard(padding: 11) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Text("系统资源")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                         if let tempC = store.hostSoCTempC {
-                            let tCol: Color = tempC >= 82 ? .red : (tempC >= 62 ? .orange : .green)
-                            Text(String(format: "%.0f°C", tempC))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(tCol)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(tCol.opacity(0.14), in: Capsule())
+                            let tCol: Color = tempC >= 82 ? DS.Palette.danger : (tempC >= 62 ? DS.Palette.warning : DS.Palette.success)
+                            HStack(spacing: 3) {
+                                Circle().fill(tCol).frame(width: 5, height: 5)
+                                Text(String(format: "%.0f°C", tempC))
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
                         }
                         let hs = store.healthScore
-                        let hCol: Color = hs.score >= 85 ? .mint : (hs.score >= 65 ? .orange : .red)
+                        let hCol: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
                         Button {
                             store.openMaintenanceTab()
                         } label: {
-                            Text("\(hs.score)分")
+                            Text("健康 \(hs.score)")
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(hCol)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(hCol.opacity(0.14), in: Capsule())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(hCol.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help("系统健康分（点击进入「维护」）")
+                        .help("系统健康分（点击进入「清理优化」）")
                         Spacer()
-                        Text(String(format: "%d核 · %.2f", store.hostCPUCores, store.hostLoad1))
-                            .font(.system(size: 9, design: .monospaced))
+                        Text(String(format: "%d核 · 负载 %.2f", store.hostCPUCores, store.hostLoad1))
+                            .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
@@ -77,14 +80,14 @@ extension PopoverView {
                             pct: cpuPct,
                             sub: String(format: "%d核·%.1f", store.hostCPUCores, store.hostLoad1),
                             icon: nil,
-                            colors: gaugeColors(cpuPct, defaultPair: [.cyan, .blue])
+                            colors: gaugeColors(cpuPct, defaultPair: [DS.Palette.accentSoft, DS.Palette.accent])
                         )
                         CompactRingGauge(
                             title: "内存",
                             pct: memPct,
                             sub: memSub,
                             icon: nil,
-                            colors: gaugeColors(memPct, defaultPair: [.indigo, .purple])
+                            colors: gaugeColors(memPct, defaultPair: [DS.Palette.indigoSoft, DS.Palette.indigo])
                         )
                         let diskPct = store.finderDiskUsedPct ?? 0
                         let diskFree = store.finderDiskFreeGB ?? 0
@@ -93,7 +96,7 @@ extension PopoverView {
                             pct: diskPct,
                             sub: String(format: "%.2f GB", diskFree),
                             icon: nil,
-                            colors: gaugeColors(diskPct, defaultPair: [.mint, .teal])
+                            colors: gaugeColors(diskPct, defaultPair: [DS.Palette.tealSoft, DS.Palette.teal])
                         )
                         if store.hostBatteryPct > 0 || store.hostBatteryHealthPct > 0 {
                             let batSub: String = {
@@ -110,7 +113,7 @@ extension PopoverView {
                                 pct: Double(store.hostBatteryPct),
                                 sub: batSub,
                                 icon: store.hostCharging ? "bolt.fill" : nil,
-                                colors: store.hostBatteryPct <= 20 ? [.orange, .red] : [.green, .mint]
+                                colors: store.hostBatteryPct <= 20 ? [DS.Palette.warning, DS.Palette.danger] : [DS.Palette.success.opacity(0.75), DS.Palette.success]
                             )
                         } else {
                             CompactRingGauge(
@@ -118,7 +121,7 @@ extension PopoverView {
                                 pct: 100,
                                 sub: "已通电",
                                 icon: nil,
-                                colors: [.mint, .cyan],
+                                colors: [DS.Palette.success.opacity(0.65), DS.Palette.success],
                                 isACPower: true
                             )
                         }
@@ -127,12 +130,12 @@ extension PopoverView {
             }
 
             if !hw.btBatteries.isEmpty {
-                LiquidGlassCard(padding: 8) {
+                LiquidGlassCard(padding: 9) {
                     HStack(spacing: 8) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: "bolt.batteryblock.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.mint)
+                                .foregroundStyle(DS.Palette.success)
                             Text("蓝牙电量")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
@@ -151,10 +154,10 @@ extension PopoverView {
                                         }
                                     }()
                                     let pctCol: Color = {
-                                        guard let p = bt.percent else { return .green }
-                                        if p <= 10 { return .red }
-                                        if p <= 20 { return .orange }
-                                        return .green
+                                        guard let p = bt.percent else { return DS.Palette.success }
+                                        if p <= 10 { return DS.Palette.danger }
+                                        if p <= 20 { return DS.Palette.warning }
+                                        return DS.Palette.success
                                     }()
                                     HStack(spacing: 5) {
                                         Image(systemName: iconName)
@@ -166,7 +169,7 @@ extension PopoverView {
                                         if bt.isCharging {
                                             Image(systemName: "bolt.fill")
                                                 .font(.system(size: 8))
-                                                .foregroundStyle(.yellow)
+                                                .foregroundStyle(DS.Palette.warning)
                                         }
                                         if let detail = bt.detail {
                                             Text(detail)
@@ -174,7 +177,7 @@ extension PopoverView {
                                                 .foregroundStyle(pctCol)
                                         } else if let pct = bt.percent {
                                             Text("\(pct)%")
-                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                                 .foregroundStyle(pctCol)
                                         } else {
                                             Text("已连")
@@ -182,10 +185,10 @@ extension PopoverView {
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
-                                    .padding(.horizontal, 7.5)
+                                    .padding(.horizontal, 8)
                                     .padding(.vertical, 3.5)
-                                    .background(pctCol.opacity(0.11), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(pctCol.opacity(0.24), lineWidth: 0.6))
+                                    .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
                                 }
                             }
                         }
@@ -198,20 +201,20 @@ extension PopoverView {
                 }
             }
 
-            LiquidGlassCard(padding: 8) {
+            LiquidGlassCard(padding: 10) {
                 let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
                 let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps
                 let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(hoveredPt != nil ? "网速 · \(hoveredPt!.timeLabel)" : "实时网速")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                         Spacer()
                         HStack(spacing: 10) {
                             Label(fmtSpeed(displayRx), systemImage: "arrow.down")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(DS.Palette.success)
                             Label(fmtSpeed(displayTx), systemImage: "arrow.up")
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(DS.Palette.accent)
                         }
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .contentTransition(.numericText())
@@ -247,7 +250,7 @@ extension PopoverView {
                                     p.addLine(to: CGPoint(x: xAt(series.count - 1), y: hgt))
                                     p.closeSubpath()
                                 }
-                                .fill(LinearGradient(colors: [Color.green.opacity(0.28), Color.green.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+                                .fill(LinearGradient(colors: [DS.Palette.success.opacity(0.20), DS.Palette.success.opacity(0.0)], startPoint: .top, endPoint: .bottom))
 
                                 Path { p in
                                     for (i, pt) in series.enumerated() {
@@ -255,7 +258,7 @@ extension PopoverView {
                                         if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
                                     }
                                 }
-                                .stroke(Color.green, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                                .stroke(DS.Palette.success, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
 
                                 Path { p in
                                     for (i, pt) in series.enumerated() {
@@ -263,7 +266,7 @@ extension PopoverView {
                                         if i == 0 { p.move(to: ptCG) } else { p.addLine(to: ptCG) }
                                     }
                                 }
-                                .stroke(Color.blue.opacity(0.85), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2]))
+                                .stroke(DS.Palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [3, 2]))
 
                                 if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
                                     let hx = xAt(hi)
@@ -465,14 +468,14 @@ extension PopoverView {
         let info = store.currentAITZ
         let shortRegion = (info.label.components(separatedBy: " · ").first ?? info.tz)
             .replacingOccurrences(of: "·", with: " · ")
-        return LiquidGlassCard(padding: 8) {
-            VStack(alignment: .leading, spacing: 6) {
+        return LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 5) {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(DS.Palette.accent)
                     Text("环境隔离")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
                     Text(shortRegion)
@@ -488,10 +491,10 @@ extension PopoverView {
                         Label("隔离浏览器", systemImage: "safari")
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
-                            .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.6))
-                            .foregroundStyle(.blue)
+                            .padding(.vertical, 6)
+                            .background(DS.Palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.24), lineWidth: 0.6))
+                            .foregroundStyle(DS.Palette.accent)
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -548,9 +551,9 @@ extension PopoverView {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5.5)
-            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6))
+            .padding(.vertical, 6)
+            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .menuStyle(.borderlessButton)
@@ -560,13 +563,13 @@ extension PopoverView {
     func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 3.5) {
-                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+                Image(systemName: icon).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary)
                 Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4.5)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+            .padding(.vertical, 5)
+            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)

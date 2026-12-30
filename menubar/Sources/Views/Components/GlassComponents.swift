@@ -72,13 +72,14 @@ struct LiquidGlassCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.12)],
+                            colors: [Color.white.opacity(0.68), DS.Palette.hairline],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
                         lineWidth: 0.75
                     )
             )
+            .shadow(color: Color.black.opacity(0.045), radius: 7, x: 0, y: 2)
     }
 }
 
@@ -91,51 +92,44 @@ struct CompactRingGauge: View {
     var isACPower: Bool = false
 
     var body: some View {
-        VStack(spacing: 3) {
+        let startCol = colors.first ?? DS.Palette.accentSoft
+        let endCol = colors.last ?? DS.Palette.accent
+        return VStack(spacing: 4) {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.1), lineWidth: DS.Size.ringStroke)
+                    .stroke(Color.primary.opacity(0.07), lineWidth: DS.Size.ringStroke)
                 Circle()
                     .trim(from: 0, to: min(max(pct / 100.0, 0), 1))
                     .stroke(
-                        colors.last ?? DS.Palette.accent,
+                        LinearGradient(colors: [startCol, endCol], startPoint: .topLeading, endPoint: .bottomTrailing),
                         style: StrokeStyle(lineWidth: DS.Size.ringStroke, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
 
                 if isACPower {
-                    HStack(spacing: 1) {
-                        Image(systemName: "powerplug.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.mint)
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.yellow)
-                        Image(systemName: "powerplug.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .scaleEffect(x: -1, y: 1)
-                            .foregroundStyle(.cyan)
-                    }
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DS.Palette.success)
                 } else {
                     VStack(spacing: 0) {
                         if let icon {
                             Image(systemName: icon)
                                 .font(.system(size: 7.5, weight: .bold))
-                                .foregroundStyle(colors.last ?? .primary)
+                                .foregroundStyle(endCol)
                         }
                         Text(String(format: "%.0f%%", pct))
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                     }
                 }
             }
             .frame(width: DS.Size.ringGauge, height: DS.Size.ringGauge)
 
-            VStack(spacing: 0.5) {
+            VStack(spacing: 1) {
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                 Text(sub)
-                    .font(.system(size: 8.5, design: .monospaced))
+                    .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
