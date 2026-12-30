@@ -68,6 +68,7 @@ struct PopoverView: View {
                 Divider().opacity(0.18)
                 VStack(spacing: 8) {
                     headerBar
+                        .background(WindowDragArea())
                     if store.hasUpdate, let latest = store.latestVersion {
                         Button(action: { store.performSelfUpgrade() }) {
                             HStack(spacing: 6) {
@@ -209,6 +210,7 @@ struct PopoverView: View {
             }
             .padding(.horizontal, 6)
             .padding(.top, 4)
+            .background(WindowDragArea())
 
             Divider().opacity(0.18)
 
@@ -264,6 +266,8 @@ struct PopoverView: View {
             }
 
             Spacer(minLength: 0)
+                .frame(maxWidth: .infinity)
+                .background(WindowDragArea())
 
             Divider().opacity(0.18)
 

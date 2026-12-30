@@ -140,6 +140,7 @@ enum PulseBarEntry {
 
 final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { true }
 }
 
 final class FloatingPanel: NSPanel {
