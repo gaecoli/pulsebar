@@ -151,6 +151,10 @@ final class MonitorStore {
     }
     @ObservationIgnored private var toastWorkItem: DispatchWorkItem?
     @ObservationIgnored private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
+    @ObservationIgnored private let diskQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.disk", qos: .userInitiated, attributes: .concurrent)
+    @ObservationIgnored private let diskLock = NSLock()
+    @ObservationIgnored private var diskScanGen: Int = 0
+    @ObservationIgnored private var diskCache: [String: (report: PulseBarDiskAnalyzer.DirectoryReport, ts: Date)] = [:]
 
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
@@ -668,7 +672,8 @@ final class MonitorStore {
         refreshUninstallApps(force: force)
         refreshPurgeArtifacts(force: force)
         if force || diskAnalysis == nil {
-            scanDiskSpace(path: diskAnalysis?.rootPath ?? NSHomeDirectory())
+            scanDiskSpace(path: diskAnalysis?.rootPath ?? NSHomeDirectory(), force: force)
+            prewarmQuickDiskScopes()
         }
         let now = Date()
         if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
@@ -689,14 +694,98 @@ final class MonitorStore {
         }
     }
 
-    func scanDiskSpace(path: String) {
+    func scanDiskSpace(path: String, force: Bool = false) {
         let target = (path as NSString).standardizingPath
-        DispatchQueue.main.async { self.isScanningDisk = true }
-        bgQueue.async { [weak self] in
-            let report = PulseBarDiskAnalyzer.scanDirectory(target)
+        diskLock.lock()
+        diskScanGen &+= 1
+        let myGen = diskScanGen
+        let cached = !force ? diskCache[target] : nil
+        diskLock.unlock()
+
+        // Instant 0ms switch when directory was scanned within the last 5 minutes
+        if let cached, Date().timeIntervalSince(cached.ts) < 300 {
             DispatchQueue.main.async {
-                self?.diskAnalysis = report
-                self?.isScanningDisk = false
+                self.diskAnalysis = cached.report
+                self.isScanningDisk = false
+            }
+            return
+        }
+
+        // Phase 0 (<0.5ms): Instantly render the target directory listing (Mole live_scan UX)
+        let shallow = PulseBarDiskAnalyzer.quickListDirectory(target)
+        DispatchQueue.main.async {
+            self.diskAnalysis = shallow
+            self.isScanningDisk = !shallow.isFinal
+        }
+        if shallow.isFinal {
+            diskLock.lock()
+            diskCache[target] = (shallow, Date())
+            diskLock.unlock()
+            return
+        }
+
+        // Phase 1: Stream multi-core POSIX directory sizes without blocking UI
+        diskQueue.async { [weak self] in
+            guard let self else { return }
+            let isCancelledCheck: @Sendable () -> Bool = { [weak self] in
+                guard let self else { return true }
+                self.diskLock.lock()
+                let cancelled = (self.diskScanGen != myGen)
+                self.diskLock.unlock()
+                return cancelled
+            }
+            let report = PulseBarDiskAnalyzer.scanDirectory(
+                target,
+                isCancelled: isCancelledCheck,
+                onProgress: { [weak self] partial in
+                    guard !isCancelledCheck() else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.diskAnalysis = partial
+                    }
+                }
+            )
+            self.diskLock.lock()
+            let stillCurrent = (self.diskScanGen == myGen) && report.isFinal
+            if stillCurrent {
+                if self.diskCache.count >= 32 {
+                    if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
+                        self.diskCache.removeValue(forKey: oldestKey)
+                    }
+                }
+                self.diskCache[target] = (report, Date())
+            }
+            self.diskLock.unlock()
+            guard stillCurrent else { return }
+            DispatchQueue.main.async {
+                self.diskAnalysis = report
+                self.isScanningDisk = false
+            }
+        }
+    }
+
+    func prewarmQuickDiskScopes() {
+        let home = NSHomeDirectory()
+        let scopes = ["\(home)/Downloads", "\(home)/Desktop", "/Applications", "\(home)/Library"]
+        bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.visiblePanels > 0 else { return }
+            for raw in scopes {
+                guard self.visiblePanels > 0 else { return }
+                let std = (raw as NSString).standardizingPath
+                self.diskLock.lock()
+                let hasFresh = self.diskCache[std].map { Date().timeIntervalSince($0.ts) < 300 } ?? false
+                self.diskLock.unlock()
+                if hasFresh { continue }
+                let rep = PulseBarDiskAnalyzer.scanDirectory(std)
+                if rep.isFinal {
+                    self.diskLock.lock()
+                    if self.diskCache.count >= 32 {
+                        if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
+                            self.diskCache.removeValue(forKey: oldestKey)
+                        }
+                    }
+                    self.diskCache[std] = (rep, Date())
+                    self.diskLock.unlock()
+                }
             }
         }
     }
@@ -705,11 +794,17 @@ final class MonitorStore {
         guard !isMaintaining else { return }
         isMaintaining = true
         let curRoot = diskAnalysis?.rootPath ?? NSHomeDirectory()
-        bgQueue.async { [weak self] in
+        diskQueue.async { [weak self] in
             guard let self else { return }
             let res = PulseBarDiskAnalyzer.trashEntry(entry)
+            self.diskLock.lock()
+            self.diskCache.removeAll()
+            self.diskLock.unlock()
             let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
             let analysis = PulseBarHygiene.analyze()
+            self.diskLock.lock()
+            self.diskCache[curRoot] = (updated, Date())
+            self.diskLock.unlock()
             DispatchQueue.main.async {
                 self.diskAnalysis = updated
                 self.analyzeReport = analysis

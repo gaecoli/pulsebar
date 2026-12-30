@@ -301,55 +301,55 @@ extension PopoverView {
             : (store.summary?.allByModel ?? [])
         let maxTok = max(items.map(\.totalTokens).max() ?? 1, 1)
 
-        return LiquidGlassCard(padding: 9) {
-            VStack(alignment: .leading, spacing: 6) {
+        return LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(range == .today ? "模型明细" : "模型分布")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.88))
                     Spacer()
                     Text("\(items.count) 个")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { m in
-                    VStack(alignment: .leading, spacing: 2.5) {
+                    VStack(alignment: .leading, spacing: 3.5) {
                         HStack(spacing: 5) {
                             Text(m.model)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.85))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.92))
                                 .lineLimit(1)
                             Text(m.tool)
-                                .font(.system(size: 8.5))
+                                .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text(fmtTok(m.totalTokens))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.success)
+                            Text(String(format: "$%.2f", m.usd))
                                 .font(.system(size: 10, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                            Text(String(format: "$%.2f", m.usd))
-                                .font(.system(size: 9.5))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary.opacity(0.85))
+                                .foregroundStyle(.primary.opacity(0.78))
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(DS.Palette.surfaceSubtle)
+                                Capsule().fill(DS.Palette.trackBg)
                                 Capsule()
-                                    .fill(DS.Palette.accent.opacity(0.45))
-                                    .frame(width: max(4, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
+                                    .fill(DS.Palette.success)
+                                    .frame(width: max(6, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
                             }
                         }
-                        .frame(height: 3)
+                        .frame(height: 5.5)
                         HStack {
                             Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
                             Spacer()
                             Text("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))")
                         }
-                        .font(.system(size: 8.8))
+                        .font(.system(size: 9))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary.opacity(0.85))
+                        .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -495,22 +495,22 @@ extension PopoverView {
                                 }
                                 GeometryReader { geo in
                                     let w = max(geo.size.width, 1)
-                                    let fillW = m.pct > 0 ? max(5, w * CGFloat(min(max(m.pct / 100.0, 0), 1))) : 4
+                                    let fillW = m.pct > 0 ? max(6, w * CGFloat(min(max(m.pct / 100.0, 0), 1))) : 5
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(DS.Palette.surfaceSubtle)
+                                        Capsule().fill(DS.Palette.trackBg)
                                         Capsule()
                                             .fill(col)
                                             .frame(width: fillW)
-                                        // Subtle 25% / 50% / 75% tick marks
+                                        // Crisp 25% / 50% / 75% tick marks
                                         ForEach([0.25, 0.5, 0.75], id: \.self) { t in
                                             Rectangle()
-                                                .fill(Color.white.opacity(0.55))
-                                                .frame(width: 1, height: 6)
+                                                .fill(Color.white.opacity(0.70))
+                                                .frame(width: 1, height: 7)
                                                 .offset(x: w * CGFloat(t))
                                         }
                                     }
                                 }
-                                .frame(height: 6)
+                                .frame(height: 7)
                             }
                         }
 

@@ -180,6 +180,31 @@ extension PopoverView {
 
     // MARK: - 1B. 磁盘空间透视（类 Mole / DaisyDisk 交互式目录与大文件分析）
 
+    private func breadcrumbSegments(for path: String, home: String) -> [(label: String, path: String)] {
+        let stdHome = (home as NSString).standardizingPath
+        let stdPath = (path as NSString).standardizingPath
+        var segs: [(String, String)] = []
+        if stdPath == stdHome {
+            return [("~", stdHome)]
+        }
+        if stdPath.hasPrefix(stdHome + "/") {
+            segs.append(("~", stdHome))
+            let rel = String(stdPath.dropFirst(stdHome.count + 1))
+            var acc = stdHome
+            for part in rel.split(separator: "/") {
+                acc += "/\(part)"
+                segs.append((String(part), acc))
+            }
+            return segs
+        }
+        var acc = ""
+        for part in stdPath.split(separator: "/") {
+            acc += "/\(part)"
+            segs.append((String(part), acc))
+        }
+        return segs.isEmpty ? [("/", "/")] : segs
+    }
+
     private var maintenanceDiskAnalyzerCard: some View {
         let home = NSHomeDirectory()
         let quickScopes: [(label: String, path: String)] = [
@@ -191,22 +216,27 @@ extension PopoverView {
         ]
         let rep = store.diskAnalysis
         let curPath = rep?.rootPath ?? home
-        let displayPath = curPath.replacingOccurrences(of: home, with: "~")
+        let crumbs = breadcrumbSegments(for: curPath, home: home)
         let canGoUp = curPath != "/" && curPath != home && curPath != "/Applications"
         let maxBytes = max(rep?.entries.first?.bytes ?? 1, 1)
 
-        return LiquidGlassCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
+        return LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
                     Image(systemName: "chart.pie.fill")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(DS.Palette.accent)
                     Text("磁盘空间透视")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(DS.Typography.sectionTitle)
                     if let rep, rep.totalBytes > 0 {
                         Text("\(PulseBarHygiene.fmtBytes(rep.totalBytes)) · \(rep.elapsedMs)ms")
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(DS.Typography.meta)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
+                    }
+                    if store.isScanningDisk {
+                        ProgressView()
+                            .controlSize(.mini)
                     }
                     Spacer()
                     if canGoUp {
@@ -215,11 +245,12 @@ extension PopoverView {
                             store.scanDiskSpace(path: parent.isEmpty ? home : parent)
                         } label: {
                             Label("上一级", systemImage: "chevron.left")
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(DS.Palette.accent)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(DS.Palette.accent.opacity(0.12), in: Capsule())
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -227,87 +258,133 @@ extension PopoverView {
                         store.revealInFinder(path: curPath)
                     } label: {
                         Image(systemName: "folder")
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
+                            .frame(width: 26, height: 26)
                             .background(DS.Palette.surfaceSubtle, in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help("在 Finder 中打开当前目录")
                 }
 
-                // Quick-jump scope chips + current breadcrumb
-                HStack(spacing: 4.5) {
+                // Quick-jump scope chips (generous, easy-to-hit pills)
+                HStack(spacing: 6) {
                     ForEach(quickScopes, id: \.path) { sc in
                         let active = curPath == (sc.path as NSString).standardizingPath
                         Button {
                             store.scanDiskSpace(path: sc.path)
                         } label: {
                             Text(sc.label)
-                                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
-                                .padding(.horizontal, 7.5)
-                                .padding(.vertical, 3)
-                                .background(active ? DS.Palette.accent.opacity(0.13) : DS.Palette.surfaceSubtle, in: Capsule())
-                                .foregroundStyle(active ? DS.Palette.accent : .secondary)
+                                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5.5)
+                                .background(active ? DS.Palette.accent.opacity(0.14) : DS.Palette.surfaceSubtle, in: Capsule())
+                                .overlay(Capsule().strokeBorder(active ? DS.Palette.accent.opacity(0.30) : DS.Palette.hairline, lineWidth: 0.6))
+                                .foregroundStyle(active ? DS.Palette.accent : .primary.opacity(0.85))
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
-                    Spacer(minLength: 4)
-                    Text(displayPath)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                    Spacer(minLength: 0)
+                }
+
+                // Clickable breadcrumb bar (0ms jump to any ancestor)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 3) {
+                        ForEach(Array(crumbs.enumerated()), id: \.offset) { idx, crumb in
+                            let isLast = idx == crumbs.count - 1
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.secondary.opacity(0.6))
+                            }
+                            Button {
+                                if !isLast {
+                                    store.scanDiskSpace(path: crumb.path)
+                                }
+                            } label: {
+                                Text(crumb.label)
+                                    .font(.system(size: 10.5, weight: isLast ? .semibold : .regular))
+                                    .foregroundStyle(isLast ? .primary : DS.Palette.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(isLast ? DS.Palette.surfaceSubtle : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isLast)
+                        }
+                    }
                 }
 
                 if store.isScanningDisk && (rep?.entries.isEmpty ?? true) {
                     Text("正在极速扫描目录占用…")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 10)
                 } else if let rep, !rep.entries.isEmpty {
                     let denom = max(Double(rep.totalBytes), 1.0)
-                    VStack(spacing: 4.5) {
-                        ForEach(rep.entries.prefix(10)) { item in
-                            let ratio = min(1.0, max(0.03, Double(item.bytes) / Double(maxBytes)))
+                    VStack(spacing: 6) {
+                        ForEach(rep.entries.prefix(12)) { item in
+                            let ratio = min(1.0, max(0.04, Double(item.bytes) / Double(maxBytes)))
                             let sharePct = Double(item.bytes) * 100.0 / denom
-                            HStack(spacing: 7) {
+                            let isHov = hoveredDiskEntryID == item.id
+                            HStack(spacing: 10) {
                                 Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 16))
                                     .foregroundStyle(item.isDirectory ? DS.Palette.accent : .secondary)
-                                    .frame(width: 15)
+                                    .frame(width: 22)
 
-                                VStack(alignment: .leading, spacing: 1) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(item.name)
-                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Text(String(format: "%@ · 占 %.0f%%", item.isDirectory ? "文件夹 · 点击进入" : "大文件", sharePct))
-                                        .font(.system(size: 8.8))
+                                    Text(item.isSizing
+                                         ? "正在计算占用…"
+                                         : String(format: "%@ · 占 %.0f%%", item.isDirectory ? "文件夹" : "文件", sharePct))
+                                        .font(.system(size: 10))
+                                        .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
 
-                                Spacer(minLength: 4)
+                                Spacer(minLength: 6)
 
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(DS.Palette.surfaceSubtle)
+                                        Capsule().fill(DS.Palette.trackBg)
                                         Capsule()
                                             .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
-                                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
+                                            .frame(width: item.isSizing ? 12 : max(6, geo.size.width * CGFloat(ratio)))
                                     }
                                 }
-                                .frame(width: 58, height: 4.5)
+                                .frame(width: 84, height: 6)
 
-                                Text(PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : ""))
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .frame(width: 62, alignment: .trailing)
+                                Text(item.isSizing ? "计算中…" : (PulseBarHygiene.fmtBytes(item.bytes) + (item.truncated ? "+" : "")))
+                                    .font(.system(size: 11.5, weight: item.isSizing ? .regular : .semibold))
+                                    .foregroundStyle(item.isSizing ? .secondary : .primary)
+                                    .monospacedDigit()
+                                    .frame(width: 68, alignment: .trailing)
+
+                                if item.isDirectory {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(isHov ? DS.Palette.accent : .secondary.opacity(0.65))
+                                        .frame(width: 12)
+                                } else {
+                                    Spacer().frame(width: 12)
+                                }
 
                                 Button {
                                     store.revealInFinder(path: item.path)
                                 } label: {
                                     Image(systemName: "arrow.up.forward.square")
-                                        .font(.system(size: 9.5))
+                                        .font(.system(size: 11.5))
                                         .foregroundStyle(.secondary)
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.primary.opacity(0.05), in: Circle())
+                                        .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
                                 .help("在 Finder 中定位")
@@ -317,27 +394,46 @@ extension PopoverView {
                                         store.trashDiskEntry(item)
                                     } label: {
                                         Image(systemName: "trash")
-                                            .font(.system(size: 9.5, weight: .medium))
+                                            .font(.system(size: 11, weight: .medium))
                                             .foregroundStyle(DS.Palette.danger)
+                                            .frame(width: 26, height: 26)
+                                            .background(DS.Palette.danger.opacity(0.09), in: Circle())
+                                            .contentShape(Circle())
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(store.isMaintaining)
                                     .help("移入废纸篓（可随时还原）")
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8.5)
+                            .background(
+                                (isHov && item.isDirectory ? DS.Palette.accent.opacity(0.08) : DS.Palette.surfaceSubtle),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isHov && item.isDirectory ? DS.Palette.accent.opacity(0.28) : DS.Palette.hairline, lineWidth: 0.6)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .onHover { inside in
+                                if inside {
+                                    hoveredDiskEntryID = item.id
+                                } else if hoveredDiskEntryID == item.id {
+                                    hoveredDiskEntryID = nil
+                                }
+                            }
                             .onTapGesture {
                                 if item.isDirectory {
+                                    hoveredDiskEntryID = nil
                                     store.scanDiskSpace(path: item.path)
                                 }
                             }
                         }
                     }
+                    .animation(.easeOut(duration: 0.14), value: curPath)
                 } else {
-                    maintenanceCheckRow(ok: true, label: "当前目录很干净", detail: "无 ≥512 KB 的大文件或目录")
+                    maintenanceCheckRow(ok: true, label: "当前目录为空", detail: "无子目录或 ≥16 KB 的文件")
                 }
             }
         }

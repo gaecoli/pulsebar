@@ -48,6 +48,7 @@ struct PopoverView: View {
     @State var hoveredNetID: Int?
     @State var hoveredDayDate: String?
     @State var hoveredProcID: String?
+    @State var hoveredDiskEntryID: String?
     @State var uninstallSearch: String = ""
     @State var expandedAppID: String?
     @State var showAllApps: Bool = false

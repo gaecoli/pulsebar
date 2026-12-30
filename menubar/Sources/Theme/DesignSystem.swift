@@ -84,16 +84,20 @@ enum DS {
             light: NSColor(calibratedRed: 0.16, green: 0.26, blue: 0.44, alpha: 0.10),
             dark: NSColor(calibratedWhite: 1.0, alpha: 0.10)
         )
+        static let trackBg = adaptive(
+            light: NSColor(calibratedRed: 0.14, green: 0.22, blue: 0.36, alpha: 0.10),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.13)
+        )
 
-        // Curated, eye-friendly semantic accents (no harsh neon)
+        // Curated, eye-friendly semantic accents (rich, legible, zero neon)
         static let accent = Color(red: 0.16, green: 0.45, blue: 0.94)       // Refined Sapphire
         static let accentSoft = Color(red: 0.38, green: 0.63, blue: 0.98)
         static let indigo = Color(red: 0.37, green: 0.41, blue: 0.87)       // Calm Slate-Indigo (Memory)
         static let indigoSoft = Color(red: 0.55, green: 0.58, blue: 0.95)
         static let teal = Color(red: 0.10, green: 0.62, blue: 0.59)         // Calm Ocean-Teal (Disk)
         static let tealSoft = Color(red: 0.28, green: 0.76, blue: 0.72)
-        static let success = Color(red: 0.12, green: 0.56, blue: 0.40)      // Calm Nordic Sage-Emerald
-        static let warning = Color(red: 0.86, green: 0.55, blue: 0.14)      // Warm Amber
-        static let danger = Color(red: 0.86, green: 0.28, blue: 0.29)       // Soft Coral Red
+        static let success = Color(red: 0.14, green: 0.54, blue: 0.36)      // Deep Forest Emerald (matches reference quota bar)
+        static let warning = Color(red: 0.84, green: 0.52, blue: 0.12)      // Rich Warm Amber
+        static let danger = Color(red: 0.80, green: 0.24, blue: 0.22)       // Rich Crimson Red
     }
 }
