@@ -344,7 +344,8 @@ extension PopoverView {
 
     private struct QuotaMeterRow: Identifiable {
         let id: String
-        let title: String
+        let accountLabel: String
+        let windowLabel: String
         let resetHint: String?
         let isActive: Bool
         let pct: Double
@@ -365,7 +366,7 @@ extension PopoverView {
         raw.replacingOccurrences(of: "Claude and GPT models", with: "Claude/GPT")
             .replacingOccurrences(of: "Gemini Models", with: "Gemini")
             .replacingOccurrences(of: "Five Hour", with: "5h")
-            .replacingOccurrences(of: "Weekly", with: "7d")
+            .replacingOccurrences(of: "Weekly", with: "week")
     }
 
     private var quotasCard: some View {
@@ -387,7 +388,8 @@ extension PopoverView {
                     let hint = Self.fmtResetMs(is5h ? q.fiveHourReset : q.weeklyReset)
                     meters.append(QuotaMeterRow(
                         id: "\(q.id)-\(k)",
-                        title: "\(q.provider) · \(acct) · \(Self.fmtBucketLabel(k))",
+                        accountLabel: "\(q.provider) · \(acct)",
+                        windowLabel: Self.fmtBucketLabel(k),
                         resetHint: hint,
                         isActive: isActive,
                         pct: v
@@ -397,11 +399,11 @@ extension PopoverView {
             }
             var added = false
             if let fh = q.fiveHourUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-5h", title: "\(q.provider) · \(acct) · 5h", resetHint: Self.fmtResetMs(q.fiveHourReset), isActive: isActive, pct: fh))
+                meters.append(QuotaMeterRow(id: "\(q.id)-5h", accountLabel: "\(q.provider) · \(acct)", windowLabel: "5h", resetHint: Self.fmtResetMs(q.fiveHourReset), isActive: isActive, pct: fh))
                 added = true
             }
             if let wk = q.weeklyUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-7d", title: "\(q.provider) · \(acct) · 7d", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
+                meters.append(QuotaMeterRow(id: "\(q.id)-7d", accountLabel: "\(q.provider) · \(acct)", windowLabel: "week", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
                 added = true
             }
             if !added {
@@ -427,13 +429,17 @@ extension PopoverView {
                             let col: Color = m.pct >= 85 ? DS.Palette.danger : (m.pct >= 60 ? DS.Palette.warning : DS.Palette.success)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 5) {
-                                    Text(m.title)
+                                    Text(m.accountLabel)
                                         .font(.system(size: 10.5, weight: .medium))
+                                        .lineLimit(1)
+                                    Text("· \(m.windowLabel)")
+                                        .font(.system(size: 10, weight: .regular))
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                     if let hint = m.resetHint {
                                         Text(hint)
-                                            .font(.system(size: 8.8, design: .monospaced))
-                                            .foregroundStyle(.secondary)
+                                            .font(.system(size: 8.8, weight: .regular, design: .monospaced))
+                                            .foregroundStyle(.secondary.opacity(0.85))
                                             .lineLimit(1)
                                     }
                                     if m.isActive {
