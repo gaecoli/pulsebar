@@ -195,34 +195,27 @@ struct PopoverView: View {
         let warns = store.doctorLines.filter { !$0.ok }.count
 
         return VStack(alignment: .leading, spacing: 8) {
-            // Brand header (drag handle area, guaranteed single-line)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(DS.Palette.accent)
-                    Text("PulseBar")
-                        .font(.system(size: 14, weight: .bold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: 5) {
-                    Text("v\(store.currentVersion)")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 2)
-                    Text("\(hs.score)分")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(hCol)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(hCol.opacity(0.16), in: Capsule())
-                        .help("系统健康分：\(hs.score)（\(hs.label)）")
-                }
+            // Brand header (single compact row, drag handle area)
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(DS.Palette.accent)
+                Text("PulseBar")
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                Text("\(hs.score)分")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(hCol)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(hCol.opacity(0.16), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("系统健康分：\(hs.score)（\(hs.label)）")
             }
-            .padding(.horizontal, 6)
-            .padding(.top, 4)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
             .background(WindowDragArea())
 
             Divider().opacity(0.18)
@@ -294,9 +287,10 @@ struct PopoverView: View {
                 .foregroundStyle(store.hasUpdate ? Color.cyan : Color.secondary)
 
                 HStack {
-                    Text("⌘⇧M")
+                    Text("v\(store.currentVersion) · ⌘⇧M")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.secondary.opacity(0.75))
+                        .lineLimit(1)
                     Spacer()
                     Button("退出") { NSApplication.shared.terminate(nil) }
                         .font(.system(size: 10.5))
