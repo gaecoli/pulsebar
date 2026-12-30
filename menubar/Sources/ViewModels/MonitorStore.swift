@@ -917,34 +917,6 @@ final class MonitorStore {
         }
     }
 
-    // 100% In-Process 7-Day Markdown Report (~0.5ms, ZERO subprocesses!)
-    func copyWeeklyReport() {
-        let label = hostDeviceLabel
-        let cpu = nativeCPUUsedPct ?? 0
-        let cores = hostCPUCores
-        let mem = nativeMemUsedPct ?? 0
-        let memTot = hostMemTotalGB
-        let disk = finderDiskUsedPct ?? 0
-        let diskFree = finderDiskFreeGB ?? 0
-        bgQueue.async { [weak self] in
-            guard let self else { return }
-            let md = self.ledger.generateWeeklyReportMarkdown(
-                deviceLabel: label,
-                cpuPct: cpu,
-                cores: cores,
-                memPct: mem,
-                memTotalGB: memTot,
-                diskPct: disk,
-                diskFreeGB: diskFree
-            )
-            DispatchQueue.main.async {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(md, forType: .string)
-            }
-            self.showToast("7 天周报已复制")
-        }
-    }
-
     private func runStdoutProcess(path: String, args: [String]) -> (Int32, String) {
         PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: false)
     }

@@ -230,10 +230,8 @@ struct PopoverView: View {
                     let isSelected = store.selectedTab == t
                     let badgeText: String? = {
                         switch t {
-                        case .uninstall:
-                            return store.installedAppsForUninstall.isEmpty ? nil : "\(store.installedAppsForUninstall.count)"
                         case .startup:
-                            return warns > 0 ? "\(warns)!" : (store.startupItems.isEmpty ? nil : "\(store.startupItems.count)")
+                            return warns > 0 ? "\(warns)!" : nil
                         default:
                             return nil
                         }

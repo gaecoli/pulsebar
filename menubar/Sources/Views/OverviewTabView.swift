@@ -530,7 +530,6 @@ extension PopoverView {
                     quickMiniBtn("清 DNS", icon: "arrow.triangle.2.circlepath") { store.flushDNS() }
                     quickMiniBtn("清洁", icon: "sparkles") { store.startCleanScreen() }
                     quickMiniBtn("维护", icon: "wrench.and.screwdriver") { store.openMaintenanceTab() }
-                    quickMiniBtn("周报", icon: "doc.on.doc") { store.copyWeeklyReport() }
                     quickMiniBtn("息屏", icon: "lock") { store.sleepDisplay() }
                 }
             }
