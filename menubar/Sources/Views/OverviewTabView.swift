@@ -224,6 +224,18 @@ extension PopoverView {
             }
 
             if !hw.btBatteries.isEmpty {
+                let prioritizedBT = hw.btBatteries.sorted { a, b in
+                    let aLow = (a.percent ?? 101) <= 20
+                    let bLow = (b.percent ?? 101) <= 20
+                    if aLow != bLow { return aLow }
+                    let aHas = (a.percent != nil || a.detail != nil)
+                    let bHas = (b.percent != nil || b.detail != nil)
+                    if aHas != bHas { return aHas }
+                    return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                }
+                let maxInlineBT = 3
+                let visibleBT = Array(prioritizedBT.prefix(maxInlineBT))
+                let overflowBT = Array(prioritizedBT.dropFirst(maxInlineBT))
                 LiquidGlassCard(padding: 9) {
                     HStack(spacing: 8) {
                         HStack(spacing: 5) {
@@ -237,7 +249,7 @@ extension PopoverView {
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                ForEach(hw.btBatteries) { bt in
+                                ForEach(visibleBT) { bt in
                                     let iconName: String = {
                                         switch bt.kind {
                                         case "keyboard": return "keyboard"
@@ -296,6 +308,26 @@ extension PopoverView {
                                     .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
                                 }
                             }
+                        }
+                        if !overflowBT.isEmpty {
+                            let tip = overflowBT.map { b in
+                                if let d = b.detail { return "\(b.name) \(d)" }
+                                if let p = b.percent { return "\(b.name) \(p)%" }
+                                return b.name
+                            }.joined(separator: " · ")
+                            HStack(spacing: 2) {
+                                Text("+\(overflowBT.count)")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .foregroundStyle(DS.Palette.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(DS.Palette.accent.opacity(0.11), in: Capsule())
+                            .fixedSize()
+                            .help(tip)
                         }
                     }
                     .contentShape(Rectangle())

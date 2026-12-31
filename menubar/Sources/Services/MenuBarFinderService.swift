@@ -258,33 +258,80 @@ enum MenuBarFinderService {
         activateApp(pid: item.pid)
     }
 
-    /// Reorders a menu bar icon to a target x-position via native macOS ⌘-drag (requires Accessibility).
+    /// Reorders a menu bar icon to a target x-position via smooth native macOS ⌘-drag (requires Accessibility).
     @discardableResult
     static func reorderItem(_ item: MenuBarItemInfo, toX targetX: CGFloat) -> Bool {
         guard AXIsProcessTrusted(), item.hasExactPosition, item.y >= 0 else { return false }
-        let startPt = CGPoint(x: item.x + max(6, item.width * 0.5), y: max(10, item.y + 11))
-        let endPt = CGPoint(x: targetX, y: startPt.y)
-        let savedCursor = CGEvent(source: nil)?.location
+        let startX = item.x + max(6, item.width * 0.5)
+        let barY = max(10, item.y + 11)
+        let startPt = CGPoint(x: startX, y: barY)
+        let endPt = CGPoint(x: targetX, y: barY)
+        if abs(endPt.x - startPt.x) < 3 { return false }
 
-        guard let src = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left),
-              let dragMid = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: CGPoint(x: (startPt.x + endPt.x) * 0.5, y: startPt.y), mouseButton: .left),
-              let dragEnd = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: endPt, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left) else {
+        let savedCursor = CGEvent(source: nil)?.location
+        guard let src = CGEventSource(stateID: .hidSystemState) else { return false }
+
+        // 1. Move real pointer onto the menu bar icon first so WindowServer targets it
+        CGWarpMouseCursorPosition(startPt)
+        if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+        usleep(40_000)
+
+        // 2. Press & hold Command key (kVK_Command = 0x37) before mouseDown
+        if let cmdDown = CGEvent(keyboardEventSource: src, virtualKey: 0x37, keyDown: true) {
+            cmdDown.flags = .maskCommand
+            cmdDown.post(tap: .cghidEventTap)
+        }
+        usleep(40_000)
+
+        // 3. Left mouseDown with Command held
+        guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left) else {
+            if let cmdUp = CGEvent(keyboardEventSource: src, virtualKey: 0x37, keyDown: false) {
+                cmdUp.flags = []
+                cmdUp.post(tap: .cghidEventTap)
+            }
             return false
         }
-        for ev in [down, dragMid, dragEnd, up] {
-            ev.flags = .maskCommand
-        }
+        down.flags = .maskCommand
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
         down.post(tap: .cghidEventTap)
+        usleep(65_000)
+
+        // 4. Initial nudge past WindowServer's drag hysteresis threshold (~8px)
+        let dir: CGFloat = endPt.x >= startPt.x ? 1.0 : -1.0
+        let nudgePt = CGPoint(x: startPt.x + dir * min(8.0, abs(endPt.x - startPt.x)), y: barY)
+        if let nudge = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: nudgePt, mouseButton: .left) {
+            nudge.flags = .maskCommand
+            nudge.post(tap: .cghidEventTap)
+        }
+        usleep(50_000)
+
+        // 5. Smooth multi-step drag across menu bar so macOS shifts neighboring status items
+        let steps = max(8, min(18, Int(abs(endPt.x - startPt.x) / 28.0)))
+        for step in 1...steps {
+            let t = CGFloat(step) / CGFloat(steps)
+            let pt = CGPoint(x: startPt.x + (endPt.x - startPt.x) * t, y: barY)
+            if let drag = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left) {
+                drag.flags = .maskCommand
+                drag.post(tap: .cghidEventTap)
+            }
+            usleep(16_000)
+        }
+        usleep(70_000)
+
+        // 6. Release mouseUp, then Command keyUp, then restore cursor
+        if let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left) {
+            up.flags = .maskCommand
+            up.post(tap: .cghidEventTap)
+        }
         usleep(35_000)
-        dragMid.post(tap: .cghidEventTap)
-        usleep(35_000)
-        dragEnd.post(tap: .cghidEventTap)
-        usleep(35_000)
-        up.post(tap: .cghidEventTap)
+        if let cmdUp = CGEvent(keyboardEventSource: src, virtualKey: 0x37, keyDown: false) {
+            cmdUp.flags = []
+            cmdUp.post(tap: .cghidEventTap)
+        }
         if let saved = savedCursor {
-            usleep(20_000)
+            usleep(25_000)
             CGWarpMouseCursorPosition(saved)
         }
         return true

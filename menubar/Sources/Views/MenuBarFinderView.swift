@@ -10,6 +10,8 @@ struct MenuBarFinderView: View {
     @State private var items: [MenuBarItemInfo] = []
     @State private var selectedIndex: Int = 0
     @State private var axGranted: Bool = MenuBarFinderService.isAccessibilityGranted
+    @State private var isMoving: Bool = false
+    @State private var draggingItemID: String? = nil
     @FocusState private var searchFocused: Bool
 
     private var filtered: [MenuBarItemInfo] {
@@ -81,8 +83,8 @@ struct MenuBarFinderView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(axGranted ? DS.Palette.success : DS.Palette.accent)
                             Text(axGranted
-                                 ? L("已按菜单栏从左→右排序 · 可移至最左/最右", "Live left→right order · Reorder & click enabled")
-                                 : L("开启「辅助功能」即可读取精确左右顺序并一键调序", "Grant Accessibility for exact left→right order & reorder"))
+                                 ? L("已按菜单栏从左→右排序 · 支持拖拽或点箭头调序", "Live left→right order · Drag rows or click arrows")
+                                 : L("「辅助功能」未生效：若已开启请先关再开 PulseBar 并点「重启生效」", "Accessibility inactive: toggle PulseBar OFF→ON in Settings and Relaunch"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -99,20 +101,33 @@ struct MenuBarFinderView: View {
                                         .background(DS.Palette.accent, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                Button {
+                                    MonitorStore.shared.relaunchForPermissions()
+                                } label: {
+                                    Text(L("重启生效", "Relaunch"))
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 7.5)
+                                        .padding(.vertical, 3)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Button {
+                                    MenuBarFinderService.openSystemMenuBarSettings()
+                                } label: {
+                                    Text(L("系统菜单栏", "System"))
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 7.5)
+                                        .padding(.vertical, 3)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                                .help(L("打开 macOS 系统设置 → 菜单栏，直接控制允许显示的图标", "Open System Settings → Menu Bar to hide/show icons natively"))
                             }
-                            Button {
-                                MenuBarFinderService.openSystemMenuBarSettings()
-                            } label: {
-                                Text(L("系统菜单栏", "System"))
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 7.5)
-                                    .padding(.vertical, 3)
-                                    .background(DS.Palette.surfaceSubtle, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("打开 macOS 系统设置 → 菜单栏，直接控制允许显示的图标", "Open System Settings → Menu Bar to hide/show icons natively"))
                         }
                     }
                     .padding(.horizontal, 8)
@@ -237,51 +252,111 @@ struct MenuBarFinderView: View {
                                             .background(DS.Palette.warning.opacity(0.14), in: Capsule())
                                     }
 
-                                    // Leftmost / Rightmost quick reorder buttons (active when Accessibility provides real x positions)
-                                    if canReorder, let firstX = items.first?.x, let last = items.last {
-                                        let rightEdgeX = last.x + last.width + 6
-                                        HStack(spacing: 3) {
+                                    // Drag handle + Full reorder controls (leftmost / left / right / rightmost)
+                                    if canReorder, let realIdx = items.firstIndex(where: { $0.id == item.id }) {
+                                        let canLeft = realIdx > 0 && !isMoving
+                                        let canRight = realIdx < items.count - 1 && !isMoving
+                                        HStack(spacing: 2.5) {
                                             Button {
-                                                moveItem(item, toX: max(8, firstX - 10))
+                                                moveItem(at: realIdx, toIndex: 0)
                                             } label: {
                                                 Image(systemName: "arrow.left.to.line")
-                                                    .font(.system(size: 9.5, weight: .semibold))
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(width: 20, height: 20)
+                                                    .font(.system(size: 8.8, weight: .semibold))
+                                                    .foregroundStyle(canLeft ? Color.secondary : Color.secondary.opacity(0.28))
+                                                    .frame(width: 19, height: 19)
                                                     .background(DS.Palette.surfaceSubtle, in: Circle())
                                             }
                                             .buttonStyle(.plain)
-                                            .help(L("移到菜单栏最左侧", "Move to leftmost position"))
+                                            .disabled(!canLeft)
+                                            .help(L("移到菜单栏最左侧", "Move to leftmost"))
 
                                             Button {
-                                                moveItem(item, toX: rightEdgeX)
+                                                moveItem(at: realIdx, toIndex: realIdx - 1)
                                             } label: {
-                                                Image(systemName: "arrow.right.to.line")
-                                                    .font(.system(size: 9.5, weight: .semibold))
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(width: 20, height: 20)
+                                                Image(systemName: "chevron.left")
+                                                    .font(.system(size: 8.8, weight: .bold))
+                                                    .foregroundStyle(canLeft ? Color.primary : Color.secondary.opacity(0.28))
+                                                    .frame(width: 19, height: 19)
                                                     .background(DS.Palette.surfaceSubtle, in: Circle())
                                             }
                                             .buttonStyle(.plain)
-                                            .help(L("移到菜单栏最右侧", "Move to rightmost position"))
+                                            .disabled(!canLeft)
+                                            .help(L("左移一位", "Move left"))
+
+                                            Button {
+                                                moveItem(at: realIdx, toIndex: realIdx + 1)
+                                            } label: {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 8.8, weight: .bold))
+                                                    .foregroundStyle(canRight ? Color.primary : Color.secondary.opacity(0.28))
+                                                    .frame(width: 19, height: 19)
+                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(!canRight)
+                                            .help(L("右移一位", "Move right"))
+
+                                            Button {
+                                                moveItem(at: realIdx, toIndex: items.count - 1)
+                                            } label: {
+                                                Image(systemName: "arrow.right.to.line")
+                                                    .font(.system(size: 8.8, weight: .semibold))
+                                                    .foregroundStyle(canRight ? Color.secondary : Color.secondary.opacity(0.28))
+                                                    .frame(width: 19, height: 19)
+                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(!canRight)
+                                            .help(L("移到菜单栏最右侧", "Move to rightmost"))
                                         }
                                     }
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 6)
-                                .background(isSel ? DS.Palette.accent.opacity(0.12) : DS.Palette.cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(
+                                    (draggingItemID == item.id ? DS.Palette.accent.opacity(0.18) : (isSel ? DS.Palette.accent.opacity(0.12) : DS.Palette.cardFill)),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
                                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isSel ? DS.Palette.accent.opacity(0.35) : DS.Palette.cardBorder, lineWidth: 0.6))
+                                .draggable(item.id) {
+                                    Text(item.appName)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(DS.Palette.cardFill, in: Capsule())
+                                }
+                                .dropDestination(for: String.self) { droppedIDs, _ in
+                                    guard canReorder, !isMoving,
+                                          let srcID = droppedIDs.first,
+                                          let srcIdx = items.firstIndex(where: { $0.id == srcID }),
+                                          let dstIdx = items.firstIndex(where: { $0.id == item.id }),
+                                          srcIdx != dstIdx else { return false }
+                                    moveItem(at: srcIdx, toIndex: dstIdx)
+                                    return true
+                                } isTargeted: { targeted in
+                                    draggingItemID = targeted ? item.id : (draggingItemID == item.id ? nil : draggingItemID)
+                                }
                                 .contextMenu {
                                     Button(L("打开 / 激活 \(item.appName)", "Open / Activate \(item.appName)")) {
                                         MenuBarFinderService.triggerOrActivate(item)
                                         onClose()
                                     }
-                                    if canReorder, let firstX = items.first?.x, let last = items.last {
-                                        Button(L("移到菜单栏最左侧", "Move to Leftmost")) {
-                                            moveItem(item, toX: max(8, firstX - 10))
+                                    if canReorder, let realIdx = items.firstIndex(where: { $0.id == item.id }) {
+                                        if realIdx > 0 {
+                                            Button(L("左移一位", "Move Left")) {
+                                                moveItem(at: realIdx, toIndex: realIdx - 1)
+                                            }
+                                            Button(L("移到菜单栏最左侧", "Move to Leftmost")) {
+                                                moveItem(at: realIdx, toIndex: 0)
+                                            }
                                         }
-                                        Button(L("移到菜单栏最右侧", "Move to Rightmost")) {
-                                            moveItem(item, toX: last.x + last.width + 6)
+                                        if realIdx < items.count - 1 {
+                                            Button(L("右移一位", "Move Right")) {
+                                                moveItem(at: realIdx, toIndex: realIdx + 1)
+                                            }
+                                            Button(L("移到菜单栏最右侧", "Move to Rightmost")) {
+                                                moveItem(at: realIdx, toIndex: items.count - 1)
+                                            }
                                         }
                                     }
                                     Button(L("在 Finder 中显示", "Reveal in Finder")) {
@@ -331,11 +406,22 @@ struct MenuBarFinderView: View {
         items = MenuBarFinderService.listAllItems()
     }
 
-    private func moveItem(_ item: MenuBarItemInfo, toX: CGFloat) {
+    private func moveItem(at srcIdx: Int, toIndex dstIdx: Int) {
+        guard !isMoving, srcIdx != dstIdx,
+              srcIdx >= 0, srcIdx < items.count,
+              dstIdx >= 0, dstIdx < items.count else { return }
+        let moving = items[srcIdx]
+        let anchor = items[dstIdx]
+        // Drop just inside the left edge of anchor when moving left, or right edge when moving right (never lands on Control Center)
+        let targetX: CGFloat = (dstIdx < srcIdx)
+            ? max(4, anchor.x + 2)
+            : (anchor.x + max(12, anchor.width) - 2)
+        isMoving = true
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = MenuBarFinderService.reorderItem(item, toX: toX)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            _ = MenuBarFinderService.reorderItem(moving, toX: targetX)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
                 refreshItems()
+                isMoving = false
             }
         }
     }

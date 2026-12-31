@@ -40,6 +40,9 @@ enum HeadlessCLI {
         case "ai":
             runAI(exportCSV: args.contains("--csv"), exportMD: args.contains("--md"))
             return true
+        case "menubar":
+            runMenuBar()
+            return true
         case "once", "--once":
             runOnceJSON()
             return true
@@ -410,6 +413,20 @@ enum HeadlessCLI {
                 if let bal = q.balanceCNY { parts.append(String(format: "¥%.2f", bal)) }
                 print("  - \(acc): \(parts.isEmpty ? "ok" : parts.joined(separator: " | "))")
             }
+        }
+    }
+
+    private static func runMenuBar() {
+        let ax = MenuBarFinderService.isAccessibilityGranted
+        let items = MenuBarFinderService.listAllItems()
+        print("Accessibility: \(ax ? "GRANTED" : "NOT GRANTED") | macOS Tahoe+: \(MenuBarFinderService.isTahoeOrLater) | Items: \(items.count)")
+        for (i, it) in items.enumerated() {
+            print(String(format: "  [%d] %-20@ pid=%-6d exact=%@ x=%6.1f y=%4.1f w=%5.1f axIdx=%@ title=%@",
+                         i, it.appName as NSString, it.pid,
+                         it.hasExactPosition ? "yes" : "no ",
+                         it.x, it.y, it.width,
+                         it.axIndex.map(String.init) ?? "-",
+                         it.windowTitle))
         }
     }
 
