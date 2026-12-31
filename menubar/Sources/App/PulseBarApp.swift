@@ -318,16 +318,19 @@ final class MenuBarPreferences {
 
 @main
 enum PulseBarEntry {
-    // Keep strong reference to AppDelegate across pure-AppKit runloop (avoids booting SwiftUI.App scene graph at idle launch!)
-    private static var retainedDelegate: AppDelegate?
+    // Keep strong reference to active delegate across pure-AppKit runloop (avoids booting SwiftUI.App scene graph at idle launch!)
+    private static var retainedDelegate: NSApplicationDelegate?
 
     static func main() {
-        // Run zero-AppKit CLI (`pulsebar status | doctor | report | once`) in ~5ms if invoked from shell!
+        // 1. Zero-AppKit Headless CLI (`pulsebar status | doctor | ai | purge | ...`) in ~6ms!
         if HeadlessCLI.runIfRequested(args: CommandLine.arguments) {
             return
         }
         let app = NSApplication.shared
-        let delegate = AppDelegate()
+        // 2. Single-Binary Self-Spawn:
+        //    - Default launch: pure-AppKit `HostAppDelegate` (~11 MB Footprint / ~42 MB RSS, never touches SwiftUI)
+        //    - `--ui-*` worker: `AppDelegate` renders SwiftUI panels and exits 15s after close (exact same binary & CDHash -> 100% TCC inheritance!)
+        let delegate: NSApplicationDelegate = WorkerIPC.isWorkerMode ? AppDelegate() : HostAppDelegate()
         retainedDelegate = delegate
         app.delegate = delegate
         app.run()

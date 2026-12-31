@@ -36,9 +36,11 @@ enum PulseBarDiskAnalyzer {
             Darwin.close(fd)
             return true
         }
-        if let dir = Darwin.opendir("\(home)/Library/Safari") {
-            Darwin.closedir(dir)
-            return true
+        for dirPath in ["\(home)/Library/Safari", "\(home)/Library/Mail"] {
+            if let dir = Darwin.opendir(dirPath) {
+                Darwin.closedir(dir)
+                return true
+            }
         }
         return false
     }

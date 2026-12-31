@@ -347,6 +347,8 @@ final class MonitorStore {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             visiblePanels += 1
+            let fda = PulseBarDiskAnalyzer.hasFullDiskAccess()
+            if self.hasFullDiskAccess != fda { self.hasFullDiskAccess = fda }
             if localNetInfo == nil {
                 localNetInfo = machService.sampleLocalNetwork()
             }

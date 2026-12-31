@@ -52,30 +52,13 @@ swift "$DIR/gen_icon.swift" \
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-# 3. Compile Pure-Swift Micro-Host (`PulseBar`, zero SwiftUI) + On-Demand UI/CLI (`PulseBarUI`)
-UIBIN="$APP/Contents/MacOS/PulseBarUI"
+# 3. Compile 100% Pure-Swift Single-Binary App (Host + On-Demand Self-Spawned UI Worker + Headless CLI)
 SWIFT_SOURCES=()
 while IFS= read -r f; do
   SWIFT_SOURCES+=("$f")
 done < <(find "$DIR/Sources" -name '*.swift' | sort)
 
-compile_host_arch() {
-  local arch="$1"
-  local out="$2"
-  swiftc -O -whole-module-optimization \
-    -parse-as-library \
-    -target "${arch}-apple-macos14.0" \
-    -Xlinker -dead_strip \
-    -Xlinker -dead_strip_dylibs \
-    -framework AppKit \
-    -framework Carbon \
-    -framework IOKit \
-    -framework ServiceManagement \
-    "$DIR/Host/HostMain.swift" \
-    -o "$out"
-}
-
-compile_ui_arch() {
+compile_arch() {
   local arch="$1"
   local out="$2"
   swiftc -O -whole-module-optimization \
@@ -93,34 +76,26 @@ compile_ui_arch() {
 }
 
 if [ "${PULSEBAR_UNIVERSAL:-0}" = "1" ]; then
-  compile_host_arch "arm64" "$BIN.arm64"
-  compile_host_arch "x86_64" "$BIN.x86_64"
+  compile_arch "arm64" "$BIN.arm64"
+  compile_arch "x86_64" "$BIN.x86_64"
   lipo -create "$BIN.arm64" "$BIN.x86_64" -output "$BIN"
   rm -f "$BIN.arm64" "$BIN.x86_64"
-
-  compile_ui_arch "arm64" "$UIBIN.arm64"
-  compile_ui_arch "x86_64" "$UIBIN.x86_64"
-  lipo -create "$UIBIN.arm64" "$UIBIN.x86_64" -output "$UIBIN"
-  rm -f "$UIBIN.arm64" "$UIBIN.x86_64"
 else
-  compile_host_arch "arm64" "$BIN"
-  compile_ui_arch "arm64" "$UIBIN"
+  compile_arch "arm64" "$BIN"
 fi
 
-strip -x "$BIN" "$UIBIN" 2>/dev/null || true
+strip -x "$BIN" 2>/dev/null || true
 
-# 4. Inside-out code signing (preserves `dev.gaecoli.pulsebar` identifier on PulseBarUI and TCC grants across rebuilds)
+# 4. Sign with a stable certificate when available (preserves macOS TCC permissions across rebuilds), else ad-hoc
 SIGN_ID="${PULSEBAR_CODESIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
   SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"((Developer ID Application|Apple Development|PulseBar Local Dev)[^"]*)".*/\1/p' | head -n 1 || true)
 fi
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --sign "$SIGN_ID" --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || codesign --force --sign - --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || true
-  codesign --force --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --sign - "$APP" 2>/dev/null || true
+  codesign --force --deep --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --deep --sign - "$APP" 2>/dev/null || true
   echo "Signed with identity: $SIGN_ID"
 else
-  codesign --force --sign - --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || true
-  codesign --force --sign - "$APP" 2>/dev/null || true
+  codesign --force --deep --sign - "$APP" 2>/dev/null || true
 fi
 
-echo "Built Native App: $APP (Host $(du -sh "$BIN" | awk '{print $1}'), UI $(du -sh "$UIBIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"
+echo "Built Single-Binary Native App: $APP (Binary $(du -sh "$BIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"

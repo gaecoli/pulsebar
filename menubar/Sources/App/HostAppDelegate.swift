@@ -5,14 +5,15 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import ServiceManagement
 
-// MARK: - PulseBar Pure-AppKit Micro-Host (~11 MB Footprint / ~35 MB RSS, 0% Idle CPU)
-// Keeps the Menu Bar icon, Carbon hotkey, Keep-Awake assertion, optional live bar metrics,
-// and AI App Launch Guardian in a tiny pure-AppKit process (ZERO SwiftUI / Metal / CoreSVG).
-// Spawns `PulseBarUI` on demand when you open any panel, and `PulseBarUI` exits cleanly 15s
-// after all panels close so macOS reclaims 100% of SwiftUI/Metal/font/malloc memory.
+// MARK: - Pure-AppKit Menu Bar Micro-Host (Single-Binary Self-Spawn Architecture)
+// Runs inside `PulseBar` without ever instantiating SwiftUI / Metal / CoreSVG / MonitorStore:
+//   - Idle: ~11 MB Footprint / ~42 MB RSS / 0.0% CPU (identical CDHash to on-demand `--ui-*` worker!)
+//   - When user clicks icon or presses hotkey: spawns ITSELF (`PulseBar --ui-panel`), which exits
+//     15s after panels close so macOS reclaims 100% of SwiftUI/Metal/font/malloc memory.
+//   - Because Host and UI Worker are the EXACT same binary & CDHash, macOS TCC grants (Full Disk
+//     Access, Bluetooth, etc.) apply identically to both — even with ad-hoc signing!
 
-private enum IPC {
-    static let suite = "dev.gaecoli.pulsebar"
+private enum HostIPC {
     static let togglePanel = "dev.gaecoli.pulsebar.togglePanel"
     static let toggleQuick = "dev.gaecoli.pulsebar.toggleQuick"
     static let toggleFinder = "dev.gaecoli.pulsebar.toggleFinder"
@@ -29,14 +30,7 @@ private enum IPC {
 
     static func observe(_ name: String, observer: UnsafeRawPointer, callback: @escaping CFNotificationCallback) {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
-        CFNotificationCenterAddObserver(
-            center,
-            observer,
-            callback,
-            name as CFString,
-            nil,
-            .deliverImmediately
-        )
+        CFNotificationCenterAddObserver(center, observer, callback, name as CFString, nil, .deliverImmediately)
     }
 
     static func syncDefaults() {
@@ -44,7 +38,7 @@ private enum IPC {
     }
 }
 
-private func isEnglishLocale() -> Bool {
+private func hostIsEnglishLocale() -> Bool {
     let pref = UserDefaults.standard.string(forKey: "PulseBarLanguage") ?? "auto"
     if pref == "en" { return true }
     if pref == "zh" { return false }
@@ -52,7 +46,7 @@ private func isEnglishLocale() -> Bool {
 }
 
 private func HL(_ zh: String, _ en: String) -> String {
-    isEnglishLocale() ? en : zh
+    hostIsEnglishLocale() ? en : zh
 }
 
 // MARK: - Minimal Zero-SwiftUI Mach Sampler (only active when user enables live menu-bar metrics)
@@ -138,13 +132,11 @@ private final class MicroMetricsSampler {
         while let cur = ptr {
             let name = String(cString: cur.pointee.ifa_name)
             if cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
-               (name.hasPrefix("en") || name.hasPrefix("utun") || name.hasPrefix("bridge")),
+               name.hasPrefix("en"),
                let data = cur.pointee.ifa_data {
                 let d = data.assumingMemoryBound(to: if_data.self).pointee
-                if name.hasPrefix("en") {
-                    rx &+= UInt64(d.ifi_ibytes)
-                    tx &+= UInt64(d.ifi_obytes)
-                }
+                rx &+= UInt64(d.ifi_ibytes)
+                tx &+= UInt64(d.ifi_obytes)
             }
             ptr = cur.pointee.ifa_next
         }
@@ -171,7 +163,7 @@ private final class MicroMetricsSampler {
     }
 }
 
-// MARK: - Host AppDelegate
+// MARK: - HostAppDelegate
 
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: HostAppDelegate?
@@ -203,9 +195,8 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         return fallback
     }()
 
-    private var uiBinaryURL: URL {
-        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        return exe.deletingLastPathComponent().appendingPathComponent("PulseBarUI")
+    private var selfBinaryURL: URL {
+        Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     }
 
     // MARK: - Lifecycle
@@ -226,16 +217,16 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
         let args = CommandLine.arguments
         if args.contains("--preview") {
-            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+            launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
         } else if args.contains("--quick-preview") {
-            launchOrSignalUI(flag: "--ui-quick", notify: IPC.toggleQuick)
+            launchOrSignalUI(flag: "--ui-quick", notify: HostIPC.toggleQuick)
         } else if args.contains("--finder-preview") {
-            launchOrSignalUI(flag: "--ui-finder", notify: IPC.toggleFinder)
+            launchOrSignalUI(flag: "--ui-finder", notify: HostIPC.toggleFinder)
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+        launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
         return true
     }
 
@@ -322,16 +313,16 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         d.set(Double(r.origin.y), forKey: "PulseBarAnchorY")
         d.set(Double(r.size.width), forKey: "PulseBarAnchorW")
         d.set(Double(r.size.height), forKey: "PulseBarAnchorH")
-        IPC.syncDefaults()
+        HostIPC.syncDefaults()
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else {
-            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+            launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
             return
         }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            launchOrSignalUI(flag: "--ui-quick", notify: IPC.toggleQuick)
+            launchOrSignalUI(flag: "--ui-quick", notify: HostIPC.toggleQuick)
         } else if event.modifierFlags.contains(.option) {
             if keepAwakeActive {
                 stopKeepAwake(broadcast: true)
@@ -353,7 +344,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                 p2.waitUntilExit()
             }
         } else {
-            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+            launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
         }
     }
 
@@ -511,15 +502,15 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         barTimer = nil
     }
 
-    // MARK: - On-Demand PulseBarUI Process Management
+    // MARK: - On-Demand Self-Spawned UI Worker (identical binary & CDHash -> 100% TCC inheritance!)
 
     private func launchOrSignalUI(flag: String, notify: String) {
         saveAnchorRect()
         if let proc = uiProcess, proc.isRunning {
-            IPC.post(notify)
+            HostIPC.post(notify)
             return
         }
-        let bin = uiBinaryURL
+        let bin = selfBinaryURL
         guard FileManager.default.isExecutableFile(atPath: bin.path) else { return }
         let proc = Process()
         proc.executableURL = bin
@@ -545,7 +536,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let callback: EventHandlerUPP = { _, _, _ in
             DispatchQueue.main.async {
-                HostAppDelegate.shared?.launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+                HostAppDelegate.shared?.launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
             }
             return noErr
         }
@@ -563,13 +554,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         RegisterEventHotKey(spec.code, spec.mods, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
-    // MARK: - Keep-Awake (owned by Host so it survives PulseBarUI exit!)
+    // MARK: - Keep-Awake (owned by Host so it survives UI worker exit!)
 
     private func clearStaleKeepAwakeDefaults() {
         let d = UserDefaults.standard
         d.set(false, forKey: "PulseBarKeepAwakeActive")
         d.removeObject(forKey: "PulseBarKeepAwakeBadge")
-        IPC.syncDefaults()
+        HostIPC.syncDefaults()
     }
 
     private func startKeepAwake(seconds: Int?, label: String, broadcast: Bool) {
@@ -633,14 +624,14 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         } else {
             d.removeObject(forKey: "PulseBarKeepAwakeBadge")
         }
-        IPC.syncDefaults()
+        HostIPC.syncDefaults()
         if broadcast {
-            IPC.post(IPC.keepAwakeState)
+            HostIPC.post(HostIPC.keepAwakeState)
         }
     }
 
     private func handleKeepAwakeCmd() {
-        IPC.syncDefaults()
+        HostIPC.syncDefaults()
         guard let cmd = UserDefaults.standard.string(forKey: "PulseBarKeepAwakeCmd") else { return }
         if cmd == "stop" {
             stopKeepAwake(broadcast: true)
@@ -653,7 +644,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - AI App Launch Guardian (pure AppKit, zero memory unless guarded app launches)
+    // MARK: - AI App Launch Guardian
 
     private func registerAIAppLaunchGuardian() {
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -701,7 +692,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self.lastAutoRelaunchAt[bid] = Date()
                 let ui = Process()
-                ui.executableURL = self.uiBinaryURL
+                ui.executableURL = self.selfBinaryURL
                 ui.arguments = ["--ui-guard", bid, appURL.path, appName]
                 try? ui.run()
             }
@@ -712,25 +703,25 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
     private func registerIPC() {
         let ptr = Unmanaged.passUnretained(self).toOpaque()
-        IPC.observe(IPC.prefsChanged, observer: ptr) { _, observer, _, _, _ in
+        HostIPC.observe(HostIPC.prefsChanged, observer: ptr) { _, observer, _, _, _ in
             guard let observer else { return }
             let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async {
-                IPC.syncDefaults()
+                HostIPC.syncDefaults()
                 me.applyDockPolicy()
                 me.reregisterGlobalHotKey()
                 me.updateBarTimerLifecycle()
                 me.refreshStatusItemBadge()
             }
         }
-        IPC.observe(IPC.keepAwakeCmd, observer: ptr) { _, observer, _, _, _ in
+        HostIPC.observe(HostIPC.keepAwakeCmd, observer: ptr) { _, observer, _, _, _ in
             guard let observer else { return }
             let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async { me.handleKeepAwakeCmd() }
         }
-        IPC.observe(IPC.launchAtLoginCmd, observer: ptr) { _, _, _, _, _ in
+        HostIPC.observe(HostIPC.launchAtLoginCmd, observer: ptr) { _, _, _, _, _ in
             DispatchQueue.main.async {
-                IPC.syncDefaults()
+                HostIPC.syncDefaults()
                 let want = UserDefaults.standard.bool(forKey: "PulseBarWantLaunchAtLogin")
                 do {
                     if want { try SMAppService.mainApp.register() }
@@ -738,7 +729,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                 } catch {}
             }
         }
-        IPC.observe(IPC.quitAll, observer: ptr) { _, observer, _, _, _ in
+        HostIPC.observe(HostIPC.quitAll, observer: ptr) { _, observer, _, _, _ in
             guard let observer else { return }
             let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async {
@@ -746,42 +737,5 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         }
-    }
-}
-
-// MARK: - Entry Point (Zero-AppKit CLI passthrough in <0.4ms, else Pure-AppKit Micro-Host)
-
-@main
-enum PulseBarHostEntry {
-    private static var retainedDelegate: HostAppDelegate?
-
-    private static let hostGUIFlags: Set<String> = [
-        "--preview", "--quick-preview", "--finder-preview"
-    ]
-
-    static func main() {
-        let args = CommandLine.arguments
-        if args.count >= 2 {
-            let first = args[1]
-            let isMacOSLaunchArg = first.hasPrefix("-psn_") || first.hasPrefix("-NS") || first.hasPrefix("-Apple")
-            if !isMacOSLaunchArg && !hostGUIFlags.contains(first) {
-                // Zero-overhead execv directly into PulseBarUI's HeadlessCLI (~0.3ms!)
-                let exe = URL(fileURLWithPath: args[0]).resolvingSymlinksInPath()
-                let uiPath = exe.deletingLastPathComponent().appendingPathComponent("PulseBarUI").path
-                var cArgs = args.map { strdup($0) }
-                cArgs.append(nil)
-                execv(uiPath, &cArgs)
-                // If execv ever failed, clean up and exit
-                for p in cArgs { free(p) }
-                fputs("pulsebar: failed to exec \(uiPath)\n", stderr)
-                exit(1)
-            }
-        }
-
-        let app = NSApplication.shared
-        let delegate = HostAppDelegate()
-        retainedDelegate = delegate
-        app.delegate = delegate
-        app.run()
     }
 }
