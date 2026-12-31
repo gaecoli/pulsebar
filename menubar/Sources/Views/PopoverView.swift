@@ -67,13 +67,8 @@ struct PopoverView: View {
     @State var aiChartUSD: Bool = false
     @State var showMemDetail: Bool = false
     @State var showCPUDetail: Bool = false
-    @State var showNetInfo: Bool = false
     @State var confirmCleanCaches: Bool = false
     @State var procSort: ProcSort = .cpu
-    @State var hoveredNetID: Int?
-    @State var hoveredDayDate: String?
-    @State var hoveredProcID: String?
-    @State var hoveredDiskEntryID: String?
     @State var uninstallSearch: String = ""
     @State var expandedAppID: String?
     @State var showAllApps: Bool = false

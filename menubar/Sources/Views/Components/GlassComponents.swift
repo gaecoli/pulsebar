@@ -118,4 +118,23 @@ struct CompactRingGauge: View {
     }
 }
 
+// Isolates hover state inside its own View so mouse scrubbing never re-evaluates PopoverView or sibling tabs.
+struct LocalHoverHost<Content: View>: View {
+    @State private var hoveredID: String? = nil
+    let content: (String?, @escaping (String?) -> Void) -> Content
+
+    init(@ViewBuilder content: @escaping (String?, @escaping (String?) -> Void) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content(hoveredID) { next in
+            if hoveredID != next {
+                hoveredID = next
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+}
+
 

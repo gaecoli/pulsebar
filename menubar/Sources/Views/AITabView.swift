@@ -106,21 +106,22 @@ extension PopoverView {
 
     private var tokenTrendChartCard: some View {
         let days = (range == .d7 ? store.summary?.last7Days : store.summary?.last30Days) ?? []
-        let hoveredDay = hoveredDayDate.flatMap { dt in days.first(where: { $0.shortDate == dt }) }
-        let totalSum = max(1.0, days.reduce(0.0) { $0 + Double($1.total.total) })
-        let rangeUSD = currentRangeStats.usd
-        let metricVal: (DaySummary) -> Double = { d in
-            aiChartUSD ? (rangeUSD * (Double(d.total.total) / totalSum)) : Double(d.total.total)
-        }
-        let fmtVal: (Double) -> String = { v in
-            aiChartUSD ? String(format: "$%.2f", v) : fmtTok(Int64(v))
-        }
-        let activeDays = days.filter { $0.total.total > 0 }
-        let avgTok: Double = activeDays.isEmpty ? 0 : activeDays.reduce(0.0) { $0 + metricVal($1) } / Double(activeDays.count)
-        let maxTot = max(aiChartUSD ? 0.01 : 1.0, days.map { metricVal($0) }.max() ?? 1.0)
-        let yMax = maxTot * 1.16 // headroom for top value labels & dots
+        return LocalHoverHost { hoveredDayDate, setHoveredDay in
+            let hoveredDay = hoveredDayDate.flatMap { dt in days.first(where: { $0.shortDate == dt }) }
+            let totalSum = max(1.0, days.reduce(0.0) { $0 + Double($1.total.total) })
+            let rangeUSD = currentRangeStats.usd
+            let metricVal: (DaySummary) -> Double = { d in
+                aiChartUSD ? (rangeUSD * (Double(d.total.total) / totalSum)) : Double(d.total.total)
+            }
+            let fmtVal: (Double) -> String = { v in
+                aiChartUSD ? String(format: "$%.2f", v) : fmtTok(Int64(v))
+            }
+            let activeDays = days.filter { $0.total.total > 0 }
+            let avgTok: Double = activeDays.isEmpty ? 0 : activeDays.reduce(0.0) { $0 + metricVal($1) } / Double(activeDays.count)
+            let maxTot = max(aiChartUSD ? 0.01 : 1.0, days.map { metricVal($0) }.max() ?? 1.0)
+            let yMax = maxTot * 1.16 // headroom for top value labels & dots
 
-        return LiquidGlassCard(padding: 11) {
+            LiquidGlassCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(range == .d7 ? L("近 7 天趋势 · 柱 + 折线", "7-Day Trend · Bar + Line") : L("近 30 天趋势 · 柱 + 折线", "30-Day Trend · Bar + Line"))
@@ -278,7 +279,8 @@ extension PopoverView {
                                         .frame(width: colW, height: h, alignment: .bottom)
                                         .contentShape(Rectangle())
                                         .onHover { inside in
-                                            hoveredDayDate = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
+                                            let next: String? = inside ? d.shortDate : (hoveredDayDate == d.shortDate ? nil : hoveredDayDate)
+                                            if hoveredDayDate != next { setHoveredDay(next) }
                                         }
                                     }
                                 }
@@ -339,6 +341,7 @@ extension PopoverView {
                     }
                 }
             }
+        }
         }
     }
 
