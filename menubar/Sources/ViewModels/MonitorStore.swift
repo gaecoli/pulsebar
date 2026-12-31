@@ -44,11 +44,18 @@ final class MonitorStore {
     var topMemProcs: [ProcInfo] = []
 
     var hostUptimeText: String {
-        let sec = Int(ProcessInfo.processInfo.systemUptime)
+        var tv = timeval()
+        var size = MemoryLayout<timeval>.size
+        let sec: Int
+        if sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0, tv.tv_sec > 0 {
+            sec = max(0, Int(Date().timeIntervalSince1970) - Int(tv.tv_sec))
+        } else {
+            sec = Int(ProcessInfo.processInfo.systemUptime)
+        }
         let days = sec / 86400
         let hours = (sec % 86400) / 3600
         let mins = (sec % 3600) / 60
-        if days > 0 { return L("\(days)天 \(hours)小时", "\(days)d \(hours)h") }
+        if days > 0 { return L("\(days)天 \(hours)小时 \(mins)分", "\(days)d \(hours)h \(mins)m") }
         if hours > 0 { return L("\(hours)小时 \(mins)分", "\(hours)h \(mins)m") }
         return L("\(max(1, mins))分钟", "\(max(1, mins))m")
     }
