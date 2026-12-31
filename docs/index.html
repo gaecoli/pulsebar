@@ -1,130 +1,259 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>PulseBar — Native macOS Menu Bar Cockpit</title>
-  <meta name="description" content="Pure-Swift, single-process macOS menu bar monitor for system health, AI usage & quotas, fast POSIX disk space lens, cleaner, and hardware control. 16 MB RAM, 0.0% CPU, 0 telemetry." />
+  <title>PulseBar — 原生 macOS 菜单栏系统与 AI 座舱</title>
+  <meta name="description" content="Pure-Swift, single-process macOS menu bar monitor for system health, AI usage & quotas, fast POSIX disk space lens, cleaner, and hardware control. 16 MB RAM, 0.0% CPU, 0 leaks, 0 telemetry." />
   <style>
-    :root { --bg:#f4f6fa; --card:#ffffff; --text:#101828; --muted:#475467; --accent:#2973f0; --line:#dfe4ec; --green:#248a5c; }
+    :root { --bg:#f4f6fa; --card:#ffffff; --text:#101828; --muted:#475467; --accent:#2973f0; --accent2:#5698ff; --line:#dfe4ec; --green:#1f9d63; --green2:#38c182; --red:#d94848; --red2:#f07272; --gray:#8b95a7; }
     @media (prefers-color-scheme: dark) {
-      :root { --bg:#0c111d; --card:#161b26; --text:#f5f5f6; --muted:#98a2b3; --accent:#52a9ff; --line:#262d3d; --green:#47cd89; }
+      :root { --bg:#0c111d; --card:#161b26; --text:#f5f5f6; --muted:#98a2b3; --accent:#52a9ff; --accent2:#7cc0ff; --line:#262d3d; --green:#34d399; --green2:#6ee7b7; --red:#f87171; --red2:#fca5a5; --gray:#667085; }
     }
     * { box-sizing:border-box; }
-    body { margin:0; font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--text); }
-    .wrap { max-width:960px; margin:0 auto; padding:56px 24px 80px; }
-    h1 { font-size:48px; letter-spacing:-0.03em; margin:0 0 12px; }
-    .lead { font-size:18px; color:var(--muted); margin:0 0 24px; max-width:720px; }
-    .badges { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:24px; }
-    .badge { font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--card); border:1px solid var(--line); }
-    .cmd { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:13px 16px; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; overflow-x:auto; margin:10px 0; }
-    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin:24px 0 32px; }
+    body { margin:0; font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB",sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:980px; margin:0 auto; padding:32px 24px 80px; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:28px; }
+    .brand { font-weight:700; font-size:15px; display:flex; align-items:center; gap:8px; }
+    .brand-dot { width:10px; height:10px; border-radius:50%; background:var(--accent); display:inline-block; }
+    .nav-right { display:flex; align-items:center; gap:10px; }
+    .lang-switch { display:inline-flex; background:var(--card); border:1px solid var(--line); border-radius:999px; padding:2px; }
+    .lang-btn { border:0; background:transparent; color:var(--muted); font:600 12px/1 -apple-system,sans-serif; padding:6px 11px; border-radius:999px; cursor:pointer; }
+    .lang-btn.active { background:var(--accent); color:#fff; }
+    h1 { font-size:48px; letter-spacing:-0.03em; margin:0 0 12px; line-height:1.1; }
+    h2 { margin:0 0 6px; font-size:20px; letter-spacing:-0.015em; }
+    .lead { font-size:18px; color:var(--muted); margin:0 0 22px; max-width:760px; }
+    .badges { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+    .badge { font-size:12px; font-weight:600; padding:4px 11px; border-radius:999px; background:var(--card); border:1px solid var(--line); }
+    .cmd { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; overflow-x:auto; margin:8px 0; }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin:24px 0 28px; }
     .m { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; text-align:center; }
-    .m b { display:block; font-size:22px; color:var(--green); }
+    .m b { display:block; font-size:24px; color:var(--green); font-variant-numeric:tabular-nums; }
     .m span { font-size:12px; color:var(--muted); }
-    .hero-shot { width:100%; border-radius:16px; border:1px solid var(--line); box-shadow:0 12px 32px rgba(16,24,40,0.08); margin:8px 0 20px; }
-    .shots { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:14px; margin:18px 0 32px; }
+    .hero-shot { width:100%; border-radius:16px; border:1px solid var(--line); box-shadow:0 14px 36px rgba(16,24,40,0.08); margin:8px 0 18px; display:block; }
+    .shots { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; margin:16px 0 28px; }
     .shots figure { margin:0; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; }
     .shots img { width:100%; border-radius:10px; display:block; }
     .shots figcaption { font-size:12.5px; color:var(--muted); margin-top:8px; text-align:center; font-weight:500; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin-top:24px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin:20px 0 28px; }
     .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
     .card h3 { margin:0 0 6px; font-size:15px; }
     .card p { margin:0; font-size:13.5px; color:var(--muted); }
-    table { width:100%; border-collapse:collapse; margin-top:16px; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; font-size:13.5px; }
-    th, td { padding:10px 14px; border-bottom:1px solid var(--line); text-align:left; }
-    th { font-weight:600; color:var(--muted); }
-    tr:last-child td { border-bottom:none; }
-    .bench-box { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; margin-top:24px; }
-    .bench-box h2 { margin:0 0 4px; font-size:18px; letter-spacing:-0.01em; }
-    .bench-sub { margin:0 0 18px; font-size:13px; color:var(--muted); }
-    .bar-row { display:grid; grid-template-columns:180px 1fr 78px; align-items:center; gap:12px; margin:10px 0; font-size:13px; }
+    .bench-box { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; margin-top:18px; }
+    .bench-sub { margin:0 0 14px; font-size:13px; color:var(--muted); }
+    .legend { display:flex; flex-wrap:wrap; gap:14px; font-size:12px; color:var(--muted); margin-bottom:14px; }
+    .legend i { width:10px; height:10px; border-radius:3px; display:inline-block; margin-right:5px; vertical-align:-1px; }
+    .bar-row { display:grid; grid-template-columns:195px 1fr 126px; align-items:center; gap:12px; margin:11px 0; font-size:13px; }
     .bar-lbl { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .bar-track { height:16px; background:color-mix(in srgb, var(--line) 65%, transparent); border-radius:999px; overflow:hidden; position:relative; }
-    .bar-fill { height:100%; border-radius:999px; background:linear-gradient(90deg,var(--accent),#5698ff); }
-    .bar-fill.fast { background:linear-gradient(90deg,var(--green),#38b87c); }
-    .bar-fill.old { background:linear-gradient(90deg,#d9534f,#ef726e); }
-    .bar-fill.mem { background:linear-gradient(90deg,#8b95a7,#a5afbf); }
-    .bar-val { text-align:right; font-variant-numeric:tabular-nums; font-weight:700; font-size:12.5px; }
+    .bar-stack { display:flex; flex-direction:column; gap:4px; }
+    .bar-track { height:11px; background:color-mix(in srgb, var(--line) 65%, transparent); border-radius:999px; overflow:hidden; }
+    .bar-track.lg { height:18px; }
+    .bar-fill { height:100%; border-radius:999px; }
+    .bar-fill.cli { background:linear-gradient(90deg,var(--accent),var(--accent2)); }
+    .bar-fill.inproc { background:linear-gradient(90deg,var(--green),var(--green2)); }
+    .bar-fill.old { background:linear-gradient(90deg,var(--red),var(--red2)); }
+    .bar-fill.mem { background:linear-gradient(90deg,var(--gray),color-mix(in srgb, var(--gray) 75%, #fff)); }
+    .bar-val { text-align:right; font-variant-numeric:tabular-nums; font-weight:700; font-size:12px; line-height:1.3; }
+    .bar-val .sub { display:block; color:var(--green); font-weight:700; }
     .bar-val.green { color:var(--green); }
     .two-col { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; margin-top:16px; }
-    @media (max-width:600px) { .bar-row { grid-template-columns:125px 1fr 64px; gap:8px; } }
+    .speedup { display:inline-block; font-size:11px; font-weight:700; color:var(--green); background:color-mix(in srgb, var(--green) 14%, transparent); padding:2px 8px; border-radius:999px; margin-left:6px; vertical-align:2px; }
     a { color:var(--accent); text-decoration:none; }
-    footer { margin-top:48px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:18px; }
+    footer { margin-top:48px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:18px; display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; }
+    @media (max-width:640px) {
+      h1 { font-size:36px; }
+      .bar-row { grid-template-columns:120px 1fr 94px; gap:8px; }
+    }
   </style>
 </head>
 <body>
   <main class="wrap">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span>PulseBar <span style="color:var(--muted);font-weight:500">v2.2.13</span></div>
+      <div class="nav-right">
+        <a href="https://github.com/gaecoli/pulsebar" style="font-size:13px;font-weight:600">GitHub ↗</a>
+        <div class="lang-switch" role="tablist" aria-label="Language">
+          <button class="lang-btn active" id="btn-zh" onclick="setLang('zh')">中文</button>
+          <button class="lang-btn" id="btn-en" onclick="setLang('en')">EN</button>
+        </div>
+      </div>
+    </div>
+
     <h1>PulseBar</h1>
-    <p class="lead">A pure-Swift, single-process macOS menu bar cockpit for system health, AI usage &amp; quotas, fast POSIX disk inspection, and hardware control. Zero telemetry. Bilingual (EN / 中文). Apple Silicon &amp; Intel.</p>
+    <p class="lead" data-zh="纯 Swift 单进程 macOS 菜单栏座舱：系统健康、AI 用量与配额、POSIX 磁盘透视、重复大文件、硬件控制与全局菜单栏查找器。零守护、零遥测、中英双语，支持 Apple Silicon 与 Intel。"
+       data-en="A pure-Swift, single-process macOS menu bar cockpit for system health, AI usage &amp; quotas, fast POSIX disk inspection, duplicate finder, hardware control, and menu bar icon search. Zero daemons, zero telemetry, bilingual (EN / 中文), Apple Silicon &amp; Intel."></p>
+
     <div class="badges">
       <span class="badge">macOS 14+</span>
       <span class="badge">Pure Swift</span>
-      <span class="badge">0 Background Daemons</span>
-      <span class="badge">0 Shell Exec</span>
-      <span class="badge">100% Local &amp; Private</span>
+      <span class="badge" data-zh="0 后台守护进程" data-en="0 Background Daemons"></span>
+      <span class="badge" data-zh="0 Shell 拼接" data-en="0 Shell Exec"></span>
+      <span class="badge" data-zh="100% 本地零遥测" data-en="100% Local &amp; Private"></span>
       <span class="badge">MIT License</span>
     </div>
-    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash</div>
+
     <div class="cmd">brew install --cask gaecoli/tap/pulsebar</div>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash</div>
+
     <section class="metrics">
-      <div class="m"><b>16 MB</b><span>Memory Footprint</span></div>
-      <div class="m"><b>0.0%</b><span>Idle CPU</span></div>
-      <div class="m"><b>0 leaks</b><span>Verified Clean</span></div>
-      <div class="m"><b>9.3 ms</b><span>9-Check Doctor</span></div>
-      <div class="m"><b>3.7 MB</b><span>arm64 Bundle</span></div>
+      <div class="m"><b>16 MB</b><span data-zh="物理内存 Footprint" data-en="Memory Footprint"></span></div>
+      <div class="m"><b>0.0%</b><span data-zh="闲置 CPU" data-en="Idle CPU"></span></div>
+      <div class="m"><b>0 leaks</b><span data-zh="零内存泄漏" data-en="Zero Memory Leaks"></span></div>
+      <div class="m"><b>6.8 ms</b><span data-zh="9 项自检 (doctor)" data-en="9-Check Doctor"></span></div>
+      <div class="m"><b>3.8 MB</b><span data-zh="arm64 整包体积" data-en="arm64 Bundle"></span></div>
     </section>
 
-    <img class="hero-shot" src="assets/overview-light.png" alt="PulseBar Overview" />
+    <img class="hero-shot" src="assets/overview-light.png" alt="PulseBar Overview (Light)" />
 
     <section class="shots">
-      <figure><img src="assets/overview-dark.png" alt="Dark Mode" /><figcaption>Dark Mode (English)</figcaption></figure>
-      <figure><img src="assets/ai-quotas.png" alt="AI Usage & Quotas" /><figcaption>AI Trend, Quotas &amp; Budget</figcaption></figure>
-      <figure><img src="assets/health-ports.png" alt="Health & Ports" /><figcaption>System Doctor &amp; Listening Ports</figcaption></figure>
+      <figure><img src="assets/overview-dark.png" alt="Dark Mode (English)" /><figcaption data-zh="深色英文概览" data-en="Dark Mode (English)"></figcaption></figure>
+      <figure><img src="assets/ai-quotas.png" alt="AI Usage & Quotas" /><figcaption data-zh="AI 用量趋势与多账号配额" data-en="AI Trend, Quotas &amp; Budget"></figcaption></figure>
+      <figure><img src="assets/health-ports.png" alt="Health & Ports" /><figcaption data-zh="系统体检与本地监听端口" data-en="System Doctor &amp; Listening Ports"></figcaption></figure>
+      <figure><img src="assets/quick-menu.png" alt="Quick Menu" /><figcaption data-zh="右键快捷面板（版本/预设/快捷键）" data-en="Right-Click Quick Menu"></figcaption></figure>
     </section>
 
     <section class="grid">
-      <div class="card"><h3>System Overview</h3><p>CPU, memory breakdown (Active / Wired / Compressed / Swap), disk, network chart + local IPv4, uptime, battery health &amp; cycles.</p></div>
-      <div class="card"><h3>AI Usage &amp; Quotas</h3><p>Claude, Codex, Antigravity, Copilot, Cursor, Gemini CLI, Windsurf, Cline, DeepSeek, Muse &amp; OpenCode with budget alerts and CSV/MD export.</p></div>
-      <div class="card"><h3>POSIX Disk Lens</h3><p>DaisyDisk-style segmented bar, breadcrumbs, Top 20 large files, and 3-stage SHA-256 duplicate finder (on demand).</p></div>
-      <div class="card"><h3>Hardware Control</h3><p>External display port detection, DDC/CI input switching, dead-pixel test, audio routing &amp; mic lock.</p></div>
+      <div class="card">
+        <h3 data-zh="系统概览" data-en="System Overview"></h3>
+        <p data-zh="CPU（按需展开 P/E 核与 GPU 利用率）、内存四段明细（活跃 / 联动 / 压缩 / Swap）、磁盘、实时网速 + 局域网 IPv4、电池健康与循环。" data-en="CPU with on-demand P/E cores &amp; GPU util, memory breakdown (Active / Wired / Compressed / Swap), disk, live network + local IPv4, battery health &amp; cycles."></p>
+      </div>
+      <div class="card">
+        <h3 data-zh="AI 用量与配额" data-en="AI Usage &amp; Quotas"></h3>
+        <p data-zh="覆盖 14 个本地 AI 工具（Claude / Codex / Antigravity / Cursor / Windsurf / Cline / Aider / Kiro / Zed 等），含配额倒计时与 CSV/MD 导出。" data-en="Tracks 14 local AI tools (Claude, Codex, Antigravity, Cursor, Windsurf, Cline, Aider, Kiro, Zed &amp; more) with reset countdowns and CSV/MD export."></p>
+      </div>
+      <div class="card">
+        <h3 data-zh="POSIX 磁盘透视" data-en="POSIX Disk Lens"></h3>
+        <p data-zh="DaisyDisk 风格彩色占比条、可点击面包屑、大文件排行、三段漏斗 SHA-256 重复文件检测，以及 18 项开发缓存只读巡检。" data-en="DaisyDisk-style segmented bar, breadcrumbs, Top 20 large files, 3-stage SHA-256 duplicate finder, and 18 read-only dev cache checks."></p>
+      </div>
+      <div class="card">
+        <h3 data-zh="全局菜单栏查找器" data-en="Menu Bar Finder"></h3>
+        <p data-zh="零轮询、零录屏权限：一键垂直列出被刘海遮挡的第三方菜单栏图标，实时搜索秒唤出。" data-en="Zero-polling, zero permissions: search and jump directly to notch-hidden third-party menu bar icons on demand."></p>
+      </div>
     </section>
 
     <section class="bench-box">
-      <h2>Measured Latency Benchmarks</h2>
-      <p class="bench-sub">Real Apple Silicon measurements (CLI timings include ~5 ms macOS process spawn overhead; in-process GUI calls are even faster). Scale: 0–130 ms.</p>
-      <div class="bar-row"><span class="bar-lbl">analyze /tmp</span><div class="bar-track"><div class="bar-fill fast" style="width:4.8%"></div></div><span class="bar-val green">6.3 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">ai --md</span><div class="bar-track"><div class="bar-fill fast" style="width:5.0%"></div></div><span class="bar-val green">6.5 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">ai --csv</span><div class="bar-track"><div class="bar-fill fast" style="width:5.1%"></div></div><span class="bar-val green">6.6 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">purge --dry-run</span><div class="bar-track"><div class="bar-fill fast" style="width:5.8%"></div></div><span class="bar-val green">7.5 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">startup</span><div class="bar-track"><div class="bar-fill fast" style="width:7.0%"></div></div><span class="bar-val green">9.1 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">doctor (9 checks)</span><div class="bar-track"><div class="bar-fill fast" style="width:7.2%"></div></div><span class="bar-val green">9.3 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">analyze ~ (full home)</span><div class="bar-track"><div class="bar-fill" style="width:47.4%"></div></div><span class="bar-val">61.6 ms</span></div>
-      <div class="bar-row"><span class="bar-lbl">uninstall list (multi-core)</span><div class="bar-track"><div class="bar-fill" style="width:67.5%"></div></div><span class="bar-val">87.8 ms</span></div>
+      <h2 data-zh="全系实测延迟基准（v2.2.13）" data-en="Measured Latency Benchmarks (v2.2.13)"></h2>
+      <p class="bench-sub" data-zh="Apple Silicon 实测（每项取 3 次最佳值）。CLI 实测包含 macOS 固定 ~5 ms 进程启动开销；GUI 进程内直接调用延迟更低。刻度：0–100 ms。" data-en="Real Apple Silicon measurements (best of 3 runs). CLI timings include ~5 ms macOS fork/exec + dyld overhead; in-process GUI calls skip that. Scale: 0–100 ms."></p>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i><span data-zh="CLI 实测耗时（含 ~5 ms 启动）" data-en="CLI Measured (incl. ~5 ms spawn)"></span></span>
+        <span><i style="background:var(--green)"></i><span data-zh="GUI 进程内等效耗时" data-en="In-Process GUI Equivalent"></span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">purge --dry-run</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:5.6%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:0.8%"></div></div>
+        </div>
+        <span class="bar-val">5.6 ms<span class="sub">~0.6 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">analyze /tmp</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:5.7%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:0.9%"></div></div>
+        </div>
+        <span class="bar-val">5.7 ms<span class="sub">~0.7 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">ai --csv</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:6.1%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:1.1%"></div></div>
+        </div>
+        <span class="bar-val">6.1 ms<span class="sub">~1.1 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">ai --md</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:6.3%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:1.3%"></div></div>
+        </div>
+        <span class="bar-val">6.3 ms<span class="sub">~1.3 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">doctor (9 checks)</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:6.8%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:1.8%"></div></div>
+        </div>
+        <span class="bar-val">6.8 ms<span class="sub">~1.8 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">startup</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:8.2%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:3.2%"></div></div>
+        </div>
+        <span class="bar-val">8.2 ms<span class="sub">~3.2 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">analyze ~ (full home)</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:63.9%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:58.9%"></div></div>
+        </div>
+        <span class="bar-val">63.9 ms<span class="sub">~58.9 ms</span></span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-lbl">uninstall list (parallel)</span>
+        <div class="bar-stack">
+          <div class="bar-track"><div class="bar-fill cli" style="width:89.5%"></div></div>
+          <div class="bar-track"><div class="bar-fill inproc" style="width:84.5%"></div></div>
+        </div>
+        <span class="bar-val">89.5 ms<span class="sub">~84.5 ms</span></span>
+      </div>
     </section>
 
     <div class="two-col">
       <section class="bench-box" style="margin-top:0">
-        <h2>Doctor Optimization</h2>
-        <p class="bench-sub">Eliminated accidental network call during local diagnostics.</p>
-        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Before</span><div class="bar-track"><div class="bar-fill old" style="width:100%"></div></div><span class="bar-val">3171.8 ms</span></div>
-        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Now</span><div class="bar-track"><div class="bar-fill fast" style="width:1.2%"></div></div><span class="bar-val green">6.9–9.3 ms</span></div>
+        <h2><span data-zh="doctor 优化前后对比" data-en="Doctor Optimization"></span><span class="speedup">466×</span></h2>
+        <p class="bench-sub" data-zh="移除本地自检路径上的误触发网络请求，纯内存零网络汇总。" data-en="Eliminated accidental HTTP fetch during local diagnostics; now pure in-memory rollup."></p>
+        <div class="bar-row" style="grid-template-columns:100px 1fr 82px"><span class="bar-lbl" data-zh="优化前" data-en="Before"></span><div class="bar-track lg"><div class="bar-fill old" style="width:100%"></div></div><span class="bar-val">3171.8 ms</span></div>
+        <div class="bar-row" style="grid-template-columns:100px 1fr 82px"><span class="bar-lbl" data-zh="当前" data-en="Now"></span><div class="bar-track lg"><div class="bar-fill inproc" style="width:1.4%"></div></div><span class="bar-val green">6.8 ms</span></div>
       </section>
 
       <section class="bench-box" style="margin-top:0">
-        <h2>Idle Memory Footprint</h2>
-        <p class="bench-sub">Single pure-Swift binary vs. typical Electron/daemon apps.</p>
-        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">PulseBar</span><div class="bar-track"><div class="bar-fill fast" style="width:5.3%"></div></div><span class="bar-val green">16 MB</span></div>
-        <div class="bar-row" style="grid-template-columns:110px 1fr 78px"><span class="bar-lbl">Typical Electron</span><div class="bar-track"><div class="bar-fill mem" style="width:100%"></div></div><span class="bar-val">~300 MB</span></div>
+        <h2><span data-zh="闲置内存占用对比" data-en="Idle Memory Footprint"></span><span class="speedup">~19×</span></h2>
+        <p class="bench-sub" data-zh="单二进制原生 Swift 应用 vs 常见 Electron / 守护进程监控工具。" data-en="Single pure-Swift binary vs. typical Electron/daemon monitoring apps."></p>
+        <div class="bar-row" style="grid-template-columns:100px 1fr 82px"><span class="bar-lbl">PulseBar</span><div class="bar-track lg"><div class="bar-fill inproc" style="width:5.3%"></div></div><span class="bar-val green">16 MB</span></div>
+        <div class="bar-row" style="grid-template-columns:100px 1fr 82px"><span class="bar-lbl">Electron</span><div class="bar-track lg"><div class="bar-fill mem" style="width:100%"></div></div><span class="bar-val">~300 MB</span></div>
       </section>
     </div>
 
+    <section class="bench-box">
+      <h2 data-zh="性能稳态指标（关闭面板零抖动）" data-en="Runtime Stability (Zero Idle Jitter)"></h2>
+      <p class="bench-sub" data-zh="实测 phys_footprint 与峰值完全重合，关闭面板即释放临时缓存与窗口，CPU 稳在 0.0%。" data-en="Measured phys_footprint equals peak footprint; hiding the panel releases temporary caches and views immediately with 0.0% idle CPU."></p>
+      <div class="bar-row" style="grid-template-columns:170px 1fr 126px"><span class="bar-lbl" data-zh="物理内存 (Footprint)" data-en="phys_footprint"></span><div class="bar-track lg"><div class="bar-fill inproc" style="width:16%"></div></div><span class="bar-val green">16 MB (Peak 16 MB)</span></div>
+      <div class="bar-row" style="grid-template-columns:170px 1fr 126px"><span class="bar-lbl" data-zh="闲置 CPU" data-en="Idle CPU"></span><div class="bar-track lg"><div class="bar-fill inproc" style="width:1%"></div></div><span class="bar-val green">0.0%</span></div>
+      <div class="bar-row" style="grid-template-columns:170px 1fr 126px"><span class="bar-lbl" data-zh="内存泄漏 (leaks)" data-en="Memory Leaks"></span><div class="bar-track lg"><div class="bar-fill inproc" style="width:1%"></div></div><span class="bar-val green">0 leaks / 0 B</span></div>
+      <div class="bar-row" style="grid-template-columns:170px 1fr 126px"><span class="bar-lbl" data-zh="单元测试" data-en="Unit Tests"></span><div class="bar-track lg"><div class="bar-fill inproc" style="width:100%"></div></div><span class="bar-val green">32 / 32 PASS</span></div>
+    </section>
+
     <footer>
-      <a href="https://github.com/gaecoli/pulsebar">GitHub</a> ·
-      <a href="https://github.com/gaecoli/pulsebar/releases">Releases (arm64 + Universal)</a> ·
-      <a href="https://github.com/gaecoli/pulsebar/blob/main/CHANGELOG.md">Changelog</a> ·
-      Zero telemetry, zero cloud reporting.
+      <div>
+        <a href="https://github.com/gaecoli/pulsebar">GitHub</a> ·
+        <a href="https://github.com/gaecoli/pulsebar/releases" data-zh="下载发行版 (arm64 + Universal)" data-en="Releases (arm64 + Universal)"></a> ·
+        <a href="https://github.com/raycast/extensions/pull/36310">Raycast PR #36310</a> ·
+        <a href="https://github.com/gaecoli/pulsebar/blob/main/CHANGELOG.md">Changelog</a>
+      </div>
+      <div data-zh="零遥测 · 零云端上报 · MIT 开源" data-en="Zero telemetry · Zero cloud reporting · MIT"></div>
     </footer>
   </main>
+
+  <script>
+    function setLang(lang) {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.title = lang === 'zh'
+        ? 'PulseBar — 原生 macOS 菜单栏系统与 AI 座舱'
+        : 'PulseBar — Native macOS Menu Bar Cockpit';
+      document.getElementById('btn-zh').classList.toggle('active', lang === 'zh');
+      document.getElementById('btn-en').classList.toggle('active', lang === 'en');
+      document.querySelectorAll('[data-zh]').forEach(function (el) {
+        el.innerHTML = el.getAttribute(lang === 'zh' ? 'data-zh' : 'data-en');
+      });
+    }
+    var initLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    setLang(initLang);
+  </script>
 </body>
 </html>
