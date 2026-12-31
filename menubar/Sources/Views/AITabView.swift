@@ -34,12 +34,12 @@ extension PopoverView {
     var aiTab: some View {
         VStack(spacing: 10) {
             aiHeroCard
+            quotasCard
 
             if range == .d7 || range == .d30 {
                 tokenTrendChartCard
             }
 
-            quotasCard
             modelBreakdownCard
         }
     }
@@ -47,10 +47,11 @@ extension PopoverView {
 
     private var aiHeroCard: some View {
         let stats = currentRangeStats
-        return LiquidGlassCard {
-            VStack(spacing: 10) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
+        let balanceQuotas = (store.summary?.quotas ?? []).filter { $0.balanceCNY != nil }
+        return LiquidGlassCard(padding: 11) {
+            VStack(spacing: 8) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 1.5) {
                         Text(L("\(range.title)用量", "\(range.title) Usage"))
                             .font(DS.Typography.meta)
                             .foregroundStyle(.secondary)
@@ -60,7 +61,7 @@ extension PopoverView {
                             .monospacedDigit()
                     }
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 3.5) {
                         Text(String(format: "$%.2f", stats.usd))
                             .font(DS.Typography.kpiValue)
                             .tracking(-0.2)
@@ -71,18 +72,18 @@ extension PopoverView {
                                 let over = AlertPolicy.isOverBudget(todayUSD: stats.usd, dailyBudgetUSD: budget)
                                 let bColor = over ? DS.Palette.danger : DS.Palette.accent
                                 Text(String(format: L("预算 $%.0f", "Budget $%.0f"), budget))
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: 9.5, weight: .medium))
                                     .monospacedDigit()
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2.5)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
                                     .background(bColor.opacity(0.14), in: Capsule())
                                     .foregroundStyle(bColor)
                             }
                             Text(String(format: L("省 $%.2f", "Saved $%.2f"), stats.savedUSD))
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                                 .monospacedDigit()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2.5)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
                                 .background(DS.Palette.success.opacity(0.12), in: Capsule())
                                 .foregroundStyle(DS.Palette.success)
                         }
@@ -90,16 +91,44 @@ extension PopoverView {
                 }
                 HStack(spacing: 0) {
                     miniStat(label: "Input", value: fmtTok(stats.input), color: DS.Palette.accent)
-                    Divider().frame(height: 20).opacity(0.2)
+                    Divider().frame(height: 18).opacity(0.2)
                     miniStat(label: "Output", value: fmtTok(stats.output), color: DS.Palette.indigo)
-                    Divider().frame(height: 20).opacity(0.2)
+                    Divider().frame(height: 18).opacity(0.2)
                     miniStat(label: "Cache", value: fmtTok(stats.cacheRead), color: DS.Palette.teal)
-                    Divider().frame(height: 20).opacity(0.2)
+                    Divider().frame(height: 18).opacity(0.2)
                     miniStat(label: L("命中率", "Cache Hit"), value: String(format: "%.1f%%", stats.hitPct), color: DS.Palette.success)
                 }
-                .padding(.vertical, 7)
-                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                .padding(.vertical, 5.5)
+                .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+
+                if !balanceQuotas.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(balanceQuotas) { q in
+                            let bal = q.balanceCNY ?? 0
+                            HStack(spacing: 5) {
+                                Circle().fill(bal < 5 ? DS.Palette.danger : DS.Palette.teal).frame(width: 5.5, height: 5.5)
+                                Text(Self.prettyProviderName(q.provider))
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(String(format: "¥%.2f", bal))
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(bal < 5 ? DS.Palette.danger : .primary)
+                                if let st = q.spentTodayCNY, st > 0 {
+                                    Text(String(format: L("今日 -¥%.2f", "Today -¥%.2f"), st))
+                                        .font(.system(size: 9))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         }
     }
@@ -347,23 +376,75 @@ extension PopoverView {
         }
     }
 
+    private static func prettyProviderName(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "claude", "claude-code": return "Claude"
+        case "codex": return "Codex"
+        case "antigravity": return "Antigravity"
+        case "copilot": return "Copilot"
+        case "gemini", "gemini-cli": return "Gemini"
+        case "cursor": return "Cursor"
+        case "opencode", "opencode-go", "opencodego": return "OpenCode"
+        case "deepseek": return "DeepSeek"
+        case "kimi": return "Kimi"
+        case "minimax": return "MiniMax"
+        case "grok": return "Grok"
+        case "windsurf": return "Windsurf"
+        case "cline": return "Cline"
+        case "roo", "roo-code": return "Roo Code"
+        case "muse": return "Muse"
+        case "devin": return "Devin"
+        default: return raw.isEmpty ? "AI" : raw.prefix(1).uppercased() + raw.dropFirst()
+        }
+    }
+
+    private static func providerColor(_ raw: String) -> Color {
+        switch raw.lowercased() {
+        case "claude", "claude-code": return DS.Palette.warning
+        case "codex": return DS.Palette.success
+        case "antigravity": return DS.Palette.accent
+        case "copilot": return DS.Palette.indigo
+        case "gemini", "gemini-cli": return DS.Palette.teal
+        case "deepseek": return Color.cyan
+        case "cursor": return DS.Palette.indigo
+        default: return DS.Palette.accent
+        }
+    }
+
     private var modelBreakdownCard: some View {
-        let items: [ModelUsageItem] = range == .today
+        let rawItems: [ModelUsageItem] = range == .today
             ? (store.live?.todayByModel ?? store.summary?.todayByModel ?? [])
             : (store.summary?.allByModel ?? [])
-        let maxTok = max(items.map(\.totalTokens).max() ?? 1, 1)
+        let items = rawItems.sorted { $0.totalTokens > $1.totalTokens }
+        let visibleItems = showAllModels ? items : Array(items.prefix(5))
+        let maxTok = max(items.first?.totalTokens ?? 1, 1)
+        let totalTokensAll = max(Double(items.reduce(Int64(0)) { $0 + $1.totalTokens }), 1.0)
 
-        return LiquidGlassCard(padding: 10) {
+        // Aggregate by tool for instant top-level attribution bar
+        var toolMap: [String: (tokens: Int64, usd: Double)] = [:]
+        for m in items {
+            let key = Self.prettyProviderName(m.tool)
+            var cur = toolMap[key] ?? (0, 0)
+            cur.tokens += m.totalTokens
+            cur.usd += m.usd
+            toolMap[key] = cur
+        }
+        let toolShares = toolMap.map { (tool: $0.key, tokens: $0.value.tokens, usd: $0.value.usd) }
+            .sorted { $0.tokens > $1.tokens }
+        let toolPalette: [Color] = [DS.Palette.accent, DS.Palette.success, DS.Palette.indigo, DS.Palette.warning, DS.Palette.teal]
+
+        return LiquidGlassCard(padding: 11) {
             VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(range == .today ? L("模型明细", "Models Today") : L("模型分布", "Model Breakdown"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.88))
+                HStack(spacing: 6) {
+                    Text(range == .today ? L("模型排行", "Top Models Today") : L("模型排行", "Top Models"))
+                        .font(DS.Typography.sectionTitle)
+                    if !items.isEmpty {
+                        Text(L("共 \(items.count) 个", "\(items.count) total"))
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Text(L("\(items.count) 个", "\(items.count)"))
-                        .font(.system(size: 10))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
                     Button {
                         store.copyAIUsageMarkdown()
                     } label: {
@@ -383,6 +464,7 @@ extension PopoverView {
                     .buttonStyle(.plain)
                     .help(L("导出 AI 用量 CSV", "Export AI usage CSV"))
                 }
+
                 if store.summary == nil && items.isEmpty {
                     compactLoadingRow(L("正在加载模型用量明细…", "Loading model usage…"))
                 } else if items.isEmpty {
@@ -390,57 +472,143 @@ extension PopoverView {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
-                }
-                ForEach(items) { m in
-                    VStack(alignment: .leading, spacing: 3.5) {
-                        HStack(spacing: 5) {
-                            Text(m.model)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.92))
-                                .lineLimit(1)
-                            Text(m.tool)
-                                .font(.system(size: 9))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(fmtTok(m.totalTokens))
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(DS.Palette.success)
-                            Text(String(format: "$%.2f", m.usd))
-                                .font(.system(size: 10, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary.opacity(0.78))
-                        }
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(DS.Palette.trackBg)
-                                Capsule()
-                                    .fill(DS.Palette.success)
-                                    .frame(width: max(6, geo.size.width * CGFloat(Double(m.totalTokens) / Double(maxTok))))
+                } else {
+                    if toolShares.count >= 2 {
+                        let topTools = Array(toolShares.prefix(4))
+                        let sumTop = topTools.reduce(0.0) { $0 + Double($1.tokens) }
+                        let rem = max(0.0, totalTokensAll - sumTop)
+                        let hasRem = rem / totalTokensAll > 0.01
+                        let weights = topTools.map { Double($0.tokens) / totalTokensAll } + (hasRem ? [rem / totalTokensAll] : [])
+                        let wSum = max(weights.reduce(0, +), 0.0001)
+
+                        VStack(alignment: .leading, spacing: 4.5) {
+                            GeometryReader { geo in
+                                let totalW = max(1, geo.size.width)
+                                HStack(spacing: 0) {
+                                    ForEach(Array(topTools.enumerated()), id: \.element.tool) { idx, t in
+                                        let col = toolPalette[idx % toolPalette.count]
+                                        let frac = weights[idx] / wSum
+                                        Rectangle()
+                                            .fill(col)
+                                            .frame(width: max(3, totalW * CGFloat(frac)))
+                                    }
+                                    if hasRem, let lastW = weights.last {
+                                        Rectangle()
+                                            .fill(Color.secondary.opacity(0.35))
+                                            .frame(width: max(3, totalW * CGFloat(lastW / wSum)))
+                                    }
+                                }
+                                .clipShape(Capsule())
+                            }
+                            .frame(height: 5.5)
+
+                            HStack(spacing: 8) {
+                                ForEach(Array(topTools.enumerated()), id: \.element.tool) { idx, t in
+                                    let col = toolPalette[idx % toolPalette.count]
+                                    let pct = Int(round(Double(t.tokens) / totalTokensAll * 100))
+                                    HStack(spacing: 3.5) {
+                                        Circle().fill(col).frame(width: 5.5, height: 5.5)
+                                        Text("\(t.tool) \(pct)%")
+                                            .font(.system(size: 9.2, weight: .medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 0)
                             }
                         }
-                        .frame(height: 5.5)
-                        HStack {
-                            Text("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead))")
-                            Spacer()
-                            Text(L("\(m.events)次 · 省$\(String(format: "%.2f", m.cacheSavedUSD))", "\(m.events)× · saved $\(String(format: "%.2f", m.cacheSavedUSD))"))
+                        .padding(.bottom, 2)
+                    }
+
+                    VStack(spacing: 6) {
+                        ForEach(visibleItems) { m in
+                            let col = Self.providerColor(m.tool)
+                            let ratio = min(1.0, max(0.03, Double(m.totalTokens) / Double(maxTok)))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 5) {
+                                    Circle().fill(col).frame(width: 5.5, height: 5.5)
+                                    Text(m.model)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.primary.opacity(0.92))
+                                        .lineLimit(1)
+                                    Text(Self.prettyProviderName(m.tool))
+                                        .font(.system(size: 8.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                    Spacer(minLength: 4)
+                                    Text(fmtTok(m.totalTokens))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                    Text(String(format: "$%.2f", m.usd))
+                                        .font(.system(size: 9.8, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 8) {
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(DS.Palette.trackBg)
+                                            Capsule()
+                                                .fill(col.opacity(0.85))
+                                                .frame(width: max(5, geo.size.width * CGFloat(ratio)))
+                                        }
+                                    }
+                                    .frame(height: 4.5)
+                                    Text(m.cacheSavedUSD >= 0.01
+                                         ? String(format: L("省$%.2f", "-$%.2f"), m.cacheSavedUSD)
+                                         : L("\(m.events)次", "\(m.events)×"))
+                                        .font(.system(size: 8.8))
+                                        .monospacedDigit()
+                                        .foregroundStyle(m.cacheSavedUSD >= 0.01 ? DS.Palette.success : .secondary)
+                                        .frame(width: 48, alignment: .trailing)
+                                }
+                            }
+                            .help("In \(fmtTok(m.input)) · Out \(fmtTok(m.output)) · Cache \(fmtTok(m.cacheRead)) · \(m.events)× · Saved $\(String(format: "%.2f", m.cacheSavedUSD))")
                         }
-                        .font(.system(size: 9))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    }
+
+                    if items.count > 5 {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) { showAllModels.toggle() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(showAllModels ? L("收起模型排行", "Show Top 5") : L("展开全部 \(items.count) 个模型", "Show all \(items.count) models"))
+                                Image(systemName: showAllModels ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(DS.Palette.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
     }
 
-    private struct QuotaMeterRow: Identifiable {
+    private struct QuotaWindowMetric: Identifiable {
         let id: String
-        let accountLabel: String
         let windowLabel: String
-        let resetHint: String?
+        let resetShort: String?
+        let resetFull: String?
+        let usedPct: Double
+    }
+
+    private struct QuotaAccountCard: Identifiable {
+        let id: String
+        let provider: String
+        let displayProvider: String
+        let shortAccount: String
+        let fullAccount: String
         let isActive: Bool
-        let pct: Double
+        let windows: [QuotaWindowMetric]
+        let peakUsedPct: Double
     }
 
     private static let quotaResetFmt: DateFormatter = {
@@ -449,7 +617,7 @@ extension PopoverView {
         return df
     }()
 
-    private static func fmtResetMs(_ ms: Int64?) -> String? {
+    private static func fmtResetCompact(_ ms: Int64?) -> (short: String, full: String)? {
         guard let ms, ms > 0 else { return nil }
         let target = Date(timeIntervalSince1970: Double(ms) / 1000.0)
         let stamp = quotaResetFmt.string(from: target)
@@ -459,9 +627,21 @@ extension PopoverView {
             let h = (delta % 86400) / 3600
             let m = (delta % 3600) / 60
             let rel = d > 0 ? "\(d)d\(h)h" : (h > 0 ? "\(h)h\(m)m" : "\(m)m")
-            return L("\(rel)后 · \(stamp)", "in \(rel) · \(stamp)")
+            return (rel, L("\(rel)后重置 (\(stamp))", "Resets in \(rel) (\(stamp))"))
         }
-        return L("\(stamp) 重置", "Resets \(stamp)")
+        return (stamp, L("\(stamp) 重置", "Resets \(stamp)"))
+    }
+
+    private static func shortAccountName(_ account: String, planType: String?) -> String {
+        var base = account
+        if let at = base.firstIndex(of: "@") {
+            base = String(base[..<at])
+        }
+        if let plan = planType, !plan.isEmpty {
+            if base.isEmpty { return plan }
+            return "\(base) · \(plan)"
+        }
+        return base
     }
 
     private static func fmtBucketLabel(_ raw: String) -> String {
@@ -487,46 +667,70 @@ extension PopoverView {
 
     private var quotasCard: some View {
         let quotas = store.summary?.quotas ?? []
-        var meters: [QuotaMeterRow] = []
-        let balanceQuotas = quotas.filter { $0.balanceCNY != nil }
-        var idleQuotaIDs = Set<String>()
+        var accountCards: [QuotaAccountCard] = []
+        var idleQuotas: [QuotaInfo] = []
 
         for q in quotas {
+            if q.balanceCNY != nil { continue }
             let isActive = q.status.hasPrefix("active:")
-            let baseAcct = q.account.isEmpty ? q.provider : q.account
-            let acct = (q.planType != nil && !q.planType!.isEmpty) ? "\(baseAcct) \(q.planType!)" : baseAcct
-            if q.balanceCNY != nil {
-                continue
-            }
+            let baseAcct = q.account.isEmpty ? "" : q.account
+            let shortAcct = Self.shortAccountName(baseAcct, planType: q.planType)
+            let fullAcct = [q.account, q.planType].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+
+            var wins: [QuotaWindowMetric] = []
             if let buckets = q.buckets, !buckets.isEmpty {
                 for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
                     let is5h = k.lowercased().contains("five hour") || k.lowercased().contains("5h")
-                    let hint = Self.fmtResetMs(is5h ? q.fiveHourReset : q.weeklyReset)
-                    meters.append(QuotaMeterRow(
+                    let r = Self.fmtResetCompact(is5h ? q.fiveHourReset : q.weeklyReset)
+                    wins.append(QuotaWindowMetric(
                         id: "\(q.id)-\(k)",
-                        accountLabel: "\(q.provider) · \(acct)",
                         windowLabel: Self.fmtBucketLabel(k),
-                        resetHint: hint,
-                        isActive: isActive,
-                        pct: v
+                        resetShort: r?.short,
+                        resetFull: r?.full,
+                        usedPct: v
                     ))
                 }
-                continue
+            } else {
+                if let fh = q.fiveHourUsed {
+                    let r = Self.fmtResetCompact(q.fiveHourReset)
+                    wins.append(QuotaWindowMetric(id: "\(q.id)-5h", windowLabel: "5h", resetShort: r?.short, resetFull: r?.full, usedPct: fh))
+                }
+                if let wk = q.weeklyUsed {
+                    let r = Self.fmtResetCompact(q.weeklyReset)
+                    wins.append(QuotaWindowMetric(id: "\(q.id)-7d", windowLabel: "7d", resetShort: r?.short, resetFull: r?.full, usedPct: wk))
+                }
             }
-            var added = false
-            if let fh = q.fiveHourUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-5h", accountLabel: "\(q.provider) · \(acct)", windowLabel: "5h", resetHint: Self.fmtResetMs(q.fiveHourReset), isActive: isActive, pct: fh))
-                added = true
-            }
-            if let wk = q.weeklyUsed {
-                meters.append(QuotaMeterRow(id: "\(q.id)-7d", accountLabel: "\(q.provider) · \(acct)", windowLabel: "7d", resetHint: Self.fmtResetMs(q.weeklyReset), isActive: isActive, pct: wk))
-                added = true
-            }
-            if !added {
-                idleQuotaIDs.insert(q.id)
+
+            if wins.isEmpty {
+                idleQuotas.append(q)
+            } else {
+                let peak = wins.map(\.usedPct).max() ?? 0
+                accountCards.append(QuotaAccountCard(
+                    id: q.id,
+                    provider: q.provider,
+                    displayProvider: Self.prettyProviderName(q.provider),
+                    shortAccount: shortAcct,
+                    fullAccount: fullAcct.isEmpty ? Self.prettyProviderName(q.provider) : fullAcct,
+                    isActive: isActive,
+                    windows: wins,
+                    peakUsedPct: peak
+                ))
             }
         }
-        let idleQuotas = quotas.filter { idleQuotaIDs.contains($0.id) }
+
+        // Priority sort: High-risk (>=80% used) pinned to top -> Active accounts -> Highest usage -> Provider name
+        accountCards.sort { a, b in
+            let aHigh = a.peakUsedPct >= 80
+            let bHigh = b.peakUsedPct >= 80
+            if aHigh != bHigh { return aHigh }
+            if a.isActive != b.isActive { return a.isActive }
+            if abs(a.peakUsedPct - b.peakUsedPct) >= 1 { return a.peakUsedPct > b.peakUsedPct }
+            return a.displayProvider < b.displayProvider
+        }
+
+        let criticalCount = accountCards.filter { $0.peakUsedPct >= 85 }.count
+        let elevatedCount = accountCards.filter { $0.peakUsedPct >= 65 && $0.peakUsedPct < 85 }.count
+        let gridCols = [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)]
 
         return Group {
             if store.summary == nil {
@@ -537,120 +741,174 @@ extension PopoverView {
                         compactLoadingRow(L("正在读取 AI 配额状态…", "Loading AI quotas…"))
                     }
                 }
-            } else if !quotas.isEmpty {
+            } else if !accountCards.isEmpty || !idleQuotas.isEmpty {
                 LiquidGlassCard(padding: 11) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
                             Text(L("配额水位", "Quotas"))
                                 .font(DS.Typography.sectionTitle)
+                            if criticalCount > 0 {
+                                Text(L("\(criticalCount) 项告急", "\(criticalCount) Critical"))
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.danger)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.danger.opacity(0.13), in: Capsule())
+                            } else if elevatedCount > 0 {
+                                Text(L("\(elevatedCount) 项偏高", "\(elevatedCount) Elevated"))
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.warning)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.warning.opacity(0.14), in: Capsule())
+                            } else if !accountCards.isEmpty {
+                                Text(L("充裕", "Healthy"))
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.success)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                            }
                             Spacer()
-                            Text(L("\(quotas.count) 个账号", "\(quotas.count) accounts"))
+                            if !accountCards.isEmpty {
+                                HStack(spacing: 2) {
+                                    Button {
+                                        quotaShowRemaining = true
+                                    } label: {
+                                        Text(L("剩%", "Left"))
+                                            .font(.system(size: 8.5, weight: quotaShowRemaining ? .semibold : .regular))
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(quotaShowRemaining ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        quotaShowRemaining = false
+                                    } label: {
+                                        Text(L("用%", "Used"))
+                                            .font(.system(size: 8.5, weight: !quotaShowRemaining ? .semibold : .regular))
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(!quotaShowRemaining ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(1.5)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                            Text(L("\(accountCards.count + idleQuotas.count) 账号", "\(accountCards.count + idleQuotas.count)"))
                                 .font(DS.Typography.meta)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
 
-                        ForEach(meters) { m in
-                            let col: Color = m.pct >= 85 ? DS.Palette.danger : (m.pct >= 60 ? DS.Palette.warning : DS.Palette.success)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 5) {
-                                    Text(m.accountLabel)
-                                        .font(.system(size: 10.5, weight: .regular))
-                                        .foregroundStyle(.primary.opacity(0.9))
-                                        .lineLimit(1)
-                                    Text("· \(m.windowLabel)")
-                                        .font(.system(size: 9.2, weight: .regular))
-                                        .foregroundStyle(.secondary.opacity(0.85))
-                                        .lineLimit(1)
-                                    if let hint = m.resetHint {
-                                        Text(hint)
-                                            .font(.system(size: 8.8, weight: .regular))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.secondary.opacity(0.72))
-                                            .lineLimit(1)
-                                    }
-                                    if m.isActive {
-                                        Text(L("当前", "Active"))
-                                            .font(.system(size: 8.2, weight: .medium))
-                                            .padding(.horizontal, 4.5)
-                                            .padding(.vertical, 1)
-                                            .background(DS.Palette.accent.opacity(0.11), in: Capsule())
-                                            .foregroundStyle(DS.Palette.accent)
-                                    }
-                                    Spacer(minLength: 6)
-                                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                                        Text(String(format: "%.0f%%", m.pct))
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                            .monospacedDigit()
-                                            .foregroundStyle(col)
-                                        Text(L("已用", "used"))
-                                            .font(.system(size: 9, weight: .regular))
-                                            .foregroundStyle(col.opacity(0.78))
-                                    }
-                                    .fixedSize()
-                                }
-                                GeometryReader { geo in
-                                    let w = max(geo.size.width, 1)
-                                    let fillW = m.pct > 0 ? max(6, w * CGFloat(min(max(m.pct / 100.0, 0), 1))) : 5
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(DS.Palette.trackBg)
-                                        Capsule()
-                                            .fill(col)
-                                            .frame(width: fillW)
-                                        // Crisp 25% / 50% / 75% tick marks
-                                        ForEach([0.25, 0.5, 0.75], id: \.self) { t in
-                                            Rectangle()
-                                                .fill(Color.white.opacity(0.70))
-                                                .frame(width: 1, height: 7)
-                                                .offset(x: w * CGFloat(t))
-                                        }
-                                    }
-                                }
-                                .frame(height: 7)
-                            }
-                        }
-
-                        ForEach(idleQuotas) { q in
-                            let acct = q.account.isEmpty ? q.provider : q.account
-                            HStack(spacing: 6) {
-                                Text("\(q.provider) · \(acct)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(L("已登录 · 待刷新", "Signed in · pending"))
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 1)
-                        }
-
-                        if !balanceQuotas.isEmpty {
-                            HStack(spacing: 8) {
-                                ForEach(balanceQuotas) { q in
-                                    let bal = q.balanceCNY ?? 0
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(L("\(q.provider) · 预付余额", "\(q.provider) · Balance"))
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
-                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                            Text(String(format: "¥%.2f", bal))
-                                                .font(DS.Typography.kpiValue)
-                                                .tracking(-0.2)
-                                                .monospacedDigit()
-                                                .foregroundStyle(bal < 5 ? DS.Palette.danger : .primary)
-                                            if let st = q.spentTodayCNY, st > 0 {
-                                                Text(String(format: L("今日 -¥%.2f", "Today -¥%.2f"), st))
-                                                    .font(DS.Typography.meta)
-                                                    .monospacedDigit()
+                        if !accountCards.isEmpty {
+                            LazyVGrid(columns: gridCols, spacing: 7) {
+                                ForEach(accountCards) { card in
+                                    let isCritical = card.peakUsedPct >= 85
+                                    let borderCol: Color = isCritical
+                                        ? DS.Palette.danger.opacity(0.45)
+                                        : (card.isActive ? DS.Palette.accent.opacity(0.28) : DS.Palette.hairline)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 4.5) {
+                                            Circle()
+                                                .fill(Self.providerColor(card.provider))
+                                                .frame(width: 6, height: 6)
+                                            Text(card.displayProvider)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .lineLimit(1)
+                                            if card.isActive {
+                                                Text(L("当前", "Now"))
+                                                    .font(.system(size: 7.8, weight: .semibold))
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 0.5)
+                                                    .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                                                    .foregroundStyle(DS.Palette.accent)
+                                            }
+                                            Spacer(minLength: 2)
+                                            if !card.shortAccount.isEmpty {
+                                                Text(card.shortAccount)
+                                                    .font(.system(size: 8.8))
                                                     .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                            }
+                                        }
+                                        .help(card.fullAccount)
+
+                                        VStack(spacing: 5) {
+                                            ForEach(card.windows) { w in
+                                                let clampedUsed = min(max(w.usedPct, 0), 100)
+                                                let remainPct = max(0, 100 - clampedUsed)
+                                                let col: Color = clampedUsed >= 85 ? DS.Palette.danger : (clampedUsed >= 60 ? DS.Palette.warning : DS.Palette.success)
+                                                let barFrac = quotaShowRemaining ? (remainPct / 100.0) : (clampedUsed / 100.0)
+                                                let valLabel = quotaShowRemaining
+                                                    ? String(format: L("剩 %.0f%%", "%.0f%% left"), remainPct)
+                                                    : String(format: L("用 %.0f%%", "%.0f%% used"), clampedUsed)
+                                                VStack(alignment: .leading, spacing: 2.5) {
+                                                    HStack(spacing: 4) {
+                                                        Text(w.windowLabel)
+                                                            .font(.system(size: 9.2, weight: .medium))
+                                                            .foregroundStyle(.primary.opacity(0.85))
+                                                            .lineLimit(1)
+                                                        if let rs = w.resetShort {
+                                                            Text(rs)
+                                                                .font(.system(size: 8.5))
+                                                                .monospacedDigit()
+                                                                .foregroundStyle(.secondary)
+                                                                .lineLimit(1)
+                                                        }
+                                                        Spacer(minLength: 2)
+                                                        Text(valLabel)
+                                                            .font(.system(size: 9.5, weight: .bold))
+                                                            .monospacedDigit()
+                                                            .foregroundStyle(col)
+                                                            .fixedSize()
+                                                    }
+                                                    GeometryReader { geo in
+                                                        let gw = max(geo.size.width, 1)
+                                                        let fillW = barFrac > 0 ? max(4, gw * CGFloat(barFrac)) : 0
+                                                        ZStack(alignment: .leading) {
+                                                            Capsule().fill(DS.Palette.trackBg)
+                                                            if fillW > 0 {
+                                                                Capsule()
+                                                                    .fill(col)
+                                                                    .frame(width: fillW)
+                                                            }
+                                                        }
+                                                    }
+                                                    .frame(height: 5)
+                                                }
+                                                .help(w.resetFull ?? w.windowLabel)
                                             }
                                         }
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .background(isCritical ? DS.Palette.danger.opacity(0.05) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(borderCol, lineWidth: isCritical ? 0.9 : 0.5))
+                                }
+                            }
+                        }
+
+                        if !idleQuotas.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    Text(L("已登录", "Signed in"))
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    ForEach(idleQuotas) { q in
+                                        let acct = Self.shortAccountName(q.account, planType: q.planType)
+                                        let label = acct.isEmpty ? Self.prettyProviderName(q.provider) : "\(Self.prettyProviderName(q.provider)) · \(acct)"
+                                        Text(label)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6.5)
+                                            .padding(.vertical, 2)
+                                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                                            .help(q.account.isEmpty ? q.provider : q.account)
+                                    }
                                 }
                             }
                         }

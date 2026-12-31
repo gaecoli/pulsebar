@@ -65,6 +65,8 @@ struct PopoverView: View {
     var onClose: (() -> Void)? = nil
     @State var range: TokenRange = .today
     @State var aiChartUSD: Bool = false
+    @State var quotaShowRemaining: Bool = true
+    @State var showAllModels: Bool = false
     @State var showMemDetail: Bool = false
     @State var showCPUDetail: Bool = false
     @State var showNetInfo: Bool = false
