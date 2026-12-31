@@ -611,8 +611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSViewController()
         vc.view = hosting
 
-        let w: CGFloat = 336
-        let h: CGFloat = 440
+        let w: CGFloat = 368
+        let h: CGFloat = 460
         let fp = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: w, height: h),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],

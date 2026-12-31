@@ -223,40 +223,42 @@ struct QuickMenuView: View {
                                 .padding(.top, 2)
                             }
                         }
-                        Divider().opacity(0.14)
-                        toggleRow(icon: "menubar.arrow.up.rectangle", tint: DS.Palette.accent, title: L("菜单栏收纳 (Hidden Bar)", "Hidden Bar Collapse"), isOn: $prefs.hiddenBarEnabled)
-                        if prefs.hiddenBarEnabled {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Button {
-                                        prefs.toggleHiddenBar()
-                                    } label: {
-                                        Text(prefs.hiddenBarCollapsed ? L("展开图标", "Expand") : L("立即收起", "Collapse"))
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(DS.Palette.accent)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                        if !MenuBarFinderService.isTahoeOrLater {
+                            Divider().opacity(0.14)
+                            toggleRow(icon: "menubar.arrow.up.rectangle", tint: DS.Palette.accent, title: L("菜单栏收纳 (Hidden Bar)", "Hidden Bar Collapse"), isOn: $prefs.hiddenBarEnabled)
+                            if prefs.hiddenBarEnabled {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Button {
+                                            prefs.toggleHiddenBar()
+                                        } label: {
+                                            Text(prefs.hiddenBarCollapsed ? L("展开图标", "Expand") : L("立即收起", "Collapse"))
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(DS.Palette.accent)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        Button {
+                                            prefs.hiddenBarAutoHide.toggle()
+                                        } label: {
+                                            Text(L("12s 自动收起", "Auto-hide 12s"))
+                                                .font(.system(size: 9.5, weight: prefs.hiddenBarAutoHide ? .semibold : .regular))
+                                                .foregroundStyle(prefs.hiddenBarAutoHide ? .primary : .secondary)
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2)
+                                                .background(prefs.hiddenBarAutoHide ? Color.primary.opacity(0.12) : Color.primary.opacity(0.05), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        Spacer()
                                     }
-                                    .buttonStyle(.plain)
-                                    Button {
-                                        prefs.hiddenBarAutoHide.toggle()
-                                    } label: {
-                                        Text(L("12s 自动收起", "Auto-hide 12s"))
-                                            .font(.system(size: 9.5, weight: prefs.hiddenBarAutoHide ? .semibold : .regular))
-                                            .foregroundStyle(prefs.hiddenBarAutoHide ? .primary : .secondary)
-                                            .padding(.horizontal, 6.5)
-                                            .padding(.vertical, 2)
-                                            .background(prefs.hiddenBarAutoHide ? Color.primary.opacity(0.12) : Color.primary.opacity(0.05), in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    Spacer()
+                                    Text(L("按住 ⌘ 将图标拖到 | 分隔线左侧即可隐藏", "⌘-drag icons left of | separator to hide"))
+                                        .font(.system(size: 8.8))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                Text(L("按住 ⌘ 将图标拖到 | 分隔线左侧即可隐藏", "⌘-drag icons left of | separator to hide"))
-                                    .font(.system(size: 8.8))
-                                    .foregroundStyle(.tertiary)
+                                .padding(.leading, 23)
                             }
-                            .padding(.leading, 23)
                         }
                         Divider().opacity(0.14)
                         toggleRow(icon: "globe", tint: .blue, title: L("时区自动对齐", "Auto TZ Guard"), isOn: $prefs.autoGuardAITZ)

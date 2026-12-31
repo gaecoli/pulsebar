@@ -354,7 +354,9 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyHiddenBarPolicy() {
         let d = UserDefaults.standard
-        let enabled = d.bool(forKey: "PulseBarHiddenBarEnabled")
+        // macOS 26+ (Tahoe) clips oversized NSStatusItem spacers in Control Center; only activate spacer hack on macOS 14–15.
+        let isTahoeOrLater = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
+        let enabled = !isTahoeOrLater && d.bool(forKey: "PulseBarHiddenBarEnabled")
         if !enabled {
             hiddenBarAutoHideWork?.cancel()
             hiddenBarAutoHideWork = nil

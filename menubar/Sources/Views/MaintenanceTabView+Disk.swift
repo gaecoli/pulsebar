@@ -210,10 +210,10 @@ private struct DiskLensCard: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(DS.Palette.warning)
                         Text(store.isAdHocSigned
-                             ? L("「完全磁盘访问」未生效（临时签名重装后会失效）：若设置已勾选，请先关闭再重开 PulseBar 开关并点「重启生效」",
-                                 "Full Disk Access inactive (ad-hoc build): if already ON in Settings, toggle PulseBar OFF then ON and click Relaunch")
+                             ? L("完全磁盘访问未生效：若已开启，请先关再开 PulseBar 开关并点「重启生效」",
+                                 "FDA inactive: if already ON, toggle PulseBar OFF then ON and click Relaunch")
                              : L("开启「完全磁盘访问」可完整扫描桌面/下载/文稿，一次授权永久免弹窗",
-                                 "Grant Full Disk Access once to scan Desktop/Downloads/Documents without repeated prompts"))
+                                 "Grant Full Disk Access once to scan Desktop/Downloads/Documents without prompts"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
