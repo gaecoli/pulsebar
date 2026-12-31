@@ -4,7 +4,7 @@
 
 **A native, single-binary macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
 
-Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint** · **`0.0%` CPU** · **`0` leaks** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
+Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint** · **`0.0%` CPU** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
 
 [Screenshots](#screenshots) · [Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
 
@@ -90,16 +90,15 @@ pulsebar purge --dry-run   # Preview rebuildable build artifacts
 
 ## Performance
 
-Measured on Apple Silicon (macOS 14+, Release build, **`0 warnings`**):
+Measured on Apple Silicon (macOS 14+, Release build; verify locally with `make test` and `make soak`):
 
 | Metric | PulseBar |
 |---|---|
 | Idle CPU | **`0.0%`** |
 | Idle physical memory (`phys_footprint`) | **`~10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
-| Memory leaks (`leaks`) | **`0 leaks / 0 bytes`** |
+| Leak & endurance gate | `make soak` (`scripts/soak.sh` — enforces `0 leaks`, FD/RSS drift & assertion limits) |
 | App bundle (`arm64` / `universal`) | **`3.9 MB`** / **`6.4 MB`** |
-| Shell (`sh -c` / `bash`) calls | **`0`** (direct-argv `posix_spawn` with timeout & output cap) |
-| Soak test harness | `make soak` (`scripts/soak.sh`) |
+| Shell (`sh -c` / `bash`) calls | **`0`** (direct-argv `posix_spawn` with poll deadline, process-group kill & output cap) |
 
 | CLI Benchmark *(includes ~5 ms macOS process spawn)* | Time |
 |---|---|
@@ -120,11 +119,11 @@ MIT © [gaecoli](https://github.com/gaecoli)
 
 ## 中文说明
 
-**PulseBar** 是一款原生、单进程的 macOS 菜单栏控制台，集 **系统监控、AI 用量与配额、POSIX 磁盘透视、重复大文件、空间清理、应用卸载、监听端口、显示器/音频/蓝牙控制** 于一体。
+**PulseBar** 是一款原生、单二进制的 macOS 菜单栏控制台，采用「纯 AppKit 微宿主机 + 按需 SwiftUI 面板（关面板 15 秒后自动退出回收内存）」架构，集 **系统监控、AI 用量与配额、POSIX 磁盘透视、重复大文件、空间清理、应用卸载、监听端口、显示器/音频/蓝牙控制** 于一体。
 
-- **极致轻量与省电**：纯 Swift 单二进制，零后台守护进程，常态 **`16 MB`** 内存、**`0.0%`** CPU、**`0`** 泄漏、**`0`** 遥测。
+- **极致轻量与省电**：纯 Swift 单二进制，零 LaunchAgent 后台守护进程，闲置 **`~10 MB`** 物理内存（`phys_footprint`）、**`0.0%`** CPU、**`0`** 遥测（可用 `make test` 与 `make soak` 复现验证）。
 - **双架构发布**：每次发版同时提供 **M 系轻量 `arm64` 包（`2.7 MB DMG`）** 与 **Intel + M 通用 `universal` 包（`3.8 MB DMG`）**。
-- **安全第一**：全仓库 **0 处 `/bin/bash` / `/bin/sh` 调用**，`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与导出强制 `0600` 权限。
+- **安全第一**：全仓库 **0 处 `/bin/bash` / `/bin/sh` 调用**（直接 argv `posix_spawn` + 超时强杀进程组 + 输出上限），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
 - **一键安装**：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash

@@ -3,8 +3,31 @@ import Foundation
 extension AITokenLedgerService {
     // MARK: - Rollups, Equivalent API Cost & Quotas
 
+    private struct QuotaDiskCache: Codable {
+        let quotas: [QuotaInfo]
+        let savedAt: TimeInterval
+    }
+
+    private var quotasCachePath: String {
+        cacheDir.appendingPathComponent("quotas-cache.json").path
+    }
+
+    func loadPersistedQuotasCache() {
+        guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: quotasCachePath, maxBytes: 256 * 1024),
+              let entry = try? JSONDecoder().decode(QuotaDiskCache.self, from: data) else { return }
+        lock.lock()
+        cachedQuotas = entry.quotas
+        lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+        lock.unlock()
+    }
+
+    private func savePersistedQuotasCache(_ quotas: [QuotaInfo], at date: Date) {
+        guard let data = try? JSONEncoder().encode(QuotaDiskCache(quotas: quotas, savedAt: date.timeIntervalSince1970)) else { return }
+        _ = PulseBarPolicy.writePrivateFileAtomic(data: data, to: quotasCachePath)
+    }
+
     func buildSnapshots(refreshQuotasAndGeo: Bool = false, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
-        if refreshQuotasAndGeo || Date().timeIntervalSince(lastQuotaFetch) >= 300 {
+        if refreshQuotasAndGeo || Date().timeIntervalSince(lastQuotaFetch) >= PulseBarPolicy.quotaCacheTTLSec {
             refreshQuotas()
         }
         let netSnap = EgressGeoService.shared.collectSnapshot(force: refreshQuotasAndGeo)
@@ -363,6 +386,7 @@ extension AITokenLedgerService {
             stateDirty = true
         }
         cachedQuotas = list
+        savePersistedQuotasCache(list, at: now)
         lock.unlock()
     }
 

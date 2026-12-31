@@ -519,13 +519,14 @@ final class AITokenLedgerService {
     var debounceWork: DispatchWorkItem?
     var onTokensUpdated: (() -> Void)?
 
-    private init() {
-        self.home = NSHomeDirectory()
+    init(home: String = NSHomeDirectory()) {
+        self.home = home
         let dir = URL(fileURLWithPath: home).appendingPathComponent(".cache/pulsebar", isDirectory: true)
         self.cacheDir = dir
         self.binaryLedgerPath = dir.appendingPathComponent("ledger.pbl").path
 
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        _ = Darwin.chmod(dir.path, 0o700)
         for obs in ["live.json", "detail.json", "latest-summary.json", "pulsebar.sock", "exporter.lock"] {
             try? FileManager.default.removeItem(atPath: dir.appendingPathComponent(obs).path)
         }
@@ -538,6 +539,7 @@ final class AITokenLedgerService {
             ]
         )
         self.state = loaded
+        loadPersistedQuotasCache()
         if let tzName = state.timezone, let tz = TimeZone(identifier: tzName) {
             self.ledgerTimeZone = tz
         } else {
@@ -748,14 +750,14 @@ final class AITokenLedgerService {
         debounceWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if reconcileTargets {
+            if reconcileTargets || self.watchSources.isEmpty {
                 self.syncWatchTargets()
             }
             if self.scanIncremental() {
                 self.onTokensUpdated?()
             }
-            // Periodically pick up newly created AI session files while actively watching
-            if !reconcileTargets && !self.watchSources.isEmpty {
+            // Re-sync after scan so newly created AI session files are always discovered even after empty-watch recovery
+            if !reconcileTargets {
                 self.syncWatchTargets()
             }
         }

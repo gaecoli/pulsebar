@@ -69,13 +69,21 @@ private final class MicroMetricsSampler {
         if needCPU { cpuPct = readCPU() }
         if needMem { memPct = readMem() }
         if needDisk && now.timeIntervalSince(lastDiskAt) >= PulseBarPolicy.hostDiskCacheTTLSec {
-            diskPct = readDisk()
-            lastDiskAt = now
+            if let d = readDisk() {
+                diskPct = d
+                lastDiskAt = now
+            } else {
+                lastDiskAt = now.addingTimeInterval(-(PulseBarPolicy.hostDiskCacheTTLSec - PulseBarPolicy.hostMetricRetryBackoffSec))
+            }
         }
         if needNet { readNet() }
         if needBattery && now.timeIntervalSince(lastBatteryAt) >= PulseBarPolicy.hostBatteryCacheTTLSec {
-            batteryPct = readBattery()
-            lastBatteryAt = now
+            if let b = readBattery() {
+                batteryPct = b
+                lastBatteryAt = now
+            } else {
+                lastBatteryAt = now.addingTimeInterval(-(PulseBarPolicy.hostBatteryCacheTTLSec - PulseBarPolicy.hostMetricRetryBackoffSec))
+            }
         }
     }
 
@@ -116,19 +124,20 @@ private final class MicroMetricsSampler {
             }
         }
         guard kr == KERN_SUCCESS else { return memPct }
-        let internalActive = stat.internal_page_count > stat.purgeable_count
-            ? (UInt64(stat.internal_page_count) - UInt64(stat.purgeable_count))
-            : 0
+        let internalActive = PulseBarPolicy.saturatingActivePages(
+            internalCount: stat.internal_page_count,
+            purgeableCount: stat.purgeable_count
+        )
         let used = (internalActive + UInt64(stat.wire_count) + UInt64(stat.compressor_page_count)) * UInt64(pageSize)
         let total = ProcessInfo.processInfo.physicalMemory
         guard total > 0 else { return memPct }
         return min(100, max(0, Double(used) / Double(total) * 100.0))
     }
 
-    private func readDisk() -> Double {
+    private func readDisk() -> Double? {
         let url = URL(fileURLWithPath: "/")
         guard let vals = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
-              let total = vals.volumeTotalCapacity, total > 0 else { return diskPct }
+              let total = vals.volumeTotalCapacity, total > 0 else { return nil }
         let avail = vals.volumeAvailableCapacityForImportantUsage ?? 0
         let used = max(0, Double(total) - Double(avail))
         return min(100, max(0, used / Double(total) * 100.0))
@@ -160,9 +169,9 @@ private final class MicroMetricsSampler {
         prevNet = (rx, tx, now)
     }
 
-    private func readBattery() -> Int {
+    private func readBattery() -> Int? {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return -1 }
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
         for ps in list {
             guard let desc = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
                   let cur = desc[kIOPSCurrentCapacityKey as String] as? Int,
@@ -188,6 +197,8 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private var lastBadgeSignature: String = ""
     private let sampler = MicroMetricsSampler()
     private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.bg", qos: .utility)
+    private let updateQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.update", qos: .utility)
+    private var lastUpdateFailureAt: TimeInterval = 0
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var displayAssertionID: IOPMAssertionID = 0
@@ -520,11 +531,15 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // Low-power 6-hour background update check so updates are discovered even when the panel is never opened.
+    // Low-power 6-hour background update check on dedicated queue (never blocks 2.5s menu-bar sampler; retries on failure).
     private func startBackgroundUpdateTimer() {
         guard updateCheckTimer == nil else { return }
-        let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + .seconds(90), repeating: .seconds(Int(PulseBarPolicy.autoUpdateCheckIntervalSec)), leeway: .seconds(600))
+        let t = DispatchSource.makeTimerSource(queue: updateQueue)
+        t.schedule(
+            deadline: .now() + .seconds(PulseBarPolicy.hostUpdateStartupDelaySec),
+            repeating: .seconds(Int(PulseBarPolicy.updateFailureBackoffSec)),
+            leeway: .seconds(PulseBarPolicy.hostUpdateLeewaySec)
+        )
         t.setEventHandler { [weak self] in
             self?.checkForUpdatesLightweightOnQueue()
         }
@@ -534,32 +549,54 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
     private func checkForUpdatesLightweightOnQueue() {
         let now = Date().timeIntervalSince1970
-        let last = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
-        if now - last < PulseBarPolicy.autoUpdateCheckIntervalSec { return }
-        UserDefaults.standard.set(now, forKey: "PulseBarLastUpdateCheckAt")
+        let lastSuccess = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
+        if now - lastSuccess < PulseBarPolicy.autoUpdateCheckIntervalSec { return }
+        if now - lastUpdateFailureAt < PulseBarPolicy.updateFailureBackoffSec { return }
+
         let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        var detectedVer: String?
+
         let (code, text) = PulseBarSystemOps.runProcess(
             path: "/usr/bin/curl",
-            args: ["-fsSL", "-m", "8", "-A", "PulseBar/\(cur)", "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"],
+            args: ["-fsSL", "-m", "10", "-A", "PulseBar/\(cur)", "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"],
             mergeStderr: false,
-            timeoutSeconds: 10.0,
+            timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec,
             maxOutputBytes: 64 * 1024
         )
-        guard code == 0 else { return }
-        for line in text.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("version \""), let end = trimmed.dropFirst(9).firstIndex(of: "\"") {
-                let ver = String(trimmed.dropFirst(9)[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
-                if !ver.isEmpty {
-                    UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
-                    HostIPC.syncDefaults()
-                    DispatchQueue.main.async { [weak self] in
-                        self?.lastBadgeSignature = ""
-                        self?.refreshStatusItemBadge()
-                    }
+        if code == 0 {
+            for line in text.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("version \""), let end = trimmed.dropFirst(9).firstIndex(of: "\"") {
+                    let ver = String(trimmed.dropFirst(9)[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                    if !ver.isEmpty { detectedVer = ver; break }
                 }
-                break
             }
+        }
+        // Fallback: GitHub releases/latest redirect
+        if detectedVer == nil {
+            let (fbCode, finalURL) = PulseBarSystemOps.runProcess(
+                path: "/usr/bin/curl",
+                args: ["-fsSLI", "-m", "10", "-A", "PulseBar/\(cur)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"],
+                mergeStderr: false,
+                timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec,
+                maxOutputBytes: 4096
+            )
+            if fbCode == 0, let range = finalURL.range(of: "/releases/tag/") {
+                let ver = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\rvV"))
+                if !ver.isEmpty { detectedVer = ver }
+            }
+        }
+
+        guard let ver = detectedVer else {
+            lastUpdateFailureAt = now
+            return
+        }
+        UserDefaults.standard.set(now, forKey: "PulseBarLastUpdateCheckAt")
+        UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
+        HostIPC.syncDefaults()
+        DispatchQueue.main.async { [weak self] in
+            self?.lastBadgeSignature = ""
+            self?.refreshStatusItemBadge()
         }
     }
 

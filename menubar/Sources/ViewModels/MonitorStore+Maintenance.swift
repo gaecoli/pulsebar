@@ -11,22 +11,29 @@ extension MonitorStore {
     // 5-second throttled lazy loader: only loads cards relevant to the active maintenance tab
     func refreshMaintenance(force: Bool = false) {
         let now = Date()
-        if selectedTab == .uninstall || force {
+        let withinThrottle = !force && now.timeIntervalSince(lastMaintenanceScan) < PulseBarPolicy.maintenanceThrottleSec
+        if selectedTab == .uninstall && (force || installedAppsForUninstall.isEmpty) {
             refreshUninstallApps(force: force)
+        } else if force {
+            refreshUninstallApps(force: true)
         }
-        if selectedTab == .clean || force {
-            refreshPurgeArtifacts(force: force)
+        if selectedTab == .clean {
+            if force || purgeArtifacts.isEmpty {
+                refreshPurgeArtifacts(force: force)
+            }
             if force || diskAnalysis == nil {
                 scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
                 prewarmQuickDiskScopes()
             }
+        } else if force {
+            refreshPurgeArtifacts(force: true)
         }
-        if !force && now.timeIntervalSince(lastMaintenanceScan) < PulseBarPolicy.maintenanceThrottleSec && !doctorLines.isEmpty && analyzeReport != nil {
+        if withinThrottle && !doctorLines.isEmpty && analyzeReport != nil {
             return
         }
         lastMaintenanceScan = now
         bgQueue.async { [weak self] in
-            guard let self, self.visiblePanels > 0 else { return }
+            guard let self, self.isPanelVisibleThreadSafe else { return }
             _ = self.ledger.scanIncremental()
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
@@ -117,25 +124,37 @@ extension MonitorStore {
     }
 
     func prewarmQuickDiskScopes() {
-        let home = NSHomeDirectory()
-        // Never background-probe TCC-gated folders (Downloads/Desktop/Library) unless Full Disk Access is granted!
-        let hasFDA = PulseBarDiskAnalyzer.hasFullDiskAccess(home: home)
-        let scopes = hasFDA
-            ? ["\(home)/Downloads", "\(home)/Desktop", "/Applications", "\(home)/Library"]
-            : ["/Applications"]
+        // Lightweight prewarm only for /Applications (never auto-scans huge ~/Library or TCC folders);
+        // bound to current diskScanGen so closing the panel cancels it immediately.
+        diskLock.lock()
+        let myGen = diskScanGen
+        diskLock.unlock()
+        final class WeakBox: @unchecked Sendable {
+            weak var store: MonitorStore?
+            init(_ s: MonitorStore) { self.store = s }
+        }
+        let box = WeakBox(self)
+        let scopes = ["/Applications"]
         bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, self.visiblePanels > 0 else { return }
+            guard let self, self.isPanelVisibleThreadSafe else { return }
+            let isCancelledCheck: @Sendable () -> Bool = {
+                guard let s = box.store, s.isPanelVisibleThreadSafe else { return true }
+                s.diskLock.lock()
+                let cancelled = (s.diskScanGen != myGen)
+                s.diskLock.unlock()
+                return cancelled
+            }
             for raw in scopes {
-                guard self.visiblePanels > 0 else { return }
+                if isCancelledCheck() { return }
                 let std = (raw as NSString).standardizingPath
                 self.diskLock.lock()
-                let hasFresh = self.diskCache[std].map { Date().timeIntervalSince($0.ts) < 300 } ?? false
+                let hasFresh = self.diskCache[std].map { Date().timeIntervalSince($0.ts) < PulseBarPolicy.diskCacheTTLSec } ?? false
                 self.diskLock.unlock()
                 if hasFresh { continue }
-                let rep = PulseBarDiskAnalyzer.scanDirectory(std)
-                if rep.isFinal {
+                let rep = PulseBarDiskAnalyzer.scanDirectory(std, isCancelled: isCancelledCheck)
+                if rep.isFinal && !isCancelledCheck() {
                     self.diskLock.lock()
-                    if self.diskCache.count >= 32 {
+                    if self.diskCache.count >= PulseBarPolicy.diskCacheMaxEntries {
                         if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
                             self.diskCache.removeValue(forKey: oldestKey)
                         }
@@ -344,14 +363,22 @@ extension MonitorStore {
     }
 
     func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
-        let ok = PulseBarSystemOps.stopListeningPort(pid: port.pid, expectedProcess: port.process, expectedPort: port.port)
-        if ok {
-            showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                self.refreshListeningPorts()
+        appOpQueue.async { [weak self] in
+            guard let self else { return }
+            let ok = PulseBarSystemOps.stopListeningPort(
+                pid: port.pid,
+                expectedProcess: port.process,
+                expectedPort: port.port,
+                expectedStartTimeSec: port.startTimeSec
+            )
+            if ok {
+                self.showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    self.refreshListeningPorts()
+                }
+            } else {
+                self.showToast(L("无法终止 PID \(port.pid)（进程已变化或需权限）", "Could not stop PID \(port.pid) (changed or requires privileges)"))
             }
-        } else {
-            showToast(L("无法终止 PID \(port.pid)", "Could not stop PID \(port.pid)"))
         }
     }
 

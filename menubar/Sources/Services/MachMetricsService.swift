@@ -38,7 +38,8 @@ final class MachMetricsService {
 
     struct BatterySample {
         let pct: Int          // -1 on desktop Macs without battery
-        let charging: Bool
+        let charging: Bool    // True ONLY when actively drawing charge into battery
+        let onAC: Bool        // True when external AC power is connected (even at 80% optimized hold)
         let healthPct: Int
         let cycles: Int
         let watts: Double?    // Real-time charging (+) or discharging (-) power in Watts
@@ -345,7 +346,7 @@ final class MachMetricsService {
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).
     // Cached for 60s because `volumeAvailableCapacityForImportantUsageKey` triggers a `cachedelete` XPC RPC.
     func sampleFinderDisk(force: Bool = false) -> DiskSample? {
-        if !force, let c = cachedDisk, Date().timeIntervalSince(lastDiskAt) < 60 {
+        if !force, let c = cachedDisk, Date().timeIntervalSince(lastDiskAt) < PulseBarPolicy.hostDiskCacheTTLSec {
             return c
         }
         guard let rv = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
@@ -449,7 +450,7 @@ final class MachMetricsService {
     func sampleBattery(force: Bool = false) -> BatterySample {
         let now = Date()
         if !force && batteryMissCount >= 2 && now.timeIntervalSince(lastBatteryMissAt) < PulseBarPolicy.batteryProbeRetryTTLSec {
-            return BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
+            return BatterySample(pct: -1, charging: false, onAC: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
         }
         if !force, let c = cachedBattery, now.timeIntervalSince(lastBatteryAt) < PulseBarPolicy.hostBatteryCacheTTLSec {
             return c
@@ -457,6 +458,7 @@ final class MachMetricsService {
 
         var pct = -1
         var charging = false
+        var onAC = false
         if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
             for ps in list {
@@ -467,9 +469,8 @@ final class MachMetricsService {
                     let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int ?? 100
                     pct = maxCap > 0 ? Int((Double(cur) * 100.0 / Double(maxCap)).rounded()) : cur
                     let state = desc[kIOPSPowerSourceStateKey as String] as? String ?? ""
-                    let isChg = desc[kIOPSIsChargingKey as String] as? Bool ?? false
-                    let onAC = (state == (kIOPSACPowerValue as String))
-                    charging = isChg || (onAC && pct >= 95)
+                    charging = desc[kIOPSIsChargingKey as String] as? Bool ?? false
+                    onAC = (state == (kIOPSACPowerValue as String))
                     break
                 }
             }
@@ -478,7 +479,7 @@ final class MachMetricsService {
         if pct < 0 {
             batteryMissCount += 1
             lastBatteryMissAt = now
-            let desktop = BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
+            let desktop = BatterySample(pct: -1, charging: false, onAC: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
             cachedBattery = desktop
             lastBatteryAt = now
             return desktop
@@ -515,7 +516,7 @@ final class MachMetricsService {
             }
         }
 
-        let sample = BatterySample(pct: pct, charging: charging, healthPct: healthPct, cycles: cycles, watts: liveWatts, adapterWatts: adapterWatts)
+        let sample = BatterySample(pct: pct, charging: charging, onAC: onAC, healthPct: healthPct, cycles: cycles, watts: liveWatts, adapterWatts: adapterWatts)
         cachedBattery = sample
         lastBatteryAt = Date()
         return sample

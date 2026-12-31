@@ -310,6 +310,10 @@ enum PulseBarSystemOps {
             }
             var eof = false
             while true {
+                if DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                    timedOut = true
+                    break
+                }
                 let n = Darwin.read(readFD, &buf, buf.count)
                 if n > 0 {
                     if !capped {
@@ -331,41 +335,40 @@ enum PulseBarSystemOps {
                     break
                 }
             }
-            if eof { break }
+            if timedOut || eof { break }
         }
         Darwin.close(readFD)
 
+        func reapBounded(_ targetPID: pid_t, graceNs: UInt64, statusOut: inout Int32) -> Bool {
+            let limit = DispatchTime.now().uptimeNanoseconds + graceNs
+            while true {
+                let w = Darwin.waitpid(targetPID, &statusOut, WNOHANG)
+                if w == targetPID || w < 0 { return true }
+                if DispatchTime.now().uptimeNanoseconds >= limit { return false }
+                usleep(5_000)
+            }
+        }
+
         var status: Int32 = 0
         if timedOut {
-            // Terminate entire child process group cleanly, then SIGKILL if stubborn
+            // Terminate entire child process group cleanly, then SIGKILL with bounded reap (never hangs on D-state)
             _ = Darwin.kill(-pid, SIGTERM)
             _ = Darwin.kill(pid, SIGTERM)
-            let graceDeadline = DispatchTime.now().uptimeNanoseconds + 120_000_000
-            var reaped = false
-            while DispatchTime.now().uptimeNanoseconds < graceDeadline {
-                let w = Darwin.waitpid(pid, &status, WNOHANG)
-                if w == pid || w < 0 { reaped = true; break }
-                usleep(10_000)
-            }
-            if !reaped {
+            if !reapBounded(pid, graceNs: 120_000_000, statusOut: &status) {
                 _ = Darwin.kill(-pid, SIGKILL)
                 _ = Darwin.kill(pid, SIGKILL)
-                while Darwin.waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                _ = reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status)
             }
             return (-2, "")
         }
 
         // Wait bounded for exit after pipe EOF (in case child closed stdout before exiting)
-        var reaped = false
-        while DispatchTime.now().uptimeNanoseconds < deadlineNs {
-            let w = Darwin.waitpid(pid, &status, WNOHANG)
-            if w == pid || w < 0 { reaped = true; break }
-            usleep(5_000)
-        }
-        if !reaped {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let remainingNs = nowNs < deadlineNs ? (deadlineNs - nowNs) : 50_000_000
+        if !reapBounded(pid, graceNs: remainingNs, statusOut: &status) {
             _ = Darwin.kill(-pid, SIGKILL)
             _ = Darwin.kill(pid, SIGKILL)
-            while Darwin.waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            _ = reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status)
             return (-2, "")
         }
 
@@ -375,7 +378,8 @@ enum PulseBarSystemOps {
         } else {
             exitCode = -1
         }
-        return (exitCode, String(data: output, encoding: .utf8) ?? "")
+        // Use lossless UTF-8 replacement decoding so byte-capped mid-character truncation preserves captured output
+        return (exitCode, String(decoding: output, as: UTF8.self))
     }
 
     // MARK: - On-Demand Local Listening TCP Ports (Zero background polling, identity-verified PID termination)
@@ -386,6 +390,24 @@ enum PulseBarSystemOps {
         let process: String
         let port: Int
         let address: String
+        let startTimeSec: UInt64
+
+        init(pid: Int32, process: String, port: Int, address: String, startTimeSec: UInt64 = 0) {
+            self.pid = pid
+            self.process = process
+            self.port = port
+            self.address = address
+            self.startTimeSec = startTimeSec
+        }
+    }
+
+    static func processStartTimeSec(pid: Int32) -> UInt64? {
+        guard pid > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let sz = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sz)
+        guard ret == sz else { return nil }
+        return info.pbi_start_tvsec
     }
 
     static func listListeningPorts() -> [ListeningPort] {
@@ -408,25 +430,31 @@ enum PulseBarSystemOps {
             let addr = String(nameField[..<colonIdx])
             let key = "\(pid):\(port)"
             if seen.insert(key).inserted {
-                result.append(ListeningPort(pid: pid, process: cmd, port: port, address: addr))
+                let startSec = processStartTimeSec(pid: pid) ?? 0
+                result.append(ListeningPort(pid: pid, process: cmd, port: port, address: addr, startTimeSec: startSec))
             }
         }
         return result.sorted { $0.port < $1.port }
     }
 
-    /// Re-verifies process identity & port ownership right before sending SIGTERM (prevents PID reuse accidents).
-    static func stopListeningPort(pid: Int32, expectedProcess: String? = nil, expectedPort: Int? = nil) -> Bool {
-        guard pid > 1, pid != getpid() else { return false }
-        if expectedProcess != nil || expectedPort != nil {
-            let live = listListeningPorts()
-            let matched = live.contains { item in
-                guard item.pid == pid else { return false }
-                if let ep = expectedPort, item.port != ep { return false }
-                if let en = expectedProcess, !en.isEmpty, item.process != en { return false }
-                return true
+    /// Re-verifies process identity, start time & port ownership right before sending SIGTERM (prevents PID reuse accidents).
+    static func stopListeningPort(
+        pid: Int32,
+        expectedProcess: String,
+        expectedPort: Int,
+        expectedStartTimeSec: UInt64 = 0
+    ) -> Bool {
+        guard pid > 1, pid != getpid(), !expectedProcess.isEmpty, expectedPort > 0 else { return false }
+        if expectedStartTimeSec > 0 {
+            guard let liveStart = processStartTimeSec(pid: pid), liveStart == expectedStartTimeSec else {
+                return false
             }
-            guard matched else { return false }
         }
+        let live = listListeningPorts()
+        let matched = live.contains { item in
+            item.pid == pid && item.port == expectedPort && item.process == expectedProcess
+        }
+        guard matched else { return false }
         return Darwin.kill(pid, SIGTERM) == 0
     }
 }

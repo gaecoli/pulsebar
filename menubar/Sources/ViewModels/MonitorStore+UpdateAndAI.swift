@@ -3,8 +3,8 @@ import AppKit
 import CryptoKit
 
 extension MonitorStore {
-    func runStdoutProcess(path: String, args: [String]) -> (Int32, String) {
-        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: false)
+    func runStdoutProcess(path: String, args: [String], timeoutSeconds: TimeInterval = PulseBarPolicy.defaultProcessTimeoutSec) -> (Int32, String) {
+        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: false, timeoutSeconds: timeoutSeconds)
     }
 
     func systemProxyCurlArgs() -> [String] {
@@ -32,9 +32,7 @@ extension MonitorStore {
     // 2. Fallback: `gaecoli/homebrew-tap` Cask feed (also provides SHA-256 integrity hash!)
     func checkForUpdates(manual: Bool) {
         if !manual && Date().timeIntervalSince(lastUpdateCheck) < autoUpdateCheckInterval { return }
-        lastUpdateCheck = Date()
-        UserDefaults.standard.set(lastUpdateCheck.timeIntervalSince1970, forKey: "PulseBarLastUpdateCheckAt")
-        bgQueue.async { [weak self] in
+        updateQueue.async { [weak self] in
             guard let self else { return }
             let proxyArgs = self.systemProxyCurlArgs()
             var detectedVer: String?
@@ -47,7 +45,8 @@ extension MonitorStore {
                 : "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"
             let (caskCode, caskText) = self.runStdoutProcess(
                 path: "/usr/bin/curl",
-                args: proxyArgs + ["-fsSL", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", caskURL]
+                args: proxyArgs + ["-fsSL", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", caskURL],
+                timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec
             )
             if caskCode == 0 {
                 for line in caskText.split(separator: "\n") {
@@ -66,7 +65,8 @@ extension MonitorStore {
             if detectedVer == nil {
                 let (code, finalURL) = self.runStdoutProcess(
                     path: "/usr/bin/curl",
-                    args: proxyArgs + ["-fsSLI", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"]
+                    args: proxyArgs + ["-fsSLI", "-m", "12", "-A", "PulseBar/\(self.currentVersion)", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/gaecoli/pulsebar/releases/latest"],
+                    timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec
                 )
                 if code == 0, let range = finalURL.range(of: "/releases/tag/") {
                     let tag = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\r"))
@@ -79,9 +79,13 @@ extension MonitorStore {
             }
 
             guard let ver = detectedVer, let tag = detectedTag else {
+                // Retry after short failure backoff rather than burning the full 6h update window
+                self.lastUpdateCheck = Date().addingTimeInterval(-(self.autoUpdateCheckInterval - PulseBarPolicy.updateFailureBackoffSec))
                 if manual { self.showToast(L("检查更新失败（请确认网络/代理）", "Update check failed (check network/proxy)")) }
                 return
             }
+            self.lastUpdateCheck = Date()
+            UserDefaults.standard.set(self.lastUpdateCheck.timeIntervalSince1970, forKey: "PulseBarLastUpdateCheckAt")
             let zipURL = "https://github.com/gaecoli/pulsebar/releases/download/\(tag)/PulseBar-\(tag)-arm64.zip"
             DispatchQueue.main.async {
                 self.latestVersion = ver
@@ -119,17 +123,17 @@ extension MonitorStore {
         let targetVer = latestVersion ?? "latest"
         let zipURL = updateAssetURL
         showToast(L("正在升级至 v\(targetVer)…", "Upgrading to v\(targetVer)…"))
-        bgQueue.async { [weak self] in
+        updateQueue.async { [weak self] in
             guard let self else { return }
             let brewBin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
                 ? "/opt/homebrew/bin/brew" : "/usr/local/bin/brew"
             if FileManager.default.isExecutableFile(atPath: brewBin) {
-                let (chk, _) = self.runQuickProcess(path: brewBin, args: ["list", "--cask", "pulsebar"])
+                let (chk, _) = self.runQuickProcess(path: brewBin, args: ["list", "--cask", "pulsebar"], timeoutSeconds: 15.0)
                 if chk == 0 {
-                    _ = self.runQuickProcess(path: brewBin, args: ["update"])
-                    let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"])
+                    _ = self.runQuickProcess(path: brewBin, args: ["update"], timeoutSeconds: PulseBarPolicy.upgradeProcessTimeoutSec)
+                    let (upCode, _) = self.runQuickProcess(path: brewBin, args: ["upgrade", "--cask", "pulsebar"], timeoutSeconds: PulseBarPolicy.upgradeProcessTimeoutSec)
                     if upCode == 0 {
-                        _ = self.runQuickProcess(path: brewBin, args: ["cleanup", "--prune=all", "pulsebar"])
+                        _ = self.runQuickProcess(path: brewBin, args: ["cleanup", "--prune=all", "pulsebar"], timeoutSeconds: 30.0)
                         _ = PulseBarHygiene.cleanup()
                         self.relaunchApp()
                         return
@@ -156,11 +160,11 @@ extension MonitorStore {
                 return
             }
 
-            // 1. Download via curl with explicit argument array (zero shell interpolation)
-            var curlArgs = ["-fsSL"]
+            // 1. Download via curl with explicit argument array and generous download timeout (zero shell interpolation)
+            var curlArgs = ["-fsSL", "--max-time", "\(Int(PulseBarPolicy.upgradeProcessTimeoutSec))"]
             curlArgs.append(contentsOf: self.systemProxyCurlArgs())
             curlArgs.append(contentsOf: ["--", dl, "-o", zipURL.path])
-            let (dlCode, _) = self.runQuickProcess(path: "/usr/bin/curl", args: curlArgs)
+            let (dlCode, _) = self.runQuickProcess(path: "/usr/bin/curl", args: curlArgs, timeoutSeconds: PulseBarPolicy.upgradeProcessTimeoutSec + 5.0)
             guard dlCode == 0, let zipData = try? Data(contentsOf: zipURL), !zipData.isEmpty else {
                 DispatchQueue.main.async { self.isUpdating = false }
                 self.showToast(L("下载失败，请试 brew upgrade --cask gaecoli/tap/pulsebar", "Download failed — try brew upgrade --cask gaecoli/tap/pulsebar"))
@@ -178,7 +182,7 @@ extension MonitorStore {
             }
 
             // 3. Extract via ditto with explicit arguments
-            let (uzCode, _) = self.runQuickProcess(path: "/usr/bin/ditto", args: ["-xk", zipURL.path, outDir.path])
+            let (uzCode, _) = self.runQuickProcess(path: "/usr/bin/ditto", args: ["-xk", zipURL.path, outDir.path], timeoutSeconds: PulseBarPolicy.extractProcessTimeoutSec)
             let newAppURL = outDir.appendingPathComponent("PulseBar.app")
             let newBinURL = newAppURL.appendingPathComponent("Contents/MacOS/PulseBar")
             guard uzCode == 0, fm.isExecutableFile(atPath: newBinURL.path) else {

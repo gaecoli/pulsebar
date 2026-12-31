@@ -8,12 +8,21 @@ test:
 	@mkdir -p menubar/build
 	swiftc -parse-as-library \
 		-lsqlite3 \
+		-framework IOKit \
+		-framework CoreAudio \
 		menubar/Sources/Models/PolicyConstants.swift \
+		menubar/Sources/Models/TelemetryModels.swift \
 		menubar/Sources/Theme/Localization.swift \
 		menubar/Sources/Models/AlertPolicy.swift \
 		menubar/Sources/Services/SelfCheckService.swift \
 		menubar/Sources/Services/SystemMaintenanceService.swift \
 		menubar/Sources/Services/DiskAnalyzerService.swift \
+		menubar/Sources/Services/EgressGeoService.swift \
+		menubar/Sources/Services/MachMetricsService.swift \
+		menubar/Sources/Services/PrivacyMonitorService.swift \
+		menubar/Sources/Services/AITokenLedgerService.swift \
+		menubar/Sources/Services/AITokenLedgerService+Scanner.swift \
+		menubar/Sources/Services/AITokenLedgerService+Reports.swift \
 		tests/run_tests.swift \
 		-o menubar/build/pulsebar-tests
 	./menubar/build/pulsebar-tests

@@ -55,32 +55,29 @@ final class EgressGeoService {
         let savedAt: TimeInterval
     }
 
-    private let lock = NSLock()
+    private let cond = NSCondition()
     private var cached: EgressTZInfo?
     private var cachedAt: Date = .distantPast
     private var isProbing = false
     private var didLoadDiskCache = false
+    private let cachePath: String
 
-    private static var cacheURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".cache/pulsebar/egress-cache.json")
+    init(cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json") {
+        self.cachePath = cachePath
     }
 
     private func loadDiskCacheLocked() {
         guard !didLoadDiskCache else { return }
         didLoadDiskCache = true
-        guard let data = try? Data(contentsOf: Self.cacheURL),
+        guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024),
               let entry = try? JSONDecoder().decode(DiskCache.self, from: data) else { return }
         cached = entry.info
         cachedAt = Date(timeIntervalSince1970: entry.savedAt)
     }
 
     private func saveDiskCache(_ info: EgressTZInfo, at date: Date) {
-        let url = Self.cacheURL
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard let data = try? JSONEncoder().encode(DiskCache(info: info, savedAt: date.timeIntervalSince1970)) else { return }
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        _ = PulseBarPolicy.writePrivateFileAtomic(data: data, to: cachePath)
     }
 
     func collectSnapshot(force: Bool = false) -> NetSnapshot {
@@ -99,28 +96,33 @@ final class EgressGeoService {
             return nil
         }
 
-        lock.lock()
+        cond.lock()
         loadDiskCacheLocked()
         let age = Date().timeIntervalSince(cachedAt)
-        // Return fresh disk/memory cache immediately; even forced calls respect a short cooldown & single-flight
-        if let c = cached {
-            if (!force && age < PulseBarPolicy.egressCacheTTLSec)
-                || (force && age < PulseBarPolicy.egressForceCooldownSec)
-                || isProbing {
-                lock.unlock()
-                return c
+        if let c = cached,
+           (!force && age < PulseBarPolicy.egressCacheTTLSec)
+            || (force && age < PulseBarPolicy.egressForceCooldownSec) {
+            cond.unlock()
+            return c
+        }
+        // True single-flight: concurrent callers wait (bounded 5s) for the in-flight probe and share its fresh result
+        if isProbing {
+            let waitUntil = Date().addingTimeInterval(5.0)
+            while isProbing && Date() < waitUntil {
+                cond.wait(until: waitUntil)
             }
-        } else if isProbing {
-            lock.unlock()
-            return nil
+            let shared = cached
+            cond.unlock()
+            return shared
         }
         isProbing = true
-        lock.unlock()
+        cond.unlock()
 
         defer {
-            lock.lock()
+            cond.lock()
             isProbing = false
-            lock.unlock()
+            cond.broadcast()
+            cond.unlock()
         }
 
         var resolved: EgressTZInfo?
@@ -140,10 +142,10 @@ final class EgressGeoService {
 
         if let r = resolved {
             let now = Date()
-            lock.lock()
+            cond.lock()
             cached = r
             cachedAt = now
-            lock.unlock()
+            cond.unlock()
             saveDiskCache(r, at: now)
         }
         return resolved ?? cached

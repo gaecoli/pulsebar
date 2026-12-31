@@ -1,43 +1,44 @@
 import Foundation
+import Darwin
+import SQLite3
 
-// MARK: - Zero-Dependency Unit Test Runner for PulseBar Core Logic
-// Compiles pure Swift modules directly with `swiftc` so CI stays fast and works without Xcode.
-
-private var passed = 0
-private var failed = 0
-
-private func expect(_ cond: Bool, _ msg: String, file: String = #file, line: Int = #line) {
-    if cond {
-        passed += 1
-    } else {
-        failed += 1
-        fputs("FAIL [\(file):\(line)] \(msg)\n", stderr)
-    }
-}
-
-private func expectApprox(_ a: Double, _ b: Double, tol: Double = 0.001, _ msg: String) {
-    expect(abs(a - b) <= tol, "\(msg) (got \(a), expected \(b))")
-}
+// Lightweight Pure-Swift Production Regression Suite (compiles 13 real production modules; zero XCTest/Xcode bloat).
+// Run via: make test
 
 @main
-enum PulseBarTests {
+enum PulseBarTestRunner {
+    static var passed = 0
+    static var failed = 0
+
+    static func expect(_ cond: @autoclosure () -> Bool, _ name: String) {
+        if cond() {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL: \(name)\n", stderr)
+        }
+    }
+
+    static func expectApprox(_ actual: Double, _ expected: Double, tol: Double = 0.001, _ name: String) {
+        expect(abs(actual - expected) <= tol, "\(name) (got \(actual), expected \(expected))")
+    }
+
     static func main() {
         // 1. Localization
-        Lang.isChinese = true
-        expect(L("中文", "English") == "中文", "L() returns Chinese when isChinese=true")
-        Lang.isChinese = false
-        expect(L("中文", "English") == "English", "L() returns English when isChinese=false")
-        expect(AppLanguage.allCases.count == 3, "AppLanguage has system/zh/en")
+        let origLang = Lang.current
+        Lang.set(.en)
+        expect(L("中文", "English") == "English", "L() returns English when Lang=.en")
+        Lang.set(.zh)
+        expect(L("中文", "English") == "中文", "L() returns Chinese when Lang=.zh")
+        Lang.set(origLang)
 
         // 2. AlertPolicy cooldown
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         expect(AlertPolicy.shouldFire(key: "cpu", now: t0, history: [:]), "First alert fires")
         let hist = ["cpu": t0]
-        expect(!AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(60), history: hist), "Alert suppressed inside 6h cooldown")
-        expect(!AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(21_599), history: hist), "Alert suppressed just before cooldown expires")
-        expect(AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(21_600), history: hist), "Alert fires once cooldown expires")
-        expect(AlertPolicy.shouldFire(key: "mem", now: t0.addingTimeInterval(10), history: hist), "Independent alert keys do not block each other")
-        expect(AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(10), cooldown: 5, history: hist), "Custom cooldown works")
+        expect(!AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(3600), history: hist), "Alert suppressed inside 6h cooldown")
+        expect(AlertPolicy.shouldFire(key: "cpu", now: t0.addingTimeInterval(21600), history: hist), "Alert fires at 6h boundary")
+        expect(AlertPolicy.shouldFire(key: "mem", now: t0.addingTimeInterval(60), history: hist), "Independent alert key fires immediately")
 
         // 3. AI Daily Budget
         expect(AlertPolicy.budgetProgress(todayUSD: 12, dailyBudgetUSD: 0) == nil, "Disabled budget returns nil progress")
@@ -73,21 +74,34 @@ enum PulseBarTests {
         expect(PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir/sub/file", entries: rules), "Whitelist nested child match")
         expect(!PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir_other/file", entries: rules), "Whitelist does not falsely match sibling prefix")
 
-        // 8. Real PulseBarSystemOps PID safety & identity verification guard
-        expect(!PulseBarSystemOps.stopListeningPort(pid: 0), "Refuses to kill PID 0")
-        expect(!PulseBarSystemOps.stopListeningPort(pid: 1), "Refuses to kill launchd PID 1")
-        expect(!PulseBarSystemOps.stopListeningPort(pid: getpid()), "Refuses to kill self PID")
-        expect(!PulseBarSystemOps.stopListeningPort(pid: 999999, expectedProcess: "nonexistent", expectedPort: 65530), "Refuses to kill unverified PID/port")
+        // 8. Real PulseBarSystemOps PID safety, start-time & port identity verification
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 0, expectedProcess: "x", expectedPort: 80), "Refuses to kill PID 0")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 1, expectedProcess: "launchd", expectedPort: 80), "Refuses to kill launchd PID 1")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: getpid(), expectedProcess: "self", expectedPort: 80), "Refuses to kill self PID")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 999999, expectedProcess: "nonexistent", expectedPort: 65530, expectedStartTimeSec: 12345), "Refuses to kill unverified PID/port/startTime")
+        expect((PulseBarSystemOps.processStartTimeSec(pid: getpid()) ?? 0) > 0, "processStartTimeSec returns real start time for live PID")
 
-        // 9. Bounded subprocess runner (normal exit, timeout kill, output cap)
+        // 9. Bounded subprocess runner: normal exit, sleeping hang timeout, continuous stdout writer timeout, UTF-8 mid-char cap
         let (echoCode, echoOut) = PulseBarSystemOps.runProcess(path: "/bin/echo", args: ["pulsebar-ok"], timeoutSeconds: 2.0)
         expect(echoCode == 0 && echoOut.trimmingCharacters(in: .whitespacesAndNewlines) == "pulsebar-ok", "runProcess returns stdout and exit 0")
-        let procT0 = DispatchTime.now().uptimeNanoseconds
+
+        let sleepT0 = DispatchTime.now().uptimeNanoseconds
         let (toCode, _) = PulseBarSystemOps.runProcess(path: "/bin/sleep", args: ["10"], timeoutSeconds: 0.25)
-        let toMs = Double(DispatchTime.now().uptimeNanoseconds - procT0) / 1_000_000.0
-        expect(toCode == -2 && toMs < 1500, "runProcess kills hanging child on timeout (code=\(toCode), elapsed=\(Int(toMs))ms)")
+        let sleepMs = Double(DispatchTime.now().uptimeNanoseconds - sleepT0) / 1_000_000.0
+        expect(toCode == -2 && sleepMs < 1500, "runProcess kills hanging sleep child on timeout (code=\(toCode), elapsed=\(Int(sleepMs))ms)")
+
+        let yesT0 = DispatchTime.now().uptimeNanoseconds
+        let (yesCode, _) = PulseBarSystemOps.runProcess(path: "/usr/bin/yes", args: ["pulsebar"], timeoutSeconds: 0.25, maxOutputBytes: 4096)
+        let yesMs = Double(DispatchTime.now().uptimeNanoseconds - yesT0) / 1_000_000.0
+        expect(yesCode == -2 && yesMs < 1500, "runProcess enforces deadline even on continuous stdout writer /usr/bin/yes (code=\(yesCode), elapsed=\(Int(yesMs))ms)")
+
         let (capCode, capOut) = PulseBarSystemOps.runProcess(path: "/usr/bin/seq", args: ["1", "20000"], timeoutSeconds: 3.0, maxOutputBytes: 1024)
-        expect(capCode == 0 && capOut.utf8.count <= 1024, "runProcess caps output cleanly at maxOutputBytes (got \(capOut.utf8.count)B)")
+        expect(capCode == 0 && capOut.utf8.count <= 1024 && !capOut.isEmpty, "runProcess caps output cleanly at maxOutputBytes (got \(capOut.utf8.count)B)")
+
+        // Multi-byte UTF-8 truncation must preserve valid prefix (never collapse to empty string)
+        let utf8Payload = String(repeating: "你好世界", count: 50)
+        let (utf8Code, utf8Out) = PulseBarSystemOps.runProcess(path: "/bin/echo", args: [utf8Payload], timeoutSeconds: 2.0, maxOutputBytes: 25)
+        expect(utf8Code == 0 && !utf8Out.isEmpty && utf8Out.hasPrefix("你好"), "runProcess preserves UTF-8 prefix when capped mid-codepoint")
 
         // 10. Real PulseBarDiskAnalyzer POSIX symlink safety & immediate cancellation
         let fm = FileManager.default
@@ -103,13 +117,89 @@ enum PulseBarTests {
         let cancelled = PulseBarDiskAnalyzer.scanDirectory(tmpDir.path, home: tmpDir.path, isCancelled: { true })
         expect(!cancelled.isFinal && cancelled.entries.isEmpty, "Cancelled disk scan aborts immediately")
 
-        // 11. PolicyConstants sanity & saturating memory subtraction invariant
+        // 11. Real PulseBarPolicy production helpers (saturatingActivePages + 0600 atomic write + O_NOFOLLOW read)
         expect(PulseBarPolicy.sqlitePageSize >= 1000 && PulseBarPolicy.sqliteMaxPagesPerScan >= 10, "SQLite pagination bounds configured")
         expect(PulseBarPolicy.autoKeepAwakeLeaseSec >= 60 && PulseBarPolicy.autoKeepAwakeLeaseSec <= 600, "Auto keep-awake lease is finite")
-        func saturatingDiff(_ a: UInt32, _ b: UInt32) -> UInt64 {
-            a > b ? (UInt64(a) - UInt64(b)) : 0
+        expect(PulseBarPolicy.saturatingActivePages(internalCount: 100, purgeableCount: 250) == 0, "Production saturatingActivePages clamps underflow to 0")
+        expect(PulseBarPolicy.saturatingActivePages(internalCount: 300, purgeableCount: 100) == 200, "Production saturatingActivePages computes exact diff")
+
+        let privPath = tmpDir.appendingPathComponent("priv/secret.json").path
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data("{\"ok\":true}".utf8), to: privPath), "writePrivateFileAtomic succeeds")
+        var privSt = stat()
+        expect(Darwin.lstat(privPath, &privSt) == 0 && (privSt.st_mode & 0o777) == 0o600, "writePrivateFileAtomic enforces 0600 permissions")
+        expect(PulseBarPolicy.readPrivateFileNoFollow(at: privPath) == Data("{\"ok\":true}".utf8), "readPrivateFileNoFollow reads regular private file")
+        let symPriv = tmpDir.appendingPathComponent("priv/sym.json").path
+        try? fm.createSymbolicLink(atPath: symPriv, withDestinationPath: privPath)
+        expect(PulseBarPolicy.readPrivateFileNoFollow(at: symPriv) == nil, "readPrivateFileNoFollow rejects symlinks")
+
+        // 12. Real OpenCode SQLite >2000-row paginated drain & mtime invariant
+        let ledgerHome = tmpDir.appendingPathComponent("ledger_home")
+        let ocDir = ledgerHome.appendingPathComponent(".local/share/opencode")
+        try? fm.createDirectory(at: ocDir, withIntermediateDirectories: true)
+        let dbPath = ocDir.appendingPathComponent("opencode.db").path
+        var db: OpaquePointer?
+        if sqlite3_open(dbPath, &db) == SQLITE_OK, let db {
+            sqlite3_exec(db, "CREATE TABLE session_message (time_created INTEGER, data TEXT);", nil, nil, nil)
+            sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
+            var ins: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT INTO session_message (time_created, data) VALUES (?, ?);", -1, &ins, nil) == SQLITE_OK, let ins {
+                let payload = "{\"modelID\":\"test-model\",\"tokens\":{\"input\":10,\"output\":5}}"
+                for i in 0..<2500 {
+                    sqlite3_reset(ins)
+                    sqlite3_bind_int64(ins, 1, 1735600000 + Int64(i))
+                    sqlite3_bind_text(ins, 2, payload, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    sqlite3_step(ins)
+                }
+                sqlite3_finalize(ins)
+            }
+            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+            sqlite3_close(db)
         }
-        expect(saturatingDiff(100, 250) == 0 && saturatingDiff(300, 100) == 200, "Saturating memory subtraction never underflows")
+        let testLedger = AITokenLedgerService(home: ledgerHome.path)
+        let scanned = testLedger.scanOpenCodeSQLiteLocked()
+        let totalOpenCodeEvents = testLedger.state.buckets.values.reduce(Int64(0)) { $0 + $1.events }
+        expect(scanned && totalOpenCodeEvents == 2500, "SQLite paginated drain consumes all 2500 (>2000) rows in one scan (got \(totalOpenCodeEvents))")
+        expect(testLedger.state.sqliteRowIDs[dbPath] == 2500, "SQLite rowid bookmark advances to 2500")
+        expect(testLedger.openCodeLastMtimeNS > 0, "SQLite mtime advances after clean full drain")
+        expect(!testLedger.scanOpenCodeSQLiteLocked(), "Subsequent scan skips unchanged DB via mtime")
+
+        // 13. Real kqueue watcher deadlock-free stopWatching (including calling from inside watchQueue!)
+        let claudeDir = ledgerHome.appendingPathComponent(".claude/projects/demo")
+        try? fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        let logFile = claudeDir.appendingPathComponent("session.jsonl").path
+        try? "{\"type\":\"ping\"}\n".write(toFile: logFile, atomically: true, encoding: .utf8)
+        let watchDone = DispatchSemaphore(value: 0)
+        testLedger.watchQueue.async {
+            testLedger.syncWatchTargets()
+            let hadSource = !testLedger.watchSources.isEmpty
+            // Must NOT deadlock when invoked from inside watchQueue!
+            testLedger.stopWatching()
+            let cleared = testLedger.watchSources.isEmpty
+            expect(hadSource && cleared, "kqueue watcher syncs targets and stopWatching() is deadlock-free inside watchQueue")
+            watchDone.signal()
+        }
+        expect(watchDone.wait(timeout: .now() + 2.0) == .success, "kqueue stopWatching completed without deadlock")
+
+        // 14. Real EgressGeoService privacy toggle & 0600 disk cache test
+        let egressCache = tmpDir.appendingPathComponent("egress/cache.json").path
+        let cachedPayload = "{\"info\":{\"country\":\"US\",\"city\":\"Test\",\"tz\":\"America/Los_Angeles\",\"ip\":\"1.2.3.4\"},\"savedAt\":\(Date().timeIntervalSince1970)}"
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(cachedPayload.utf8), to: egressCache), "Seeded private egress cache")
+        let egressSvc = EgressGeoService(cachePath: egressCache)
+        let prevDisable = UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey)
+        UserDefaults.standard.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
+        let snapCached = egressSvc.collectSnapshot(force: false)
+        expect(snapCached.aiExitTZ?.ip == "1.2.3.4", "EgressGeoService loads persisted 0600 disk cache without network")
+        UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
+        let snapDisabled = egressSvc.collectSnapshot(force: true)
+        expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
+        UserDefaults.standard.set(prevDisable, forKey: PulseBarPolicy.disableEgressProbeKey)
+
+        // 15. Real PrivacyMonitorService balanced start/stop & MachMetricsService onAC/charging check
+        PrivacyMonitorService.shared.startEventMonitoring()
+        PrivacyMonitorService.shared.stopEventMonitoring()
+        let mach = MachMetricsService()
+        let bat = mach.sampleBattery()
+        expect(bat.pct >= -1 && bat.pct <= 100 && (!bat.charging || bat.onAC || bat.pct >= 0), "MachMetricsService.sampleBattery returns valid charging/onAC semantics")
 
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

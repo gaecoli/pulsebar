@@ -170,6 +170,7 @@ final class MonitorStore {
     @ObservationIgnored let ledger = AITokenLedgerService.shared
     @ObservationIgnored var keepAwakeOwnedByAuto = false
     @ObservationIgnored var lastAgentWorkingAt: Date?
+    @ObservationIgnored var lastKeepAwakeRenewAt: Date = .distantPast
     @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0
     @ObservationIgnored var displayAssertionID: IOPMAssertionID = 0
     @ObservationIgnored var keepAwakeExpiryItem: DispatchWorkItem?
@@ -177,7 +178,7 @@ final class MonitorStore {
         let ts = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
         return ts > 0 ? Date(timeIntervalSince1970: ts) : .distantPast
     }()
-    @ObservationIgnored let autoUpdateCheckInterval: TimeInterval = 21600 // Auto-check every 6h
+    @ObservationIgnored let autoUpdateCheckInterval: TimeInterval = PulseBarPolicy.autoUpdateCheckIntervalSec
     @ObservationIgnored var expectedZipSHA256: String?
     @ObservationIgnored var lastLedgerScan: Date = .distantPast
     @ObservationIgnored var lastAppsScan: Date = .distantPast
@@ -190,12 +191,28 @@ final class MonitorStore {
     @ObservationIgnored var tickCount = 0
     @ObservationIgnored var timer: DispatchSourceTimer?
     @ObservationIgnored var updateTimer: DispatchSourceTimer?
-    @ObservationIgnored var visiblePanels = 0
+    @ObservationIgnored let visibilityLock = NSLock()
+    @ObservationIgnored private var _visiblePanelsCount = 0
+    @ObservationIgnored var visiblePanels: Int {
+        get {
+            visibilityLock.lock()
+            let v = _visiblePanelsCount
+            visibilityLock.unlock()
+            return v
+        }
+        set {
+            visibilityLock.lock()
+            _visiblePanelsCount = newValue
+            visibilityLock.unlock()
+        }
+    }
+    var isPanelVisibleThreadSafe: Bool { visiblePanels > 0 }
     @ObservationIgnored var menuBarMetricsActive = false {
         didSet { updateTimerLifecycle() }
     }
     @ObservationIgnored var toastWorkItem: DispatchWorkItem?
     @ObservationIgnored let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
+    @ObservationIgnored let updateQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.update", qos: .utility)
     @ObservationIgnored let appOpQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.appops", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored let diskQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.disk", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored let diskLock = NSLock()
@@ -279,7 +296,7 @@ final class MonitorStore {
     }
 
     var isBusyWithBackgroundWork: Bool {
-        isUpdating || isMaintaining || isScanningApps || isScanningDisk || isScanningLargeFiles || isScanningDuplicates || isScanningPurge
+        isUpdating || isMaintaining || isScanningApps || isScanningDisk || isScanningLargeFiles || isScanningDuplicates || isScanningPurge || (keepAwake && keepAwakeOwnedByAuto)
     }
 
     func syncKeepAwakeFromHost() {
@@ -330,7 +347,11 @@ final class MonitorStore {
     // Coalesced 15-minute background maintenance (3m leeway -> near-zero idle wakeups; never re-opens kqueue FDs while closed!)
     func startPeriodicMaintenance() {
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
-        t.schedule(deadline: .now() + 900, repeating: .seconds(900), leeway: .seconds(180))
+        t.schedule(
+            deadline: .now() + .seconds(PulseBarPolicy.periodicMaintenanceIntervalSec),
+            repeating: .seconds(PulseBarPolicy.periodicMaintenanceIntervalSec),
+            leeway: .seconds(PulseBarPolicy.periodicMaintenanceLeewaySec)
+        )
         t.setEventHandler { [weak self] in
             autoreleasepool {
                 guard let self else { return }
@@ -365,7 +386,7 @@ final class MonitorStore {
                 self.ledger.startWatching()
                 self.sampleHostMetricsOnQueue(includeProcesses: true)
             }
-            let needInitialFull = (summary?.quotas == nil) || Date().timeIntervalSince(lastLedgerScan) >= 12
+            let needInitialFull = (summary?.quotas == nil) || Date().timeIntervalSince(lastLedgerScan) >= PulseBarPolicy.ledgerRefreshThrottleSec
             if needInitialFull {
                 bgQueue.asyncAfter(deadline: .now() + 1.3) { [weak self] in
                     guard let self, self.visiblePanels > 0 else { return }
@@ -424,7 +445,7 @@ final class MonitorStore {
     }
 
     func updateTimerLifecycle(reconfigureInterval: Bool = false) {
-        let shouldRun = visiblePanels > 0 || menuBarMetricsActive
+        let shouldRun = visiblePanels > 0 || menuBarMetricsActive || (keepAwake && keepAwakeOwnedByAuto)
         if shouldRun {
             if timer == nil || reconfigureInterval {
                 startTimer()
@@ -439,18 +460,16 @@ final class MonitorStore {
         timer?.cancel()
         let isOpen = visiblePanels > 0
         let fastNet = isOpen || MenuBarPreferences.shared.showBarNet
-        // Mole-aligned calm cadence: 2s when panel is open (or menu-bar net speed is enabled),
-        // 3s when only CPU/Mem/Disk menu-bar metrics are shown; 0 timers when completely idle.
-        let intervalSec = fastNet ? 2 : 3
-        let leewayMs = fastNet ? 300 : 500
+        let intervalSec = fastNet ? PulseBarPolicy.panelTickOpenSec : PulseBarPolicy.panelTickIdleSec
+        let leewayMs = fastNet ? PulseBarPolicy.panelTickOpenLeewayMs : PulseBarPolicy.panelTickIdleLeewayMs
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + .seconds(intervalSec), repeating: .seconds(intervalSec), leeway: .milliseconds(leewayMs))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let open = self.visiblePanels > 0
             self.tickCount += 1
-            // Heavy process/SMC sampling runs every 4s (every 2nd tick) when panel is open
-            let heavyTick = open && (self.tickCount % 2 == 0)
+            // Heavy process/SMC sampling runs every 4s when panel is open, or every 6s when maintaining auto keep-awake
+            let heavyTick = (open && self.tickCount % 2 == 0) || (!open && self.keepAwakeOwnedByAuto && self.tickCount % 2 == 0)
             self.sampleHostMetricsOnQueue(includeProcesses: heavyTick)
             if open && self.tickCount % 8 == 0 {
                 if self.ledger.scanIncremental() {
@@ -560,7 +579,7 @@ final class MonitorStore {
                     if self.hostBatteryCycles != b.cycles { self.hostBatteryCycles = b.cycles }
                     if self.hostBatteryWatts != b.watts { self.hostBatteryWatts = b.watts }
                     if self.hostAdapterWatts != b.adapterWatts { self.hostAdapterWatts = b.adapterWatts }
-                    if MenuBarPreferences.shared.thresholdAlertsEnabled && b.pct > 0 && b.pct <= MenuBarPreferences.shared.batteryAlertPct && !b.charging {
+                    if MenuBarPreferences.shared.thresholdAlertsEnabled && b.pct > 0 && b.pct <= MenuBarPreferences.shared.batteryAlertPct && !b.charging && !b.onAC {
                         self.postEdgeAlert(
                             key: "mac_low_bat",
                             title: L("PulseBar 电量提醒", "PulseBar Low Battery"),
@@ -583,11 +602,11 @@ final class MonitorStore {
                 }
                 if let idle = idleSec {
                     let nextPresence: String
-                    if idle < 300 {
+                    if idle < PulseBarPolicy.presenceIdleSec {
                         nextPresence = "active"
                     } else if !self.activeAgents.isEmpty {
                         nextPresence = "working"
-                    } else if idle < 1800 {
+                    } else if idle < PulseBarPolicy.presenceAwaySec {
                         nextPresence = "idle"
                     } else {
                         nextPresence = "away"
@@ -679,12 +698,12 @@ final class MonitorStore {
                 withAnimation(.easeOut(duration: 0.2)) { self?.toastText = nil }
             }
             self.toastWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + PulseBarPolicy.toastDurationSec, execute: item)
         }
     }
 
-    func runQuickProcess(path: String, args: [String]) -> (Int32, String) {
-        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: true)
+    func runQuickProcess(path: String, args: [String], timeoutSeconds: TimeInterval = PulseBarPolicy.defaultProcessTimeoutSec) -> (Int32, String) {
+        PulseBarSystemOps.runProcess(path: path, args: args, mergeStderr: true, timeoutSeconds: timeoutSeconds)
     }
 
     func evaluateAutoKeepAwake() {
@@ -692,16 +711,19 @@ final class MonitorStore {
         let busy = hostPresence == "working" || !activeAgents.isEmpty
         if busy {
             let now = Date()
-            let needRenew = !keepAwake || (keepAwakeOwnedByAuto && lastAgentWorkingAt.map { now.timeIntervalSince($0) >= 60 } ?? true)
             lastAgentWorkingAt = now
+            let needRenew = !keepAwake || (keepAwakeOwnedByAuto && now.timeIntervalSince(lastKeepAwakeRenewAt) >= PulseBarPolicy.autoKeepAwakeRenewIntervalSec)
             if needRenew {
                 keepAwakeOwnedByAuto = true
+                lastKeepAwakeRenewAt = now
                 startKeepAwake(seconds: PulseBarPolicy.autoKeepAwakeLeaseSec, label: "AI保活", silent: true, isAuto: true)
             }
         } else if keepAwake && keepAwakeOwnedByAuto {
-            if let last = lastAgentWorkingAt, Date().timeIntervalSince(last) >= 300 {
+            if let last = lastAgentWorkingAt, Date().timeIntervalSince(last) >= PulseBarPolicy.autoKeepAwakeIdleStopSec {
                 keepAwakeOwnedByAuto = false
+                lastKeepAwakeRenewAt = .distantPast
                 stopKeepAwake(silent: true)
+                updateTimerLifecycle()
             }
         }
     }
