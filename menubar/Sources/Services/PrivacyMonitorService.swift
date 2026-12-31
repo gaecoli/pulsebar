@@ -11,7 +11,8 @@ final class PrivacyMonitorService {
 
     private let queue = DispatchQueue(label: "dev.gaecoli.pulsebar.privacy", qos: .utility)
     private var listenersInstalled = false
-    private var watchedAudioIDs = Set<AudioDeviceID>()
+    private var deviceListBlock: AudioObjectPropertyListenerBlock?
+    private var watchedAudioBlocks: [AudioDeviceID: AudioObjectPropertyListenerBlock] = [:]
     var onStateChanged: ((_ cameraActive: Bool, _ micActive: Bool) -> Void)?
 
     private init() {}
@@ -24,6 +25,31 @@ final class PrivacyMonitorService {
                 self.installAudioHardwareListeners()
             }
             self.refreshNow()
+        }
+    }
+
+    func stopEventMonitoring() {
+        queue.async { [weak self] in
+            guard let self, self.listenersInstalled else { return }
+            self.listenersInstalled = false
+            if let blk = self.deviceListBlock {
+                var devListAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioHardwarePropertyDevices,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devListAddr, self.queue, blk)
+                self.deviceListBlock = nil
+            }
+            for (devID, blk) in self.watchedAudioBlocks {
+                var runAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(devID, &runAddr, self.queue, blk)
+            }
+            self.watchedAudioBlocks.removeAll()
         }
     }
 
@@ -42,24 +68,40 @@ final class PrivacyMonitorService {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devListAddr, queue) { [weak self] _, _ in
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.attachMicRunningListeners()
             self?.refreshNow()
         }
+        deviceListBlock = block
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devListAddr, queue, block)
         attachMicRunningListeners()
     }
 
     private func attachMicRunningListeners() {
-        let current = Self.allInputAudioDeviceIDs()
-        watchedAudioIDs.formIntersection(current)
-        for devID in current where watchedAudioIDs.insert(devID).inserted {
+        let currentSet = Set(Self.allInputAudioDeviceIDs())
+        // Explicitly unregister CoreAudio listener blocks for disconnected audio devices (zero callback leak)
+        let removedIDs = watchedAudioBlocks.keys.filter { !currentSet.contains($0) }
+        for devID in removedIDs {
+            if let blk = watchedAudioBlocks.removeValue(forKey: devID) {
+                var runAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(devID, &runAddr, queue, blk)
+            }
+        }
+        for devID in currentSet where watchedAudioBlocks[devID] == nil {
             var runAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
             )
-            AudioObjectAddPropertyListenerBlock(devID, &runAddr, queue) { [weak self] _, _ in
+            let blk: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 self?.refreshNow()
+            }
+            if AudioObjectAddPropertyListenerBlock(devID, &runAddr, queue, blk) == noErr {
+                watchedAudioBlocks[devID] = blk
             }
         }
     }

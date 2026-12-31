@@ -54,6 +54,8 @@ private func HL(_ zh: String, _ en: String) -> String {
 private final class MicroMetricsSampler {
     private var prevCPU: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
     private var prevNet: (rx: UInt64, tx: UInt64, ts: TimeInterval)?
+    private var lastDiskAt: Date = .distantPast
+    private var lastBatteryAt: Date = .distantPast
 
     var cpuPct: Double = 0
     var memPct: Double = 0
@@ -63,11 +65,18 @@ private final class MicroMetricsSampler {
     var netTxKBps: Double = 0
 
     func sample(needCPU: Bool, needMem: Bool, needDisk: Bool, needNet: Bool, needBattery: Bool) {
+        let now = Date()
         if needCPU { cpuPct = readCPU() }
         if needMem { memPct = readMem() }
-        if needDisk { diskPct = readDisk() }
+        if needDisk && now.timeIntervalSince(lastDiskAt) >= PulseBarPolicy.hostDiskCacheTTLSec {
+            diskPct = readDisk()
+            lastDiskAt = now
+        }
         if needNet { readNet() }
-        if needBattery { batteryPct = readBattery() }
+        if needBattery && now.timeIntervalSince(lastBatteryAt) >= PulseBarPolicy.hostBatteryCacheTTLSec {
+            batteryPct = readBattery()
+            lastBatteryAt = now
+        }
     }
 
     private func readCPU() -> Double {
@@ -107,8 +116,10 @@ private final class MicroMetricsSampler {
             }
         }
         guard kr == KERN_SUCCESS else { return memPct }
-        let used = (UInt64(stat.internal_page_count) - UInt64(stat.purgeable_count)
-            + UInt64(stat.wire_count) + UInt64(stat.compressor_page_count)) * UInt64(pageSize)
+        let internalActive = stat.internal_page_count > stat.purgeable_count
+            ? (UInt64(stat.internal_page_count) - UInt64(stat.purgeable_count))
+            : 0
+        let used = (internalActive + UInt64(stat.wire_count) + UInt64(stat.compressor_page_count)) * UInt64(pageSize)
         let total = ProcessInfo.processInfo.physicalMemory
         guard total > 0 else { return memPct }
         return min(100, max(0, Double(used) / Double(total) * 100.0))
@@ -173,12 +184,15 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyHandler: EventHandlerRef?
     private var uiProcess: Process?
     private var barTimer: DispatchSourceTimer?
+    private var updateCheckTimer: DispatchSourceTimer?
+    private var lastBadgeSignature: String = ""
     private let sampler = MicroMetricsSampler()
     private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.bg", qos: .utility)
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var displayAssertionID: IOPMAssertionID = 0
     private var keepAwakeActive = false
+    private var keepAwakeIsAuto = false
     private var keepAwakeBadge: String?
     private var keepAwakeExpiryItem: DispatchWorkItem?
     private var lastAutoRelaunchAt: [String: Date] = [:]
@@ -210,6 +224,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         registerAIAppLaunchGuardian()
         clearStaleKeepAwakeDefaults()
         updateBarTimerLifecycle()
+        startBackgroundUpdateTimer()
         refreshStatusItemBadge()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             malloc_zone_pressure_relief(nil, 0)
@@ -233,6 +248,8 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopKeepAwake(broadcast: false)
         stopBarTimer()
+        updateCheckTimer?.cancel()
+        updateCheckTimer = nil
         if let hk = hotKeyRef {
             UnregisterEventHotKey(hk)
             hotKeyRef = nil
@@ -368,6 +385,9 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         let updateDot = hasUpdate
 
         guard anyBarMetricEnabled else {
+            let sig = "eagle:\(updateDot)"
+            if sig == lastBadgeSignature { return }
+            lastBadgeSignature = sig
             if !updateDot {
                 btn.image = eagleIcon
                 return
@@ -396,6 +416,9 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         let twoLine = d.object(forKey: "PulseBarMenuTwoLine") == nil ? true : d.bool(forKey: "PulseBarMenuTwoLine")
         let rxVal = fmtBarSpeed(sampler.netRxKBps)
         let txVal = fmtBarSpeed(sampler.netTxKBps)
+        let sig = "bar:\(updateDot):\(twoLine):\(showNet):\(rxVal):\(txVal):" + sys.map { "\($0.full)=\($0.val)" }.joined(separator: ",")
+        if sig == lastBadgeSignature { return }
+        lastBadgeSignature = sig
         let startX: CGFloat = eagleW + (updateDot ? 6 : 2.5)
 
         func measure(_ s: String, _ f: NSFont) -> CGFloat {
@@ -477,7 +500,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         if anyBarMetricEnabled {
             guard barTimer == nil else { return }
             let t = DispatchSource.makeTimerSource(queue: bgQueue)
-            t.schedule(deadline: .now(), repeating: 2.5, leeway: .milliseconds(300))
+            t.schedule(deadline: .now(), repeating: PulseBarPolicy.hostMenuBarSampleIntervalSec, leeway: .milliseconds(300))
             t.setEventHandler { [weak self] in
                 guard let self else { return }
                 let d = UserDefaults.standard
@@ -494,6 +517,49 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             barTimer = t
         } else {
             stopBarTimer()
+        }
+    }
+
+    // Low-power 6-hour background update check so updates are discovered even when the panel is never opened.
+    private func startBackgroundUpdateTimer() {
+        guard updateCheckTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: bgQueue)
+        t.schedule(deadline: .now() + .seconds(90), repeating: .seconds(Int(PulseBarPolicy.autoUpdateCheckIntervalSec)), leeway: .seconds(600))
+        t.setEventHandler { [weak self] in
+            self?.checkForUpdatesLightweightOnQueue()
+        }
+        t.resume()
+        updateCheckTimer = t
+    }
+
+    private func checkForUpdatesLightweightOnQueue() {
+        let now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
+        if now - last < PulseBarPolicy.autoUpdateCheckIntervalSec { return }
+        UserDefaults.standard.set(now, forKey: "PulseBarLastUpdateCheckAt")
+        let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        let (code, text) = PulseBarSystemOps.runProcess(
+            path: "/usr/bin/curl",
+            args: ["-fsSL", "-m", "8", "-A", "PulseBar/\(cur)", "https://raw.githubusercontent.com/gaecoli/homebrew-tap/main/Casks/pulsebar.rb"],
+            mergeStderr: false,
+            timeoutSeconds: 10.0,
+            maxOutputBytes: 64 * 1024
+        )
+        guard code == 0 else { return }
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("version \""), let end = trimmed.dropFirst(9).firstIndex(of: "\"") {
+                let ver = String(trimmed.dropFirst(9)[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                if !ver.isEmpty {
+                    UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
+                    HostIPC.syncDefaults()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.lastBadgeSignature = ""
+                        self?.refreshStatusItemBadge()
+                    }
+                }
+                break
+            }
         }
     }
 
@@ -517,8 +583,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         proc.arguments = [flag]
         proc.terminationHandler = { [weak self] p in
             DispatchQueue.main.async {
-                if self?.uiProcess === p {
-                    self?.uiProcess = nil
+                guard let self else { return }
+                if self.uiProcess === p {
+                    self.uiProcess = nil
+                }
+                // Release auto-owned keep-awake lease if the UI worker exits or crashes so Mac never stays awake indefinitely
+                if self.keepAwakeActive && self.keepAwakeIsAuto {
+                    self.stopKeepAwake(broadcast: true)
                 }
             }
         }
@@ -563,7 +634,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         HostIPC.syncDefaults()
     }
 
-    private func startKeepAwake(seconds: Int?, label: String, broadcast: Bool) {
+    private func startKeepAwake(seconds: Int?, label: String, broadcast: Bool, isAuto: Bool = false) {
         releaseAssertions()
         var sysID: IOPMAssertionID = 0
         var dispID: IOPMAssertionID = 0
@@ -584,9 +655,11 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         sleepAssertionID = sysID
         displayAssertionID = dispID
         keepAwakeActive = true
+        keepAwakeIsAuto = isAuto
         keepAwakeBadge = label
 
-        if let sec = seconds, sec > 0 {
+        let effectiveSec: Int? = isAuto ? max(60, seconds ?? PulseBarPolicy.autoKeepAwakeLeaseSec) : seconds
+        if let sec = effectiveSec, sec > 0 {
             let item = DispatchWorkItem { [weak self] in
                 self?.stopKeepAwake(broadcast: true)
             }
@@ -599,6 +672,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private func stopKeepAwake(broadcast: Bool) {
         releaseAssertions()
         keepAwakeActive = false
+        keepAwakeIsAuto = false
         keepAwakeBadge = nil
         writeKeepAwakeState(broadcast: broadcast)
     }
@@ -635,11 +709,17 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         guard let cmd = UserDefaults.standard.string(forKey: "PulseBarKeepAwakeCmd") else { return }
         if cmd == "stop" {
             stopKeepAwake(broadcast: true)
+        } else if cmd.hasPrefix("start-auto:") {
+            let parts = cmd.split(separator: ":", maxSplits: 2).map(String.init)
+            if parts.count == 3 {
+                let sec = Int(parts[1]) ?? PulseBarPolicy.autoKeepAwakeLeaseSec
+                startKeepAwake(seconds: max(60, sec), label: parts[2], broadcast: true, isAuto: true)
+            }
         } else if cmd.hasPrefix("start:") {
             let parts = cmd.split(separator: ":", maxSplits: 2).map(String.init)
             if parts.count == 3 {
                 let sec = Int(parts[1]) ?? 0
-                startKeepAwake(seconds: sec > 0 ? sec : nil, label: parts[2], broadcast: true)
+                startKeepAwake(seconds: sec > 0 ? sec : nil, label: parts[2], broadcast: true, isAuto: false)
             }
         }
     }

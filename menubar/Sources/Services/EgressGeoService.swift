@@ -50,9 +50,38 @@ final class EgressGeoService {
         "YVR": ("CA", "Vancouver", "America/Vancouver")
     ]
 
+    private struct DiskCache: Codable {
+        let info: EgressTZInfo
+        let savedAt: TimeInterval
+    }
+
     private let lock = NSLock()
     private var cached: EgressTZInfo?
     private var cachedAt: Date = .distantPast
+    private var isProbing = false
+    private var didLoadDiskCache = false
+
+    private static var cacheURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".cache/pulsebar/egress-cache.json")
+    }
+
+    private func loadDiskCacheLocked() {
+        guard !didLoadDiskCache else { return }
+        didLoadDiskCache = true
+        guard let data = try? Data(contentsOf: Self.cacheURL),
+              let entry = try? JSONDecoder().decode(DiskCache.self, from: data) else { return }
+        cached = entry.info
+        cachedAt = Date(timeIntervalSince1970: entry.savedAt)
+    }
+
+    private func saveDiskCache(_ info: EgressTZInfo, at date: Date) {
+        let url = Self.cacheURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let data = try? JSONEncoder().encode(DiskCache(info: info, savedAt: date.timeIntervalSince1970)) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
 
     func collectSnapshot(force: Bool = false) -> NetSnapshot {
         let hasSurge = FileManager.default.isExecutableFile(atPath: Self.surgeCLIPath)
@@ -66,12 +95,33 @@ final class EgressGeoService {
     }
 
     private func resolveEgressTZ(hasSurge: Bool, force: Bool) -> EgressTZInfo? {
-        lock.lock()
-        if !force, let c = cached, Date().timeIntervalSince(cachedAt) < 300 {
-            lock.unlock()
-            return c
+        if UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
+            return nil
         }
+
+        lock.lock()
+        loadDiskCacheLocked()
+        let age = Date().timeIntervalSince(cachedAt)
+        // Return fresh disk/memory cache immediately; even forced calls respect a short cooldown & single-flight
+        if let c = cached {
+            if (!force && age < PulseBarPolicy.egressCacheTTLSec)
+                || (force && age < PulseBarPolicy.egressForceCooldownSec)
+                || isProbing {
+                lock.unlock()
+                return c
+            }
+        } else if isProbing {
+            lock.unlock()
+            return nil
+        }
+        isProbing = true
         lock.unlock()
+
+        defer {
+            lock.lock()
+            isProbing = false
+            lock.unlock()
+        }
 
         var resolved: EgressTZInfo?
         if hasSurge, let (policy, iata) = probeSurgePoP(), let pop = Self.iataPopTable[iata] {
@@ -89,10 +139,12 @@ final class EgressGeoService {
         }
 
         if let r = resolved {
+            let now = Date()
             lock.lock()
             cached = r
-            cachedAt = Date()
+            cachedAt = now
             lock.unlock()
+            saveDiskCache(r, at: now)
         }
         return resolved ?? cached
     }
@@ -101,7 +153,8 @@ final class EgressGeoService {
         let (code, out) = PulseBarSystemOps.runProcess(
             path: Self.surgeCLIPath,
             args: ["http", "probe", "https://api.anthropic.com"],
-            mergeStderr: false
+            mergeStderr: false,
+            timeoutSeconds: PulseBarPolicy.egressProbeTimeoutSec
         )
         guard code == 0, !out.isEmpty else { return nil }
         var policy = ""
@@ -121,8 +174,8 @@ final class EgressGeoService {
         return iata.isEmpty ? nil : (policy, iata)
     }
 
-    // Uses short-lived `/usr/bin/curl` instead of in-process URLSession so CFNetwork/BoringSSL/TLS trust caches
-    // (+18 MB Real Memory Size RSS) are NEVER mapped into PulseBar's address space!
+    // Uses bounded short-lived `/usr/bin/curl` instead of in-process URLSession so CFNetwork/BoringSSL/TLS trust caches
+    // (+18 MB Real Memory Size RSS) are NEVER mapped into PulseBar's address space.
     private func probeIPWhoIs() -> EgressTZInfo? {
         struct GeoDTO: Decodable {
             struct TZ: Decodable { let id: String? }
@@ -136,7 +189,9 @@ final class EgressGeoService {
         let (code, out) = PulseBarSystemOps.runProcess(
             path: "/usr/bin/curl",
             args: ["-fsSL", "-m", "3", "-A", "PulseBar/2.0", "https://ipwho.is/"],
-            mergeStderr: false
+            mergeStderr: false,
+            timeoutSeconds: PulseBarPolicy.egressProbeTimeoutSec + 1.0,
+            maxOutputBytes: 64 * 1024
         )
         guard code == 0,
               let data = out.data(using: .utf8),
@@ -153,7 +208,9 @@ final class EgressGeoService {
             let (code, out) = PulseBarSystemOps.runProcess(
                 path: "/usr/bin/curl",
                 args: ["-fsSL", "-4", "-m", "2", "-A", "PulseBar/2.0", endpoint],
-                mergeStderr: false
+                mergeStderr: false,
+                timeoutSeconds: PulseBarPolicy.egressIPTimeoutSec + 1.0,
+                maxOutputBytes: 4096
             )
             let ip = out.trimmingCharacters(in: .whitespacesAndNewlines)
             if code == 0, !ip.isEmpty, ip.count <= 45, !ip.contains("<"), !ip.contains(" ") {

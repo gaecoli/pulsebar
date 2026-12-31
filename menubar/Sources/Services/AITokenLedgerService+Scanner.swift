@@ -468,14 +468,13 @@ extension AITokenLedgerService {
         }
     }
 
-    // Native C SQLite3 Read-Only Scanner for OpenCode (ZERO `/usr/bin/sqlite3` subprocess!)
+    // Native C SQLite3 Read-Only Scanner for OpenCode (paginated drain-all; advances mtime ONLY on clean SQLITE_DONE)
     func scanOpenCodeSQLiteLocked() -> Bool {
         let dbPath = "\(home)/.local/share/opencode/opencode.db"
         var st = Darwin.stat()
         guard Self.posixStat(dbPath, &st) == 0 else { return false }
         let mtimeNS = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
         if mtimeNS == openCodeLastMtimeNS { return false }
-        openCodeLastMtimeNS = mtimeNS
 
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -485,12 +484,11 @@ extension AITokenLedgerService {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 500)
 
-        let lastRow = state.sqliteRowIDs[dbPath] ?? 0
-        let sql = "SELECT rowid, time_created, data FROM session_message WHERE rowid > ? AND data LIKE '%tokens%' ORDER BY rowid ASC LIMIT 2000;"
+        let pageSize = PulseBarPolicy.sqlitePageSize
+        let sql = "SELECT rowid, time_created, data FROM session_message WHERE rowid > ? AND data LIKE '%tokens%' ORDER BY rowid ASC LIMIT ?;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, lastRow)
 
         struct OpenCodeMsg: Decodable {
             struct Tok: Decodable {
@@ -506,40 +504,70 @@ extension AITokenLedgerService {
         }
 
         let dec = JSONDecoder()
-        var maxRow = lastRow
+        var lastRow = state.sqliteRowIDs[dbPath] ?? 0
         var changed = false
+        var fullyDrained = false
 
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let rid = sqlite3_column_int64(stmt, 0)
-            if rid > maxRow { maxRow = rid }
-            let tsRaw = sqlite3_column_int64(stmt, 1)
-            guard let cPtr = sqlite3_column_text(stmt, 2) else { continue }
-            let len = Int(sqlite3_column_bytes(stmt, 2))
-            guard len > 2 else { continue }
+        for _ in 0..<PulseBarPolicy.sqliteMaxPagesPerScan {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_int64(stmt, 1, lastRow)
+            sqlite3_bind_int64(stmt, 2, Int64(pageSize))
 
-            let data = Data(bytes: cPtr, count: len)
-            guard let msg = try? dec.decode(OpenCodeMsg.self, from: data), let t = msg.tokens else { continue }
-            let inp = t.input ?? 0, out = t.output ?? 0, cr = t.cache?.read ?? 0, cw = t.cache?.write ?? 0
-            guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { continue }
+            var pageRows = 0
+            var pageMaxRow = lastRow
+            var stepRC: Int32 = SQLITE_OK
 
-            var day = "unknown"
-            if tsRaw > 0 {
-                let sec = tsRaw > 1_000_000_000_000 ? Double(tsRaw) / 1000.0 : Double(tsRaw)
-                day = formatDay(Date(timeIntervalSince1970: sec))
+            while true {
+                stepRC = sqlite3_step(stmt)
+                if stepRC != SQLITE_ROW { break }
+                pageRows += 1
+                let rid = sqlite3_column_int64(stmt, 0)
+                if rid > pageMaxRow { pageMaxRow = rid }
+                let tsRaw = sqlite3_column_int64(stmt, 1)
+                guard let cPtr = sqlite3_column_text(stmt, 2) else { continue }
+                let len = Int(sqlite3_column_bytes(stmt, 2))
+                guard len > 2 else { continue }
+
+                let data = Data(bytes: cPtr, count: len)
+                guard let msg = try? dec.decode(OpenCodeMsg.self, from: data), let t = msg.tokens else { continue }
+                let inp = t.input ?? 0, out = t.output ?? 0, cr = t.cache?.read ?? 0, cw = t.cache?.write ?? 0
+                guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { continue }
+
+                var day = "unknown"
+                if tsRaw > 0 {
+                    let sec = tsRaw > 1_000_000_000_000 ? Double(tsRaw) / 1000.0 : Double(tsRaw)
+                    day = formatDay(Date(timeIntervalSince1970: sec))
+                }
+                let mdl = msg.modelID ?? msg.model ?? "opencode-default"
+                state.addBucket(
+                    day: day,
+                    tool: "opencode",
+                    model: mdl,
+                    delta: TokenBucket(input: inp, output: out, reasoningOutput: t.reasoning, cacheRead: cr, cacheWrite: cw, events: 1)
+                )
+                changed = true
             }
-            let mdl = msg.modelID ?? msg.model ?? "opencode-default"
-            state.addBucket(
-                day: day,
-                tool: "opencode",
-                model: mdl,
-                delta: TokenBucket(input: inp, output: out, reasoningOutput: t.reasoning, cacheRead: cr, cacheWrite: cw, events: 1)
-            )
-            changed = true
+
+            if pageMaxRow > lastRow {
+                lastRow = pageMaxRow
+                state.sqliteRowIDs[dbPath] = lastRow
+                changed = true
+            }
+
+            if stepRC != SQLITE_DONE {
+                // Transient SQLITE_BUSY/error: keep mtime unchanged so next scan retries cleanly
+                fullyDrained = false
+                break
+            }
+            if pageRows < pageSize {
+                fullyDrained = true
+                break
+            }
         }
 
-        if maxRow > lastRow {
-            state.sqliteRowIDs[dbPath] = maxRow
-            changed = true
+        if fullyDrained {
+            openCodeLastMtimeNS = mtimeNS
         }
         return changed
     }

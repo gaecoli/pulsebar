@@ -2,9 +2,9 @@
 
 # PulseBar
 
-**A native, single-process macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
+**A native, single-binary macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
 
-Pure Swift · Zero background daemons · **`16 MB` RAM** · **`0.0%` CPU** · **`0` leaks** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
+Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint** · **`0.0%` CPU** · **`0` leaks** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
 
 [Screenshots](#screenshots) · [Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
 
@@ -95,11 +95,11 @@ Measured on Apple Silicon (macOS 14+, Release build, **`0 warnings`**):
 | Metric | PulseBar |
 |---|---|
 | Idle CPU | **`0.0%`** |
-| Physical memory (`phys_footprint`) | **`16 MB`** (Peak `16 MB`) |
+| Idle physical memory (`phys_footprint`) | **`~10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
 | Memory leaks (`leaks`) | **`0 leaks / 0 bytes`** |
-| App bundle (`arm64` / `universal`) | **`3.7 MB`** / **`6.2 MB`** |
-| Shell execution calls | **`0`** (pure Swift + POSIX) |
-| Unit tests (`make test`) | **`32 passed, 0 failed`** |
+| App bundle (`arm64` / `universal`) | **`3.9 MB`** / **`6.4 MB`** |
+| Shell (`sh -c` / `bash`) calls | **`0`** (direct-argv `posix_spawn` with timeout & output cap) |
+| Soak test harness | `make soak` (`scripts/soak.sh`) |
 
 | CLI Benchmark *(includes ~5 ms macOS process spawn)* | Time |
 |---|---|

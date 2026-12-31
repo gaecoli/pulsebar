@@ -8,26 +8,31 @@ extension MonitorStore {
         refreshMaintenance(force: false)
     }
 
-    // 5-second throttled lazy loader: loads all maintenance cards concurrently
+    // 5-second throttled lazy loader: only loads cards relevant to the active maintenance tab
     func refreshMaintenance(force: Bool = false) {
-        refreshUninstallApps(force: force)
-        refreshPurgeArtifacts(force: force)
-        if force || diskAnalysis == nil {
-            scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
-            prewarmQuickDiskScopes()
-        }
         let now = Date()
-        if !force && now.timeIntervalSince(lastMaintenanceScan) < 5 && !doctorLines.isEmpty && analyzeReport != nil {
+        if selectedTab == .uninstall || force {
+            refreshUninstallApps(force: force)
+        }
+        if selectedTab == .clean || force {
+            refreshPurgeArtifacts(force: force)
+            if force || diskAnalysis == nil {
+                scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
+                prewarmQuickDiskScopes()
+            }
+        }
+        if !force && now.timeIntervalSince(lastMaintenanceScan) < PulseBarPolicy.maintenanceThrottleSec && !doctorLines.isEmpty && analyzeReport != nil {
             return
         }
         lastMaintenanceScan = now
         bgQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.visiblePanels > 0 else { return }
             _ = self.ledger.scanIncremental()
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
             let startups = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
             DispatchQueue.main.async {
+                guard self.visiblePanels > 0 else { return }
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
                 self.startupItems = startups
@@ -67,13 +72,18 @@ extension MonitorStore {
         }
 
         // Phase 1: Stream multi-core POSIX directory sizes without blocking UI
+        final class WeakStoreBox: @unchecked Sendable {
+            weak var store: MonitorStore?
+            init(_ s: MonitorStore) { self.store = s }
+        }
+        let storeBox = WeakStoreBox(self)
         diskQueue.async { [weak self] in
             guard let self else { return }
-            let isCancelledCheck: @Sendable () -> Bool = { [weak self] in
-                guard let self else { return true }
-                self.diskLock.lock()
-                let cancelled = (self.diskScanGen != myGen)
-                self.diskLock.unlock()
+            let isCancelledCheck: @Sendable () -> Bool = {
+                guard let s = storeBox.store else { return true }
+                s.diskLock.lock()
+                let cancelled = (s.diskScanGen != myGen)
+                s.diskLock.unlock()
                 return cancelled
             }
             let report = PulseBarDiskAnalyzer.scanDirectory(
@@ -82,7 +92,8 @@ extension MonitorStore {
                 onProgress: { partial in
                     guard !isCancelledCheck() else { return }
                     DispatchQueue.main.async {
-                        MonitorStore.shared.diskAnalysis = partial
+                        guard let s = storeBox.store, s.visiblePanels > 0, !isCancelledCheck() else { return }
+                        s.diskAnalysis = partial
                     }
                 }
             )
@@ -333,7 +344,7 @@ extension MonitorStore {
     }
 
     func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
-        let ok = PulseBarSystemOps.stopListeningPort(pid: port.pid)
+        let ok = PulseBarSystemOps.stopListeningPort(pid: port.pid, expectedProcess: port.process, expectedPort: port.port)
         if ok {
             showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {

@@ -235,13 +235,22 @@ enum PulseBarSystemOps {
         return running
     }
 
-    // Shared fast POSIX spawn runner (~3.5ms vs ~79ms for Foundation.Process.waitUntilExit).
+    // Shared bounded POSIX spawn runner (~3.5ms, zero shell, CLOEXEC, process-group timeout kill & output cap).
     // When `mergeStderr` is false, stderr is routed to /dev/null so stdout stays clean for parsers.
-    static func runProcess(path: String, args: [String], mergeStderr: Bool = true) -> (Int32, String) {
+    static func runProcess(
+        path: String,
+        args: [String],
+        mergeStderr: Bool = true,
+        timeoutSeconds: TimeInterval = PulseBarPolicy.defaultProcessTimeoutSec,
+        maxOutputBytes: Int = PulseBarPolicy.maxProcessOutputBytes
+    ) -> (Int32, String) {
         var fds: [Int32] = [0, 0]
         guard Darwin.pipe(&fds) == 0 else { return (-1, "") }
         let readFD = fds[0]
         let writeFD = fds[1]
+        _ = Darwin.fcntl(readFD, F_SETFD, FD_CLOEXEC)
+        _ = Darwin.fcntl(writeFD, F_SETFD, FD_CLOEXEC)
+        _ = Darwin.fcntl(readFD, F_SETFL, Darwin.fcntl(readFD, F_GETFL) | O_NONBLOCK)
 
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
@@ -255,35 +264,111 @@ enum PulseBarSystemOps {
         posix_spawn_file_actions_addclose(&fileActions, writeFD)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
 
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        let flags = Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP)
+        posix_spawnattr_setflags(&attr, flags)
+        posix_spawnattr_setpgroup(&attr, 0)
+        defer { posix_spawnattr_destroy(&attr) }
+
         let argvStrings = [path] + args
         var cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
         cArgs.append(nil)
         defer { for p in cArgs { free(p) } }
 
         var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path, &fileActions, nil, &cArgs, environ)
+        let rc = posix_spawn(&pid, path, &fileActions, &attr, &cArgs, environ)
         Darwin.close(writeFD)
         guard rc == 0 else {
             Darwin.close(readFD)
             return (-1, String(cString: strerror(rc)))
         }
 
+        let effectiveTimeout = max(0.05, timeoutSeconds)
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds + UInt64(effectiveTimeout * 1_000_000_000)
         var output = Data()
         var buf = [UInt8](repeating: 0, count: 8192)
+        var timedOut = false
+        var capped = false
+
         while true {
-            let n = Darwin.read(readFD, &buf, buf.count)
-            if n > 0 {
-                output.append(buf, count: n)
-            } else if n < 0 && errno == EINTR {
-                continue
-            } else {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if nowNs >= deadlineNs {
+                timedOut = true
                 break
             }
+            let remainMs = Int32(min(Int64(Int32.max), Int64((deadlineNs - nowNs) / 1_000_000) + 1))
+            var pfd = pollfd(fd: readFD, events: Int16(POLLIN | POLLHUP), revents: 0)
+            let pr = Darwin.poll(&pfd, 1, remainMs)
+            if pr < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if pr == 0 {
+                timedOut = true
+                break
+            }
+            var eof = false
+            while true {
+                let n = Darwin.read(readFD, &buf, buf.count)
+                if n > 0 {
+                    if !capped {
+                        let remaining = max(0, maxOutputBytes - output.count)
+                        if remaining > 0 {
+                            output.append(buf, count: min(n, remaining))
+                        }
+                        if output.count >= maxOutputBytes {
+                            capped = true
+                        }
+                    }
+                } else if n == 0 {
+                    eof = true
+                    break
+                } else {
+                    if errno == EINTR { continue }
+                    if errno == EAGAIN || errno == EWOULDBLOCK { break }
+                    eof = true
+                    break
+                }
+            }
+            if eof { break }
         }
         Darwin.close(readFD)
 
         var status: Int32 = 0
-        while Darwin.waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        if timedOut {
+            // Terminate entire child process group cleanly, then SIGKILL if stubborn
+            _ = Darwin.kill(-pid, SIGTERM)
+            _ = Darwin.kill(pid, SIGTERM)
+            let graceDeadline = DispatchTime.now().uptimeNanoseconds + 120_000_000
+            var reaped = false
+            while DispatchTime.now().uptimeNanoseconds < graceDeadline {
+                let w = Darwin.waitpid(pid, &status, WNOHANG)
+                if w == pid || w < 0 { reaped = true; break }
+                usleep(10_000)
+            }
+            if !reaped {
+                _ = Darwin.kill(-pid, SIGKILL)
+                _ = Darwin.kill(pid, SIGKILL)
+                while Darwin.waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            }
+            return (-2, "")
+        }
+
+        // Wait bounded for exit after pipe EOF (in case child closed stdout before exiting)
+        var reaped = false
+        while DispatchTime.now().uptimeNanoseconds < deadlineNs {
+            let w = Darwin.waitpid(pid, &status, WNOHANG)
+            if w == pid || w < 0 { reaped = true; break }
+            usleep(5_000)
+        }
+        if !reaped {
+            _ = Darwin.kill(-pid, SIGKILL)
+            _ = Darwin.kill(pid, SIGKILL)
+            while Darwin.waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            return (-2, "")
+        }
+
         let exitCode: Int32
         if (status & 0x7f) == 0 {
             exitCode = (status >> 8) & 0xff
@@ -293,7 +378,7 @@ enum PulseBarSystemOps {
         return (exitCode, String(data: output, encoding: .utf8) ?? "")
     }
 
-    // MARK: - On-Demand Local Listening TCP Ports (Zero background polling, safe PID termination)
+    // MARK: - On-Demand Local Listening TCP Ports (Zero background polling, identity-verified PID termination)
 
     struct ListeningPort: Identifiable, Hashable {
         var id: String { "\(pid):\(port)" }
@@ -306,7 +391,7 @@ enum PulseBarSystemOps {
     static func listListeningPorts() -> [ListeningPort] {
         let lsof = "/usr/sbin/lsof"
         guard FileManager.default.isExecutableFile(atPath: lsof) else { return [] }
-        let (code, out) = runProcess(path: lsof, args: ["-nP", "-iTCP", "-sTCP:LISTEN"])
+        let (code, out) = runProcess(path: lsof, args: ["-nP", "-iTCP", "-sTCP:LISTEN"], timeoutSeconds: 4.0)
         guard code == 0, !out.isEmpty else { return [] }
 
         var seen = Set<String>()
@@ -329,8 +414,19 @@ enum PulseBarSystemOps {
         return result.sorted { $0.port < $1.port }
     }
 
-    static func stopListeningPort(pid: Int32) -> Bool {
+    /// Re-verifies process identity & port ownership right before sending SIGTERM (prevents PID reuse accidents).
+    static func stopListeningPort(pid: Int32, expectedProcess: String? = nil, expectedPort: Int? = nil) -> Bool {
         guard pid > 1, pid != getpid() else { return false }
+        if expectedProcess != nil || expectedPort != nil {
+            let live = listListeningPorts()
+            let matched = live.contains { item in
+                guard item.pid == pid else { return false }
+                if let ep = expectedPort, item.port != ep { return false }
+                if let en = expectedProcess, !en.isEmpty, item.process != en { return false }
+                return true
+            }
+            guard matched else { return false }
+        }
         return Darwin.kill(pid, SIGTERM) == 0
     }
 }

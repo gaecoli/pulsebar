@@ -1,4 +1,4 @@
-.PHONY: all build build-menubar install-menubar test clean
+.PHONY: all build build-menubar install-menubar test soak clean
 
 all: build
 
@@ -7,6 +7,8 @@ build: build-menubar
 test:
 	@mkdir -p menubar/build
 	swiftc -parse-as-library \
+		-lsqlite3 \
+		menubar/Sources/Models/PolicyConstants.swift \
 		menubar/Sources/Theme/Localization.swift \
 		menubar/Sources/Models/AlertPolicy.swift \
 		menubar/Sources/Services/SelfCheckService.swift \
@@ -15,6 +17,10 @@ test:
 		tests/run_tests.swift \
 		-o menubar/build/pulsebar-tests
 	./menubar/build/pulsebar-tests
+
+soak:
+	chmod +x ./scripts/soak.sh
+	./scripts/soak.sh
 
 build-menubar:
 	chmod +x ./menubar/build.sh

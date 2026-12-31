@@ -5,7 +5,7 @@ import IOKit.pwr_mgt
 import UniformTypeIdentifiers
 import CryptoKit
 
-// MARK: - Single-Process @Observable Store (100% Pure Swift: Zero Background Daemons, Zero IPC, Zero Subprocesses)
+// MARK: - Native @Observable Store (Pure Swift: Zero Background Daemons, Bounded Direct-Argv Subprocesses)
 
 @Observable
 final class MonitorStore {
@@ -257,15 +257,17 @@ final class MonitorStore {
         bgQueue.async { [weak self] in
             guard let self else { return }
             _ = self.ledger.scanIncremental()
-            let report = PulseBarHygiene.cleanup()
             let seenKey = "PulseBarLastSeenVersion"
             let lastSeen = UserDefaults.standard.string(forKey: seenKey)
             let upgraded = (lastSeen != nil && lastSeen != self.currentVersion)
             if lastSeen != self.currentVersion {
                 UserDefaults.standard.set(self.currentVersion, forKey: seenKey)
             }
-            if upgraded && report.removedCount > 0 {
-                self.showToast(L("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Upgrade cleanup: removed \(report.removedCount) stale cache items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
+            if upgraded {
+                let report = PulseBarHygiene.cleanup()
+                if report.removedCount > 0 {
+                    self.showToast(L("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Upgrade cleanup: removed \(report.removedCount) stale cache items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
+                }
             }
             self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
             malloc_zone_pressure_relief(nil, 0)
@@ -314,6 +316,7 @@ final class MonitorStore {
         timer = nil
         updateTimer?.cancel()
         updateTimer = nil
+        PrivacyMonitorService.shared.stopEventMonitoring()
         ledger.stopWatching()
         ledger.flushState(force: true)
         HardwareController.shared.trimIdleResources()
@@ -367,7 +370,7 @@ final class MonitorStore {
                 bgQueue.asyncAfter(deadline: .now() + 1.3) { [weak self] in
                     guard let self, self.visiblePanels > 0 else { return }
                     _ = self.ledger.scanIncremental()
-                    self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: self.summary?.quotas == nil)
+                    self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
                 }
             }
             bgQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -383,6 +386,12 @@ final class MonitorStore {
         } else {
             visiblePanels = max(0, visiblePanels - 1)
             if visiblePanels == 0 {
+                // Immediately cancel any in-flight disk analysis / prewarm before releasing UI buffers
+                diskLock.lock()
+                diskScanGen &+= 1
+                diskCache.removeAll(keepingCapacity: false)
+                diskLock.unlock()
+                isScanningDisk = false
                 doctorLines.removeAll(keepingCapacity: false)
                 analyzeReport = nil
                 startupItems.removeAll(keepingCapacity: false)
@@ -395,9 +404,6 @@ final class MonitorStore {
                 memBreakdown = nil
                 computeBreakdown = nil
                 localNetInfo = nil
-                diskLock.lock()
-                diskCache.removeAll(keepingCapacity: false)
-                diskLock.unlock()
                 AppIconCache.clear()
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
@@ -565,9 +571,6 @@ final class MonitorStore {
                 if let tC = socTemp, self.hostSoCTempC == nil || abs((self.hostSoCTempC ?? 0) - tC) >= 0.3 {
                     self.hostSoCTempC = tC
                 }
-                if let d = disk, d.freeGB > 0 && d.freeGB < 15.0 {
-                    self.postEdgeAlert(key: "disk_low", title: "PulseBar 空间提醒", body: String(format: "磁盘可用空间仅剩 %.1f GB", d.freeGB))
-                }
                 if let ts = nowStr, self.hostSampleTime != ts {
                     self.hostSampleTime = ts
                 }
@@ -688,10 +691,12 @@ final class MonitorStore {
         guard autoKeepAwakeOnAgent else { return }
         let busy = hostPresence == "working" || !activeAgents.isEmpty
         if busy {
-            lastAgentWorkingAt = Date()
-            if !keepAwake {
+            let now = Date()
+            let needRenew = !keepAwake || (keepAwakeOwnedByAuto && lastAgentWorkingAt.map { now.timeIntervalSince($0) >= 60 } ?? true)
+            lastAgentWorkingAt = now
+            if needRenew {
                 keepAwakeOwnedByAuto = true
-                startKeepAwake(seconds: nil, label: "AI保活", silent: true)
+                startKeepAwake(seconds: PulseBarPolicy.autoKeepAwakeLeaseSec, label: "AI保活", silent: true, isAuto: true)
             }
         } else if keepAwake && keepAwakeOwnedByAuto {
             if let last = lastAgentWorkingAt, Date().timeIntervalSince(last) >= 300 {
@@ -701,11 +706,12 @@ final class MonitorStore {
         }
     }
 
-    func startKeepAwake(seconds: Int?, label: String, silent: Bool = false) {
-        if !silent { keepAwakeOwnedByAuto = false }
+    func startKeepAwake(seconds: Int?, label: String, silent: Bool = false, isAuto: Bool = false) {
+        if !silent && !isAuto { keepAwakeOwnedByAuto = false }
         if WorkerIPC.isWorkerMode {
-            let sec = seconds ?? 0
-            UserDefaults.standard.set("start:\(sec):\(label)", forKey: "PulseBarKeepAwakeCmd")
+            let sec = seconds ?? (isAuto ? PulseBarPolicy.autoKeepAwakeLeaseSec : 0)
+            let prefix = isAuto ? "start-auto" : "start"
+            UserDefaults.standard.set("\(prefix):\(sec):\(label)", forKey: "PulseBarKeepAwakeCmd")
             WorkerIPC.post(WorkerIPC.keepAwakeCmd)
             keepAwake = true
             keepAwakeBadge = label

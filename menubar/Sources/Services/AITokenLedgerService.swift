@@ -509,7 +509,12 @@ final class AITokenLedgerService {
     var tokenSpikeHistory: [(at: Date, tokens: Int64, events: Int64)] = []
     var ledgerTimeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
 
-    let watchQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.kqueue", qos: .utility)
+    static let watchQueueKey = DispatchSpecificKey<UInt8>()
+    let watchQueue: DispatchQueue = {
+        let q = DispatchQueue(label: "dev.gaecoli.pulsebar.kqueue", qos: .utility)
+        q.setSpecific(key: watchQueueKey, value: 1)
+        return q
+    }()
     var watchSources: [String: DispatchSourceFileSystemObject] = [:]
     var debounceWork: DispatchWorkItem?
     var onTokensUpdated: (() -> Void)?
@@ -685,7 +690,7 @@ final class AITokenLedgerService {
         for (k, b) in rolled { state.buckets[k] = b }
     }
 
-    // MARK: - Native kqueue File Watcher (Zero Polling, Zero Idle CPU)
+    // MARK: - Native kqueue File Watcher (Zero Polling, Deadlock-Free Stop, Auto-Reconcile on Rotation)
 
     func startWatching() {
         watchQueue.async { [weak self] in
@@ -694,13 +699,19 @@ final class AITokenLedgerService {
     }
 
     func stopWatching() {
-        watchQueue.sync {
-            debounceWork?.cancel()
-            debounceWork = nil
-            for (_, src) in watchSources {
+        let teardown: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.debounceWork?.cancel()
+            self.debounceWork = nil
+            for (_, src) in self.watchSources {
                 src.cancel()
             }
-            watchSources.removeAll()
+            self.watchSources.removeAll()
+        }
+        if DispatchQueue.getSpecific(key: Self.watchQueueKey) != nil {
+            teardown()
+        } else {
+            watchQueue.async(execute: teardown)
         }
     }
 
@@ -719,8 +730,11 @@ final class AITokenLedgerService {
                 eventMask: [.write, .extend, .delete, .rename],
                 queue: watchQueue
             )
-            src.setEventHandler { [weak self] in
-                self?.scheduleDebouncedScan()
+            src.setEventHandler { [weak self, weak src] in
+                guard let self else { return }
+                let flags = src?.data ?? []
+                let needsReconcile = flags.contains(.delete) || flags.contains(.rename)
+                self.scheduleDebouncedScan(reconcileTargets: needsReconcile)
             }
             src.setCancelHandler {
                 Darwin.close(fd)
@@ -730,12 +744,19 @@ final class AITokenLedgerService {
         }
     }
 
-    func scheduleDebouncedScan() {
+    func scheduleDebouncedScan(reconcileTargets: Bool = false) {
         debounceWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            if reconcileTargets {
+                self.syncWatchTargets()
+            }
             if self.scanIncremental() {
                 self.onTokensUpdated?()
+            }
+            // Periodically pick up newly created AI session files while actively watching
+            if !reconcileTargets && !self.watchSources.isEmpty {
+                self.syncWatchTargets()
             }
         }
         debounceWork = item

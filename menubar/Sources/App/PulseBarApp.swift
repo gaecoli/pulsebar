@@ -4,23 +4,7 @@ import Observation
 import ServiceManagement
 import Carbon
 
-// MARK: - Single-Binary Entry Point (Headless CLI before AppKit, or Native Menu Bar GUI)
-
-private let cachedEagleMenuBarIcon: NSImage = {
-    if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
-       let img = NSImage(contentsOf: url) {
-        img.size = NSSize(width: 20, height: 20)
-        img.isTemplate = true
-        return img
-    }
-    let fallback = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "PulseBar") ?? NSImage()
-    fallback.isTemplate = true
-    return fallback
-}()
-
-func makeEagleMenuBarIcon() -> NSImage {
-    cachedEagleMenuBarIcon
-}
+// MARK: - Single-Binary Entry Point (Headless CLI, Pure-AppKit Menu Bar Host, or On-Demand SwiftUI Worker)
 
 enum AppAppearance: String, CaseIterable, Identifiable {
     case system
@@ -243,8 +227,6 @@ final class MenuBarPreferences {
             UserDefaults.standard.set(hotKeyPreset.rawValue, forKey: Self.hotKeyPresetKey)
             if WorkerIPC.isWorkerMode {
                 WorkerIPC.post(WorkerIPC.prefsChanged)
-            } else {
-                AppDelegate.sharedDelegate?.reregisterGlobalHotKey()
             }
         }
     }
@@ -351,16 +333,12 @@ final class FloatingPanel: NSPanel {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
     private var quickPanel: FloatingPanel?
     private var finderPanel: FloatingPanel?
     private var outsideClickMonitor: Any?
-    private var hotKeyRef: EventHotKeyRef?
-    private var hotKeyHandler: EventHandlerRef?
     private var idleExitWorkItem: DispatchWorkItem?
-    private let idleExitDelay: TimeInterval = 15.0
-    private var lastAutoRelaunchAt: [String: Date] = [:]
+    private let idleExitDelay: TimeInterval = PulseBarPolicy.workerIdleExitDelaySec
     static weak var sharedDelegate: AppDelegate?
 
     private var prefs: MenuBarPreferences { MenuBarPreferences.shared }
@@ -368,49 +346,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
         NSApp.appearance = prefs.appearance.nsAppearance
+        NSApp.setActivationPolicy(.accessory)
+        registerWorkerIPC()
 
-        if WorkerIPC.isWorkerMode {
-            NSApp.setActivationPolicy(.accessory)
-            registerWorkerIPC()
-            let args = CommandLine.arguments
-            if let idx = args.firstIndex(of: "--ui-guard"), idx + 3 < args.count {
-                let opt = MonitorStore.AIAppOption(id: args[idx + 1], name: args[idx + 3], bundleID: args[idx + 1], appPath: args[idx + 2])
-                MonitorStore.shared.launchIsolatedApp(opt)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-                    MonitorStore.shared.cleanup()
-                    NSApp.terminate(nil)
-                }
-                return
-            }
-            if args.contains("--ui-quick") {
-                toggleQuickMenu()
-            } else if args.contains("--ui-finder") {
-                toggleMenuBarFinder()
-            } else {
-                togglePanel()
+        let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--ui-guard"), idx + 3 < args.count {
+            let opt = MonitorStore.AIAppOption(id: args[idx + 1], name: args[idx + 3], bundleID: args[idx + 1], appPath: args[idx + 2])
+            MonitorStore.shared.launchIsolatedApp(opt)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                MonitorStore.shared.cleanup()
+                NSApp.terminate(nil)
             }
             return
         }
-
-        NSApp.setActivationPolicy(prefs.hideDockIcon ? .accessory : .regular)
-        setupStatusItem()
-        registerGlobalHotKey()
-        registerAIAppLaunchGuardian()
-        // Only wake MonitorStore at boot if live menu-bar metrics are active; otherwise keep idle Real Memory minimal!
-        if prefs.anyBarMetricEnabled {
-            let store = MonitorStore.shared
-            store.menuBarMetricsActive = true
-            store.reloadFiles()
-        } else {
-            // Schedule lightweight background update check after 60s without touching SwiftUI or CFNetwork
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) {
-                MonitorStore.shared.checkForUpdates(manual: false)
-            }
-        }
-        if CommandLine.arguments.contains("--preview") {
-            togglePanel()
-        } else if CommandLine.arguments.contains("--quick-preview") {
+        if args.contains("--ui-quick") {
             toggleQuickMenu()
+        } else if args.contains("--ui-finder") {
+            toggleMenuBarFinder()
+        } else {
+            togglePanel()
         }
     }
 
@@ -498,255 +452,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    private func registerAIAppLaunchGuardian() {
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(handleWorkspaceAppLaunched(_:)),
-            name: NSWorkspace.didLaunchApplicationNotification,
-            object: nil
-        )
-    }
-
-    @objc private func handleWorkspaceAppLaunched(_ note: Notification) {
-        guard prefs.autoGuardAITZ,
-              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bid = app.bundleIdentifier,
-              MonitorStore.shared.isAppAutoGuarded(bid),
-              let appURL = app.bundleURL else { return }
-
-        if let last = lastAutoRelaunchAt[bid], Date().timeIntervalSince(last) < 12 {
-            return
-        }
-
-        let pid = app.processIdentifier
-        let store = MonitorStore.shared
-        let expectedTZ = store.currentAITZ.tz
-        let appName = app.localizedName ?? bid
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-            proc.arguments = ["eww", "-p", "\(pid)"]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = FileHandle.nullDevice
-            defer { try? pipe.fileHandleForReading.close() }
-            var hasExpectedTZ = false
-            if (try? proc.run()) != nil {
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                if let out = String(data: data, encoding: .utf8), out.contains("TZ=\(expectedTZ)") {
-                    hasExpectedTZ = true
-                }
-            }
-            if hasExpectedTZ { return }
-
-            DispatchQueue.main.async {
-                self.lastAutoRelaunchAt[bid] = Date()
-                let opt = MonitorStore.AIAppOption(id: bid, name: appName, bundleID: bid, appPath: appURL.path)
-                store.launchIsolatedApp(opt)
-            }
-        }
-    }
-
-    private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let btn = item.button {
-            btn.image = makeEagleMenuBarIcon()
-            btn.imagePosition = .imageLeading
-            btn.toolTip = "PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS · ⌘⇧M"
-            btn.target = self
-            btn.action = #selector(handleStatusItemClick(_:))
-            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        }
-        self.statusItem = item
-        refreshStatusItemBadge()
-    }
-
-    private func fmtBarSpeed(_ kbps: Double) -> String {
-        if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
-        return String(format: "%.0fK", max(0, kbps))
-    }
-
-    private func renderMenuBarCompositeImage(hasUpdate: Bool, cpuPct: Double, memPct: Double, diskPct: Double, batteryPct: Int, aiTodayUSD: Double, netRxKBps: Double, netTxKBps: Double) -> NSImage {
-        let eagle = makeEagleMenuBarIcon()
-        let eagleW: CGFloat = 18
-        let barH: CGFloat = 22
-
-        guard prefs.anyBarMetricEnabled else {
-            if !hasUpdate { return eagle }
-            let w: CGFloat = eagleW + 7
-            let img = NSImage(size: NSSize(width: w, height: barH), flipped: false) { _ in
-                eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
-                NSColor.black.setFill()
-                NSBezierPath(ovalIn: NSRect(x: eagleW + 2, y: 12, width: 4.5, height: 4.5)).fill()
-                return true
-            }
-            img.isTemplate = true
-            return img
-        }
-
-        var sys: [(short: String, full: String, val: String)] = []
-        if prefs.showBarCPU { sys.append(("C", "CPU", String(format: "%.0f%%", cpuPct))) }
-        if prefs.showBarMem { sys.append(("M", "MEM", String(format: "%.0f%%", memPct))) }
-        if prefs.showBarDisk { sys.append(("D", "SSD", String(format: "%.0f%%", diskPct))) }
-        if prefs.showBarBattery && batteryPct >= 0 { sys.append(("B", "BAT", "\(batteryPct)%")) }
-        if prefs.showBarAIUSD { sys.append(("A", "AI", String(format: "$%.2f", aiTodayUSD))) }
-        let rxVal = fmtBarSpeed(netRxKBps)
-        let txVal = fmtBarSpeed(netTxKBps)
-
-        let startX: CGFloat = eagleW + (hasUpdate ? 6 : 2.5)
-
-        func measure(_ s: String, _ f: NSFont) -> CGFloat {
-            ceil(NSAttributedString(string: s, attributes: [.font: f]).size().width)
-        }
-        func drawText(_ s: String, _ f: NSFont, x: CGFloat, y: CGFloat, alpha: CGFloat = 1.0) {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: f,
-                .foregroundColor: NSColor.black.withAlphaComponent(alpha)
-            ]
-            NSAttributedString(string: s, attributes: attrs).draw(at: NSPoint(x: x, y: y))
-        }
-
-        if !prefs.barTwoLine {
-            let f = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-            var parts: [String] = sys.map { "\($0.full) \($0.val)" }
-            if prefs.showBarNet { parts.append("↓\(rxVal) ↑\(txVal)") }
-            let text = parts.joined(separator: " · ")
-            let textW = measure(text, f)
-            let totalW = startX + textW + 1
-            let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { _ in
-                eagle.draw(in: NSRect(x: 0, y: 2.5, width: eagleW, height: eagleW))
-                if hasUpdate {
-                    NSColor.black.setFill()
-                    NSBezierPath(ovalIn: NSRect(x: eagleW + 1, y: 13.5, width: 3.5, height: 3.5)).fill()
-                }
-                drawText(text, f, x: startX, y: 5.0)
-                return true
-            }
-            img.isTemplate = true
-            return img
-        }
-
-        let fLbl = NSFont.systemFont(ofSize: 7.8, weight: .bold)
-        let fVal = NSFont.monospacedDigitSystemFont(ofSize: 9.4, weight: .bold)
-        let fNet = NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
-        let colGap: CGFloat = 4.0
-
-        struct ColSpec {
-            let width: CGFloat
-            let draw: (CGFloat) -> Void
-        }
-        var cols: [ColSpec] = []
-
-        for item in sys {
-            let lblW = measure(item.full, fLbl)
-            let valW = measure(item.val, fVal)
-            let cw = ceil(max(lblW, max(measure("99%", fVal), valW)))
-            cols.append(ColSpec(width: cw) { ox in
-                drawText(item.full, fLbl, x: ox + floor((cw - lblW) * 2.0) / 2.0, y: 12.0, alpha: 0.92)
-                drawText(item.val, fVal, x: ox + floor((cw - valW) * 2.0) / 2.0, y: 1.0, alpha: 1.0)
-            })
-        }
-
-        if prefs.showBarNet {
-            let arrowW = measure("↓", fNet)
-            let speedW = max(measure("999K", fNet), max(measure(rxVal, fNet), measure(txVal, fNet)))
-            let cw = ceil(arrowW + 1.5 + speedW)
-            cols.append(ColSpec(width: cw) { ox in
-                drawText("↓", fNet, x: ox, y: 11.5, alpha: 0.86)
-                drawText(rxVal, fNet, x: ox + cw - measure(rxVal, fNet), y: 11.5)
-                drawText("↑", fNet, x: ox, y: 1.5, alpha: 0.86)
-                drawText(txVal, fNet, x: ox + cw - measure(txVal, fNet), y: 1.5)
-            })
-        }
-
-        let blockW: CGFloat = cols.reduce(0) { $0 + $1.width } + max(0, CGFloat(cols.count - 1)) * colGap
-        let drawBlock: (CGFloat) -> Void = { ox in
-            var x = ox
-            for (i, c) in cols.enumerated() {
-                c.draw(x)
-                x += c.width + (i + 1 < cols.count ? colGap : 0)
-            }
-        }
-
-        let totalW = startX + blockW + 1
-        let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { _ in
-            eagle.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
-            if hasUpdate {
-                NSColor.black.setFill()
-                NSBezierPath(ovalIn: NSRect(x: eagleW + 1.5, y: 13, width: 4, height: 4)).fill()
-            }
-            drawBlock(startX)
-            return true
-        }
-        img.isTemplate = true
-        return img
-    }
-
     func refreshStatusItemBadge() {
-        guard let btn = statusItem?.button else { return }
-        let hkHint = prefs.hotKeyPreset == .off ? "" : " · \(prefs.hotKeyPreset.label)"
-        // Fast idle path: if no menu-bar metrics are enabled and MonitorStore hasn't been touched yet, stay 100% pure AppKit!
-        if !prefs.anyBarMetricEnabled && !MonitorStore.isInitialized {
-            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
-            btn.attributedTitle = NSAttributedString(string: "")
-            btn.image = makeEagleMenuBarIcon()
-            return
+        if WorkerIPC.isWorkerMode {
+            WorkerIPC.post(WorkerIPC.prefsChanged)
         }
-        let store = MonitorStore.shared
-        store.menuBarMetricsActive = prefs.anyBarMetricEnabled
-
-        if store.hasUpdate, let latest = store.latestVersion {
-            btn.toolTip = L("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
-        } else {
-            btn.toolTip = L("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
-        }
-
-        let cpuPct = store.nativeCPUUsedPct ?? 0
-        let memPct = store.nativeMemUsedPct ?? 0
-        let diskPct = store.finderDiskUsedPct ?? 0
-        btn.attributedTitle = NSAttributedString(string: "")
-        btn.image = renderMenuBarCompositeImage(
-            hasUpdate: store.hasUpdate,
-            cpuPct: cpuPct,
-            memPct: memPct,
-            diskPct: diskPct,
-            batteryPct: store.hostBatteryPct,
-            aiTodayUSD: store.live?.costToday.todayUSD ?? 0,
-            netRxKBps: store.nativeNetRxKBps,
-            netTxKBps: store.nativeNetTxKBps
-        )
-    }
-
-    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else {
-            togglePanel()
-            return
-        }
-        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            toggleQuickMenu()
-        } else if event.modifierFlags.contains(.option) {
-            let store = MonitorStore.shared
-            if store.keepAwake {
-                store.stopKeepAwake()
-            } else {
-                store.startKeepAwake(seconds: nil, label: "常亮")
-            }
-            refreshStatusItemBadge()
-        } else if event.modifierFlags.contains(.command) {
-            MonitorStore.shared.flushDNS()
-        } else {
-            togglePanel()
-        }
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if panel == nil || !(panel?.isVisible ?? false) {
-            togglePanel()
-        }
-        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -754,40 +463,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideFinderPanel()
         hideQuickMenu()
         hidePanel()
-        if let hk = hotKeyRef {
-            UnregisterEventHotKey(hk)
-            hotKeyRef = nil
-        }
-        if let hh = hotKeyHandler {
-            RemoveEventHandler(hh)
-            hotKeyHandler = nil
-        }
         CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
         if MonitorStore.isInitialized {
             MonitorStore.shared.cleanup()
         }
-    }
-
-    private func registerGlobalHotKey() {
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let callback: EventHandlerUPP = { _, _, _ in
-            DispatchQueue.main.async {
-                AppDelegate.sharedDelegate?.togglePanel()
-            }
-            return noErr
-        }
-        InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, nil, &hotKeyHandler)
-        reregisterGlobalHotKey()
-    }
-
-    func reregisterGlobalHotKey() {
-        if let hk = hotKeyRef {
-            UnregisterEventHotKey(hk)
-            hotKeyRef = nil
-        }
-        guard let (code, mods) = prefs.hotKeyPreset.keyCodeAndMods else { return }
-        let hotKeyID = EventHotKeyID(signature: OSType(0x4D555345), id: 1)
-        RegisterEventHotKey(code, mods, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
     private static let systemAlertOwners: Set<String> = [
@@ -828,10 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self else { return }
             let loc = NSEvent.mouseLocation
-            if let btn = self.statusItem?.button, let bw = btn.window {
-                let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
-                if btnRect.contains(loc) { return }
-            } else if WorkerIPC.isWorkerMode, let anchor = self.savedAnchorRect(), anchor.insetBy(dx: -4, dy: -4).contains(loc) {
+            if let anchor = self.savedAnchorRect(), anchor.insetBy(dx: -4, dy: -4).contains(loc) {
                 return
             }
             if let qp = self.quickPanel, qp.isVisible, qp.frame.contains(loc) { return }
@@ -967,14 +643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         qp.level = .popUpMenu
         qp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        if let btn = statusItem?.button, let bw = btn.window, let screen = bw.screen ?? NSScreen.main {
-            let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
-            let sf = screen.visibleFrame
-            let x = min(max(btnRect.midX - w / 2, sf.minX + 8), sf.maxX - w - 8)
-            let y = btnRect.minY - h - 6
-            qp.setFrameOrigin(NSPoint(x: x, y: y))
-        } else if let anchor = savedAnchorRect(),
-                  let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }) ?? NSScreen.main {
+        if let anchor = savedAnchorRect(),
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }) ?? NSScreen.main {
             let sf = screen.visibleFrame
             let x = min(max(anchor.midX - w / 2, sf.minX + 8), sf.maxX - w - 8)
             let y = anchor.minY - h - 6
@@ -1022,7 +692,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSViewController()
         vc.view = hostingView
 
-        let screen = statusItem?.button?.window?.screen ?? NSScreen.main
+        let screen = savedAnchorRect().flatMap { anchor in
+            NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) })
+        } ?? NSScreen.main
         let sf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let panelW: CGFloat = min(DS.Size.panelWidth, max(620, sf.width - 40))
         let panelH: CGFloat = min(DS.Size.panelHeight, max(480, sf.height - 60))

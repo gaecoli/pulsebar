@@ -82,11 +82,13 @@ final class MachMetricsService {
     private var prevNetTx: UInt64 = 0
     private var prevNetUptime: TimeInterval = 0
 
-    private var isDesktopNoBattery = false
+    private var batteryMissCount = 0
+    private var lastBatteryMissAt: Date = .distantPast
     private var cachedBattery: BatterySample?
     private var lastBatteryAt: Date = .distantPast
     private var cachedSoCTempC: Double?
     private var lastSoCTempAt: Date = .distantPast
+    private var socTempMissCount = 0
 
     private var prevProcCPUNs: [Int32: UInt64] = [:]
     private var prevProcUptime: TimeInterval = 0
@@ -443,12 +445,13 @@ final class MachMetricsService {
         return (rxKBps, txKBps)
     }
 
-    // Native IOPowerSources + AppleSmartBattery IORegistry reader (15s cached for live Watts, permanent skip on Mac mini / Studio).
+    // Native IOPowerSources + AppleSmartBattery IORegistry reader (15s cached; retries missing battery every 5m in case of transient IOKit errors).
     func sampleBattery(force: Bool = false) -> BatterySample {
-        if isDesktopNoBattery {
+        let now = Date()
+        if !force && batteryMissCount >= 2 && now.timeIntervalSince(lastBatteryMissAt) < PulseBarPolicy.batteryProbeRetryTTLSec {
             return BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
         }
-        if !force, let c = cachedBattery, Date().timeIntervalSince(lastBatteryAt) < 15 {
+        if !force, let c = cachedBattery, now.timeIntervalSince(lastBatteryAt) < PulseBarPolicy.hostBatteryCacheTTLSec {
             return c
         }
 
@@ -465,19 +468,22 @@ final class MachMetricsService {
                     pct = maxCap > 0 ? Int((Double(cur) * 100.0 / Double(maxCap)).rounded()) : cur
                     let state = desc[kIOPSPowerSourceStateKey as String] as? String ?? ""
                     let isChg = desc[kIOPSIsChargingKey as String] as? Bool ?? false
-                    charging = isChg || (state == (kIOPSACPowerValue as String))
+                    let onAC = (state == (kIOPSACPowerValue as String))
+                    charging = isChg || (onAC && pct >= 95)
                     break
                 }
             }
         }
 
         if pct < 0 {
-            isDesktopNoBattery = true
+            batteryMissCount += 1
+            lastBatteryMissAt = now
             let desktop = BatterySample(pct: -1, charging: false, healthPct: -1, cycles: -1, watts: nil, adapterWatts: nil)
             cachedBattery = desktop
-            lastBatteryAt = Date()
+            lastBatteryAt = now
             return desktop
         }
+        batteryMissCount = 0
 
         var healthPct = -1
         var cycles = -1
@@ -547,12 +553,16 @@ final class MachMetricsService {
         )
     }()
 
-    // Exact Apple Silicon SoC Die Temperature (°C) via IOHIDEventSystemClient (0 leaks via Unmanaged.takeRetainedValue, 6s cached).
+    // Exact Apple Silicon SoC Die Temperature (°C) via IOHIDEventSystemClient (0 leaks, 6s cached, 5m backoff when no sensors match).
     func sampleSoCTemperature(force: Bool = false) -> Double? {
-        if !force, let c = cachedSoCTempC, Date().timeIntervalSince(lastSoCTempAt) < 6 {
-            return c
+        let now = Date()
+        let ttl = socTempMissCount >= 3 ? PulseBarPolicy.socTempEmptyBackoffSec : PulseBarPolicy.socTempCacheTTLSec
+        if !force && now.timeIntervalSince(lastSoCTempAt) < ttl {
+            return cachedSoCTempC
         }
         guard let sym = Self.iohidThermal else {
+            lastSoCTempAt = now
+            socTempMissCount = 3
             return cachedSoCTempC
         }
 
@@ -575,9 +585,12 @@ final class MachMetricsService {
                 measured = (avg * 10.0).rounded() / 10.0
             }
         }
+        lastSoCTempAt = now
         if let m = measured {
             cachedSoCTempC = m
-            lastSoCTempAt = Date()
+            socTempMissCount = 0
+        } else {
+            socTempMissCount += 1
         }
         return measured ?? cachedSoCTempC
     }

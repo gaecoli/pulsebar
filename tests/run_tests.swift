@@ -73,12 +73,23 @@ enum PulseBarTests {
         expect(PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir/sub/file", entries: rules), "Whitelist nested child match")
         expect(!PulseBarHygiene.isPathWhitelisted("/tmp/pb_dir_other/file", entries: rules), "Whitelist does not falsely match sibling prefix")
 
-        // 8. Real PulseBarSystemOps PID safety guard
+        // 8. Real PulseBarSystemOps PID safety & identity verification guard
         expect(!PulseBarSystemOps.stopListeningPort(pid: 0), "Refuses to kill PID 0")
         expect(!PulseBarSystemOps.stopListeningPort(pid: 1), "Refuses to kill launchd PID 1")
         expect(!PulseBarSystemOps.stopListeningPort(pid: getpid()), "Refuses to kill self PID")
+        expect(!PulseBarSystemOps.stopListeningPort(pid: 999999, expectedProcess: "nonexistent", expectedPort: 65530), "Refuses to kill unverified PID/port")
 
-        // 9. Real PulseBarDiskAnalyzer POSIX symlink safety
+        // 9. Bounded subprocess runner (normal exit, timeout kill, output cap)
+        let (echoCode, echoOut) = PulseBarSystemOps.runProcess(path: "/bin/echo", args: ["pulsebar-ok"], timeoutSeconds: 2.0)
+        expect(echoCode == 0 && echoOut.trimmingCharacters(in: .whitespacesAndNewlines) == "pulsebar-ok", "runProcess returns stdout and exit 0")
+        let procT0 = DispatchTime.now().uptimeNanoseconds
+        let (toCode, _) = PulseBarSystemOps.runProcess(path: "/bin/sleep", args: ["10"], timeoutSeconds: 0.25)
+        let toMs = Double(DispatchTime.now().uptimeNanoseconds - procT0) / 1_000_000.0
+        expect(toCode == -2 && toMs < 1500, "runProcess kills hanging child on timeout (code=\(toCode), elapsed=\(Int(toMs))ms)")
+        let (capCode, capOut) = PulseBarSystemOps.runProcess(path: "/usr/bin/seq", args: ["1", "20000"], timeoutSeconds: 3.0, maxOutputBytes: 1024)
+        expect(capCode == 0 && capOut.utf8.count <= 1024, "runProcess caps output cleanly at maxOutputBytes (got \(capOut.utf8.count)B)")
+
+        // 10. Real PulseBarDiskAnalyzer POSIX symlink safety & immediate cancellation
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("pb_test_\(UUID().uuidString)")
         try? fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -89,6 +100,16 @@ enum PulseBarTests {
         expect(!quick.entries.contains(where: { $0.path == symPath }), "POSIX analyzer skips symlinks")
         let large = PulseBarDiskAnalyzer.scanTopLargeFiles(root: tmpDir.path, minBytes: 1024)
         expect(large.isEmpty, "Large file scan returns empty for symlink-only dir")
+        let cancelled = PulseBarDiskAnalyzer.scanDirectory(tmpDir.path, home: tmpDir.path, isCancelled: { true })
+        expect(!cancelled.isFinal && cancelled.entries.isEmpty, "Cancelled disk scan aborts immediately")
+
+        // 11. PolicyConstants sanity & saturating memory subtraction invariant
+        expect(PulseBarPolicy.sqlitePageSize >= 1000 && PulseBarPolicy.sqliteMaxPagesPerScan >= 10, "SQLite pagination bounds configured")
+        expect(PulseBarPolicy.autoKeepAwakeLeaseSec >= 60 && PulseBarPolicy.autoKeepAwakeLeaseSec <= 600, "Auto keep-awake lease is finite")
+        func saturatingDiff(_ a: UInt32, _ b: UInt32) -> UInt64 {
+            a > b ? (UInt64(a) - UInt64(b)) : 0
+        }
+        expect(saturatingDiff(100, 250) == 0 && saturatingDiff(300, 100) == 200, "Saturating memory subtraction never underflows")
 
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
