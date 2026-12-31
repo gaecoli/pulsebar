@@ -159,19 +159,31 @@ extension PopoverView {
                     ]
                     let sizedTop = Array(rep.entries.filter { $0.bytes > 0 }.prefix(6))
                     if !sizedTop.isEmpty && rep.totalBytes > 0 {
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 6) {
                             GeometryReader { geo in
-                                let totalW = max(1, geo.size.width - CGFloat(max(0, sizedTop.count - 1)) * 2)
+                                let totalW = max(1, geo.size.width)
                                 let sumTop = sizedTop.reduce(0.0) { $0 + Double($1.bytes) }
                                 let rem = max(0.0, denom - sumTop)
-                                HStack(spacing: 2) {
+                                let hasRem = rem / denom > 0.005
+                                // Proportional raw weights (min 2pt visual visibility only when non-zero, normalized to exact totalW -> 0 gap, 0 overflow)
+                                let rawWeights: [Double] = sizedTop.map { Double($0.bytes) / denom } + (hasRem ? [rem / denom] : [])
+                                let weightSum = max(rawWeights.reduce(0, +), 0.0001)
+                                HStack(spacing: 0) {
                                     ForEach(Array(sizedTop.enumerated()), id: \.element.id) { idx, item in
-                                        let frac = Double(item.bytes) / denom
+                                        let normFrac = rawWeights[idx] / weightSum
                                         let col = segPalette[idx % segPalette.count]
                                         let isHov = hoveredDiskEntryID == item.id
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        let showSep = idx < sizedTop.count - 1 || hasRem
+                                        Rectangle()
                                             .fill(col.opacity(hoveredDiskEntryID == nil || isHov ? 1.0 : 0.35))
-                                            .frame(width: max(6, totalW * CGFloat(frac)))
+                                            .frame(width: max(2, totalW * CGFloat(normFrac)))
+                                            .overlay(alignment: .trailing) {
+                                                if showSep {
+                                                    Rectangle()
+                                                        .fill(Color.white.opacity(0.28))
+                                                        .frame(width: 0.75)
+                                                }
+                                            }
                                             .onHover { inside in
                                                 hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
                                             }
@@ -181,24 +193,30 @@ extension PopoverView {
                                                     store.scanDiskSpace(path: item.path)
                                                 }
                                             }
-                                            .help("\(item.name) · \(PulseBarHygiene.fmtBytes(item.bytes)) (\(Int(round(frac * 100)))%)")
+                                            .help("\(item.name) · \(PulseBarHygiene.fmtBytes(item.bytes)) (\(Int(round((Double(item.bytes) / denom) * 100)))%)")
                                     }
-                                    if rem / denom > 0.015 {
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    if hasRem {
+                                        Rectangle()
                                             .fill(DS.Palette.trackBg)
                                             .frame(maxWidth: .infinity)
                                             .help(L("其余项目 · \(PulseBarHygiene.fmtBytes(Int64(rem)))", "Other · \(PulseBarHygiene.fmtBytes(Int64(rem)))"))
                                     }
                                 }
                             }
-                            .frame(height: 18)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .frame(height: 14)
+                            .background(DS.Palette.trackBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(DS.Palette.hairline, lineWidth: 0.5)
+                            )
 
                             // Interactive legend chips (click to drill down!)
-                            HStack(spacing: 8) {
+                            HStack(spacing: 10) {
                                 ForEach(Array(sizedTop.prefix(4).enumerated()), id: \.element.id) { idx, item in
                                     let col = segPalette[idx % segPalette.count]
                                     let isHov = hoveredDiskEntryID == item.id
+                                    let pctInt = Int(round((Double(item.bytes) / denom) * 100))
                                     Button {
                                         if item.isDirectory {
                                             hoveredDiskEntryID = nil
@@ -206,11 +224,16 @@ extension PopoverView {
                                         }
                                     } label: {
                                         HStack(spacing: 4) {
-                                            Circle().fill(col).frame(width: 6, height: 6)
+                                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                                .fill(col)
+                                                .frame(width: 7, height: 7)
                                             Text(item.name)
-                                                .font(.system(size: 9.5, weight: isHov ? .semibold : .regular))
+                                                .font(.system(size: 10, weight: isHov ? .semibold : .medium))
                                                 .foregroundStyle(isHov ? .primary : .secondary)
                                                 .lineLimit(1)
+                                            Text("\(pctInt)%")
+                                                .font(.system(size: 9.5, design: .monospaced))
+                                                .foregroundStyle(.secondary.opacity(0.75))
                                         }
                                     }
                                     .buttonStyle(.plain)
