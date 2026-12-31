@@ -23,6 +23,7 @@ private enum HostIPC {
     static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
     static let hiddenBarToggle = "dev.gaecoli.pulsebar.hiddenBarToggle"
     static let hiddenBarState = "dev.gaecoli.pulsebar.hiddenBarState"
+    static let relaunchAll = "dev.gaecoli.pulsebar.relaunch"
     static let quitAll = "dev.gaecoli.pulsebar.quit"
 
     static func post(_ name: String) {
@@ -1000,6 +1001,19 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                     if want { try SMAppService.mainApp.register() }
                     else { try SMAppService.mainApp.unregister() }
                 } catch {}
+            }
+        }
+        HostIPC.observe(HostIPC.relaunchAll, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                if let proc = me.uiProcess, proc.isRunning { proc.terminate() }
+                let appURL = Bundle.main.bundleURL
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                p.arguments = ["-n", "-g", appURL.path]
+                try? p.run()
+                NSApp.terminate(nil)
             }
         }
         HostIPC.observe(HostIPC.quitAll, observer: ptr) { _, observer, _, _, _ in

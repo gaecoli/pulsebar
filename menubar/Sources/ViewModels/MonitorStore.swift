@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Observation
+import Security
 import IOKit.pwr_mgt
 import UniformTypeIdentifiers
 import CryptoKit
@@ -145,6 +146,22 @@ final class MonitorStore {
     var isScanningPurge = false
     var isMaintaining = false
     var hasFullDiskAccess: Bool = PulseBarDiskAnalyzer.hasFullDiskAccess()
+    var fdaBannerDismissed: Bool = false
+    let isAdHocSigned: Bool = MonitorStore.detectIsAdHocSigned()
+
+    private static func detectIsAdHocSigned() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return true }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return true }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let dict = infoCF as? [String: Any] else { return true }
+        if let certs = dict[kSecCodeInfoCertificates as String] as? [Any], !certs.isEmpty {
+            return false
+        }
+        return true
+    }
 
     // Zero-I/O real-time system health score (0-100, Mole-inspired)
     var healthScore: (score: Int, label: String) {
@@ -369,6 +386,22 @@ final class MonitorStore {
     func openFullDiskAccessSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Cleanly relaunches PulseBar so newly toggled macOS Full Disk Access permissions take effect immediately.
+    func relaunchForPermissions() {
+        if WorkerIPC.isWorkerMode {
+            WorkerIPC.post(WorkerIPC.relaunchAll)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+        } else {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-n", "-g", Bundle.main.bundleURL.path]
+            try? p.run()
+            NSApp.terminate(nil)
         }
     }
 

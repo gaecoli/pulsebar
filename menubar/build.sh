@@ -92,10 +92,13 @@ if [ -z "$SIGN_ID" ]; then
   SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"((Developer ID Application|Apple Development|PulseBar Local Dev)[^"]*)".*/\1/p' | head -n 1 || true)
 fi
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --deep --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --deep --sign - "$APP" 2>/dev/null || true
-  echo "Signed with identity: $SIGN_ID"
+  # Sign with a stable Designated Requirement (identifier + certificate leaf hash, NO cdhash!)
+  # so macOS TCC Full Disk Access persists permanently across all rebuilds, upgrades & reboots.
+  codesign --force --deep --sign "$SIGN_ID" "$APP"
+  echo "Signed with stable identity: $SIGN_ID"
 else
   codesign --force --deep --sign - "$APP" 2>/dev/null || true
+  echo "Note: ad-hoc signed (run 'make setup-signing' once to keep Full Disk Access across rebuilds)"
 fi
 
 echo "Built Single-Binary Native App: $APP (Binary $(du -sh "$BIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"

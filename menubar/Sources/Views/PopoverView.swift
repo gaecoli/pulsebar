@@ -150,7 +150,7 @@ struct PopoverView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(width: DS.Size.panelWidth, height: DS.Size.panelHeight)
+        .frame(minWidth: DS.Size.panelMinWidth, maxWidth: .infinity, minHeight: DS.Size.panelMinHeight, maxHeight: .infinity)
         // Perimeter edge drag handles (top/bottom/left/right margins only; zero hit-test overlap with main content)
         .overlay(alignment: .top) { WindowDragArea().frame(height: 10) }
         .overlay(alignment: .bottom) { WindowDragArea().frame(height: 10) }
@@ -350,11 +350,10 @@ struct PopoverView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 7) {
-            ZStack {
-                Circle().fill(presenceColor.opacity(0.28)).frame(width: 15, height: 15)
-                Circle().fill(presenceColor).frame(width: 7.5, height: 7.5)
-            }
+        HStack(spacing: 8) {
+            Circle()
+                .fill(presenceColor)
+                .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.hostDeviceLabel)
                     .font(.system(size: 13, weight: .semibold))

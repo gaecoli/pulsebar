@@ -204,38 +204,53 @@ private struct DiskLensCard: View {
                     .help(L("在 Finder 中打开当前目录", "Open current folder in Finder"))
                 }
 
-                if !store.hasFullDiskAccess {
-                    HStack(spacing: 8) {
+                if !store.hasFullDiskAccess && !store.fdaBannerDismissed {
+                    HStack(spacing: 7) {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 11.5))
                             .foregroundStyle(DS.Palette.warning)
-                        Text(L("开启「完全磁盘访问」可完整扫描桌面/下载/文稿，一次授权永久免弹窗", "Grant Full Disk Access once to scan Desktop/Downloads/Documents without repeated prompts"))
-                            .font(.system(size: 10.5))
+                        Text(store.isAdHocSigned
+                             ? L("「完全磁盘访问」未生效（临时签名重装后会失效）：若设置已勾选，请先关闭再重开 PulseBar 开关并点「重启生效」",
+                                 "Full Disk Access inactive (ad-hoc build): if already ON in Settings, toggle PulseBar OFF then ON and click Relaunch")
+                             : L("开启「完全磁盘访问」可完整扫描桌面/下载/文稿，一次授权永久免弹窗",
+                                 "Grant Full Disk Access once to scan Desktop/Downloads/Documents without repeated prompts"))
+                            .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                         Spacer(minLength: 4)
                         Button {
                             store.openFullDiskAccessSettings()
                         } label: {
-                            Text(L("去授权", "Grant"))
-                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(L("去设置", "Settings"))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
                                 .background(DS.Palette.accent, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         Button {
-                            store.refreshFullDiskAccessAndRescan()
+                            store.relaunchForPermissions()
                         } label: {
-                            Text(L("刷新", "Recheck"))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                            Text(L("重启生效", "Relaunch"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3.5)
                                 .background(DS.Palette.surfaceSubtle, in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .help(L("macOS 需重启应用以应用新的完全磁盘访问权限", "macOS requires relaunching the app for new Full Disk Access grants"))
+                        Button {
+                            store.fdaBannerDismissed = true
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 18, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("隐藏提示", "Dismiss"))
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 7)

@@ -59,6 +59,7 @@ enum WorkerIPC {
     static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
     static let hiddenBarToggle = "dev.gaecoli.pulsebar.hiddenBarToggle"
     static let hiddenBarState = "dev.gaecoli.pulsebar.hiddenBarState"
+    static let relaunchAll = "dev.gaecoli.pulsebar.relaunch"
     static let quitAll = "dev.gaecoli.pulsebar.quit"
 
     static let isWorkerMode: Bool = {
@@ -745,16 +746,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screen = savedAnchorRect().flatMap { anchor in
             NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) })
         } ?? NSScreen.main
-        let sf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let panelW: CGFloat = min(DS.Size.panelWidth, max(620, sf.width - 40))
-        let panelH: CGFloat = min(DS.Size.panelHeight, max(480, sf.height - 60))
+        let sf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let idealW = max(DS.Size.panelMinWidth, min(DS.Size.panelWidth, floor(sf.width * 0.56)))
+        let idealH = max(DS.Size.panelMinHeight, min(DS.Size.panelHeight, floor(sf.height * 0.78)))
+        let panelW: CGFloat = min(idealW, max(DS.Size.panelMinWidth, sf.width - 36))
+        let panelH: CGFloat = min(idealH, max(DS.Size.panelMinHeight, sf.height - 48))
 
         let p = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH),
-            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView, .resizable],
             backing: .buffered,
             defer: false
         )
+        p.minSize = NSSize(width: DS.Size.panelMinWidth, height: DS.Size.panelMinHeight)
+        p.maxSize = NSSize(width: min(1120, sf.width - 24), height: min(920, sf.height - 32))
         p.onDismiss = { [weak self] in self?.hidePanel() }
         p.contentViewController = vc
         p.isOpaque = false

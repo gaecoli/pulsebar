@@ -24,9 +24,11 @@ enum DS {
     }
 
     enum Size {
-        static let panelWidth: CGFloat = 736
-        static let panelHeight: CGFloat = 568
-        static let sidebarWidth: CGFloat = 172
+        static let panelWidth: CGFloat = 840
+        static let panelHeight: CGFloat = 680
+        static let panelMinWidth: CGFloat = 660
+        static let panelMinHeight: CGFloat = 520
+        static let sidebarWidth: CGFloat = 176
         static let ringGauge: CGFloat = 50
         static let ringStroke: CGFloat = 4.0
     }
@@ -96,7 +98,10 @@ enum DS {
         static let indigoSoft = Color(red: 0.55, green: 0.58, blue: 0.95)
         static let teal = Color(red: 0.10, green: 0.62, blue: 0.59)         // Calm Ocean-Teal (Disk)
         static let tealSoft = Color(red: 0.28, green: 0.76, blue: 0.72)
-        static let success = Color(red: 0.14, green: 0.54, blue: 0.36)      // Deep Forest Emerald (matches reference quota bar)
+        static let success = adaptive(
+            light: NSColor(calibratedRed: 0.15, green: 0.78, blue: 0.37, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+        ) // Crisp Apple-native vibrant green
         static let warning = Color(red: 0.84, green: 0.52, blue: 0.12)      // Rich Warm Amber
         static let danger = Color(red: 0.80, green: 0.24, blue: 0.22)       // Rich Crimson Red
     }

@@ -1,4 +1,4 @@
-.PHONY: all build build-menubar install-menubar test soak clean
+.PHONY: all build build-menubar install-menubar setup-signing test soak clean
 
 all: build
 
@@ -29,6 +29,10 @@ test:
 
 soak:
 	./scripts/soak.sh
+
+setup-signing:
+	chmod +x ./scripts/setup-signing.sh
+	./scripts/setup-signing.sh
 
 build-menubar:
 	chmod +x ./menubar/build.sh
