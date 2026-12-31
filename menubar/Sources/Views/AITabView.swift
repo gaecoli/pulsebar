@@ -123,7 +123,7 @@ extension PopoverView {
         return LiquidGlassCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text(range == .d7 ? L("近 7 天趋势 · 柱 + 折线", "7-Day Trend · Bar + Line") : L("近 30 天趋势 · 柱 + 折线", "30-Day Trend · Bar + Line"))
+                    Text(range == .d7 ? L("近 7 天趋势", "7-Day Trend") : L("近 30 天趋势", "30-Day Trend"))
                         .font(DS.Typography.sectionTitle)
                     HStack(spacing: 2) {
                         Button {
