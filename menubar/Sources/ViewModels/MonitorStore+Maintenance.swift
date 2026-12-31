@@ -107,7 +107,11 @@ extension MonitorStore {
 
     func prewarmQuickDiskScopes() {
         let home = NSHomeDirectory()
-        let scopes = ["\(home)/Downloads", "\(home)/Desktop", "/Applications", "\(home)/Library"]
+        // Never background-probe TCC-gated folders (Downloads/Desktop/Library) unless Full Disk Access is granted!
+        let hasFDA = PulseBarDiskAnalyzer.hasFullDiskAccess(home: home)
+        let scopes = hasFDA
+            ? ["\(home)/Downloads", "\(home)/Desktop", "/Applications", "\(home)/Library"]
+            : ["/Applications"]
         bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.visiblePanels > 0 else { return }
             for raw in scopes {

@@ -92,6 +92,46 @@ extension PopoverView {
                     .help(L("在 Finder 中打开当前目录", "Open current folder in Finder"))
                 }
 
+                // One-time Full Disk Access guidance (eliminates repeated per-folder macOS TCC popups)
+                if !store.hasFullDiskAccess {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(DS.Palette.warning)
+                        Text(L("开启「完全磁盘访问」可完整扫描桌面/下载/文稿，一次授权永久免弹窗", "Grant Full Disk Access once to scan Desktop/Downloads/Documents without repeated prompts"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button {
+                            store.openFullDiskAccessSettings()
+                        } label: {
+                            Text(L("去授权", "Grant"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(DS.Palette.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            store.refreshFullDiskAccessAndRescan()
+                        } label: {
+                            Text(L("刷新", "Recheck"))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(DS.Palette.surfaceSubtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(DS.Palette.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.warning.opacity(0.24), lineWidth: 0.5))
+                }
+
                 // Quick-jump scope chips (generous, easy-to-hit pills)
                 HStack(spacing: 6) {
                     ForEach(quickScopes, id: \.path) { sc in

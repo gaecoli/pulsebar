@@ -141,6 +141,7 @@ final class MonitorStore {
     var isScanningApps = false
     var isScanningPurge = false
     var isMaintaining = false
+    var hasFullDiskAccess: Bool = PulseBarDiskAnalyzer.hasFullDiskAccess()
 
     // Zero-I/O real-time system health score (0-100, Mole-inspired)
     var healthScore: (score: Int, label: String) {
@@ -285,6 +286,27 @@ final class MonitorStore {
         let badge = d.string(forKey: "PulseBarKeepAwakeBadge")
         if self.keepAwake != active { self.keepAwake = active }
         if self.keepAwakeBadge != badge { self.keepAwakeBadge = active ? badge : nil }
+    }
+
+    func refreshFullDiskAccessAndRescan() {
+        let granted = PulseBarDiskAnalyzer.hasFullDiskAccess()
+        self.hasFullDiskAccess = granted
+        diskLock.lock()
+        diskCache.removeAll()
+        diskLock.unlock()
+        scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: true)
+        refreshMaintenance(force: true)
+        if granted {
+            showToast(L("已获取完全磁盘访问权限", "Full Disk Access granted"))
+        } else {
+            showToast(L("尚未开启完全磁盘访问，请在系统设置中勾选 PulseBar", "Full Disk Access not enabled yet — toggle PulseBar on in System Settings"))
+        }
+    }
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func cleanup() {

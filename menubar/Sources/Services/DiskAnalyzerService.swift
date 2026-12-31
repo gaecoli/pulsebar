@@ -28,7 +28,22 @@ enum PulseBarDiskAnalyzer {
         let isFinal: Bool
     }
 
-    // Strict privacy & TCC exclusion list: NEVER scan or touch user sensitive/TCC-gated directories!
+    /// Silent, zero-popup Full Disk Access check (~0.05ms).
+    /// Probes FDA-only paths that return EPERM silently without triggering a macOS modal dialog.
+    static func hasFullDiskAccess(home: String = NSHomeDirectory()) -> Bool {
+        let fd = Darwin.open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+        if fd >= 0 {
+            Darwin.close(fd)
+            return true
+        }
+        if let dir = Darwin.opendir("\(home)/Library/Safari") {
+            Darwin.closedir(dir)
+            return true
+        }
+        return false
+    }
+
+    // Strict privacy & TCC exclusion list: NEVER auto-scan macOS TCC-gated private / app-container directories!
     private static let tccSensitiveRelPaths: Set<String> = [
         "Library/Mail",
         "Library/Messages",
@@ -38,16 +53,41 @@ enum PulseBarDiskAnalyzer {
         "Library/IdentityServices",
         "Library/Calendars",
         "Library/Contacts",
+        "Library/Reminders",
         "Library/Suggestions",
         "Library/PersonalizationPortrait",
         "Library/CoreFollowUp",
         "Library/Metadata/CoreSpotlight",
         "Library/Accounts",
         "Library/Keychains",
+        "Library/Containers",
+        "Library/Group Containers",
+        "Library/Daemon Containers",
+        "Library/Mobile Documents",
+        "Library/Photos",
+        "Library/Application Support/AddressBook",
+        "Library/Application Support/CallHistoryDB",
+        "Library/Application Support/com.apple.TCC",
+        "Library/Application Support/MobileSync",
+        "Library/Biome",
+        "Library/Trial",
+        "Library/Assistant",
+        "Library/VoiceTrigger",
+        "Library/Sharing",
+        "Library/StatusKit",
+        "Library/Weather",
+        "Library/Health",
         "Pictures/Photos Library.photoslibrary",
+        ".Trash",
         ".ssh",
         ".gnupg",
         ".aws"
+    ]
+
+    // Top-level home folders guarded by macOS per-folder TCC prompts when Full Disk Access is off.
+    // Skipped during automatic ~ sizing (still listed so explicit user click works), scanned freely once FDA is granted.
+    private static let tccGatedHomeFolderNames: Set<String> = [
+        "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"
     ]
 
     // Critical top-level directories that can be inspected/drilled into, but NEVER trashed directly.
@@ -231,6 +271,12 @@ enum PulseBarDiskAnalyzer {
         }
         Darwin.closedir(dirp)
 
+        let isRealHome = (home as NSString).standardizingPath == (NSHomeDirectory() as NSString).standardizingPath
+        let fdaGranted = !isRealHome || hasFullDiskAccess(home: home)
+        let deferredTCCAbs: Set<String> = fdaGranted ? [] : Set(
+            tccGatedHomeFolderNames.map { ("\(home)/\($0)" as NSString).standardizingPath }
+        )
+
         // Phase 2: multi-core POSIX sizing with progressive UI flush every ~45ms
         var results = [Entry?](repeating: nil, count: children.count)
         let lock = NSLock()
@@ -246,16 +292,22 @@ enum PulseBarDiskAnalyzer {
                 let bytes: Int64
                 let truncated: Bool
                 if ch.isDir {
-                    let now = DispatchTime.now().uptimeNanoseconds
-                    let remainingSec = now < overallDeadlineNs ? Double(overallDeadlineNs - now) / 1_000_000_000.0 : 0.004
-                    let budget = min(perDirSec, max(0.006, remainingSec))
-                    (bytes, truncated) = directoryBytesPOSIX(
-                        ch.path,
-                        sensitiveAbs: sensitiveCPaths,
-                        maxEntries: 20_000,
-                        maxSeconds: budget,
-                        isCancelled: isCancelled
-                    )
+                    if deferredTCCAbs.contains(ch.path) {
+                        // Avoid unsolicited Desktop/Documents/Downloads TCC popup bursts when scanning ~ without FDA
+                        bytes = 0
+                        truncated = true
+                    } else {
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        let remainingSec = now < overallDeadlineNs ? Double(overallDeadlineNs - now) / 1_000_000_000.0 : 0.004
+                        let budget = min(perDirSec, max(0.006, remainingSec))
+                        (bytes, truncated) = directoryBytesPOSIX(
+                            ch.path,
+                            sensitiveAbs: sensitiveCPaths,
+                            maxEntries: 20_000,
+                            maxSeconds: budget,
+                            isCancelled: isCancelled
+                        )
+                    }
                 } else {
                     bytes = ch.fileBytes
                     truncated = false
@@ -449,7 +501,13 @@ enum PulseBarDiskAnalyzer {
         maxMs: Int = 450
     ) -> [Entry] {
         let stdRoot = (root as NSString).standardizingPath
-        let sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        let stdHome = (home as NSString).standardizingPath
+        var sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        if stdRoot == stdHome && stdHome == (NSHomeDirectory() as NSString).standardizingPath && !hasFullDiskAccess(home: home) {
+            for f in tccGatedHomeFolderNames {
+                sensitiveAbs.insert(("\(home)/\(f)" as NSString).standardizingPath)
+            }
+        }
         let (whitelist, _) = PulseBarHygiene.loadWhitelist(home: home)
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(maxMs) * 1_000_000
 
@@ -533,7 +591,13 @@ enum PulseBarDiskAnalyzer {
         maxMs: Int = 600
     ) -> [DuplicateGroup] {
         let stdRoot = (root as NSString).standardizingPath
-        let sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        let stdHome = (home as NSString).standardizingPath
+        var sensitiveAbs = Set(tccSensitiveRelPaths.map { ("\(home)/\($0)" as NSString).standardizingPath })
+        if stdRoot == stdHome && stdHome == (NSHomeDirectory() as NSString).standardizingPath && !hasFullDiskAccess(home: home) {
+            for f in tccGatedHomeFolderNames {
+                sensitiveAbs.insert(("\(home)/\(f)" as NSString).standardizingPath)
+            }
+        }
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(maxMs) * 1_000_000
 
         // Stage 1: Group regular files >= minBytes by exact byte size

@@ -184,7 +184,10 @@ enum PulseBarUninstaller {
         addIfExists("\(home)/Library/HTTPStorages/\(bundleID)", kind: "网络缓存")
         addIfExists("\(home)/Library/Preferences/\(bundleID).plist", kind: "偏好设置")
         addIfExists("\(home)/Library/Saved Application State/\(bundleID).savedState", kind: "窗口状态")
-        addIfExists("\(home)/Library/Containers/\(bundleID)", kind: "沙盒容器")
+        let isRealHome = (home as NSString).standardizingPath == (NSHomeDirectory() as NSString).standardizingPath
+        if !isRealHome || PulseBarDiskAnalyzer.hasFullDiskAccess(home: home) {
+            addIfExists("\(home)/Library/Containers/\(bundleID)", kind: "沙盒容器")
+        }
         addIfExists("\(home)/Library/Logs/\(bundleID)", kind: "日志")
 
         // Exact AppName paths (only when name is reasonably specific and has no path separators)

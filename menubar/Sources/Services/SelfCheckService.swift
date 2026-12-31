@@ -387,7 +387,10 @@ enum PulseBarHygiene {
         home: String = NSHomeDirectory(),
         now: TimeInterval = Date().timeIntervalSince1970
     ) -> AnalyzeReport {
-        let scanRes = scan(home: home, includeSystem: true, includeInstallers: true, now: now)
+        let isRealHome = (home as NSString).standardizingPath == (NSHomeDirectory() as NSString).standardizingPath
+        let hasFDA = !isRealHome || PulseBarDiskAnalyzer.hasFullDiskAccess(home: home)
+        // Avoid unsolicited ~/Downloads TCC popup during automatic analysis when Full Disk Access is not yet granted.
+        let scanRes = scan(home: home, includeSystem: true, includeInstallers: hasFDA, now: now)
         if let err = scanRes.whitelistError {
             return AnalyzeReport(categories: [], safeCleanBytes: 0, installerBytes: 0, reviewOnlyBytes: 0, whitelistCount: 0, whitelistError: err)
         }
@@ -410,6 +413,8 @@ enum PulseBarHygiene {
 
         var reviewBytes: Int64 = 0
         for (label, rel) in devCacheCandidates {
+            // Avoid macOS 14+ "access data from other apps" TCC prompt on Library/Containers when FDA is off
+            if !hasFDA && rel.hasPrefix("Library/Containers/") { continue }
             let full = "\(home)/\(rel)"
             var st = stat()
             guard Darwin.lstat(full, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
@@ -419,13 +424,15 @@ enum PulseBarHygiene {
             categories.append(AnalyzeCategory(id: "dev:\(rel)", label: label, detail: "开发缓存 · 点击在 Finder 中打开", itemCount: 1, bytes: bytes, cleanableByDefault: false, openPath: full, truncated: trunc))
         }
 
-        let trashPath = "\(home)/.Trash"
-        var trashSt = stat()
-        if Darwin.lstat(trashPath, &trashSt) == 0, (trashSt.st_mode & S_IFMT) == S_IFDIR {
-            let (trashBytes, trunc) = directoryBytesBounded(trashPath, fm: fm)
-            if trashBytes >= 1024 * 1024 {
-                reviewBytes += trashBytes
-                categories.append(AnalyzeCategory(id: "trash", label: "废纸篓", detail: "如需释放请手动清空 · 点击打开", itemCount: 1, bytes: trashBytes, cleanableByDefault: false, openPath: trashPath, truncated: trunc))
+        if hasFDA {
+            let trashPath = "\(home)/.Trash"
+            var trashSt = stat()
+            if Darwin.lstat(trashPath, &trashSt) == 0, (trashSt.st_mode & S_IFMT) == S_IFDIR {
+                let (trashBytes, trunc) = directoryBytesBounded(trashPath, fm: fm)
+                if trashBytes >= 1024 * 1024 {
+                    reviewBytes += trashBytes
+                    categories.append(AnalyzeCategory(id: "trash", label: "废纸篓", detail: "如需释放请手动清空 · 点击打开", itemCount: 1, bytes: trashBytes, cleanableByDefault: false, openPath: trashPath, truncated: trunc))
+                }
             }
         }
 

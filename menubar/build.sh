@@ -109,16 +109,18 @@ fi
 
 strip -x "$BIN" "$UIBIN" 2>/dev/null || true
 
-# 4. Sign with a stable certificate when available (preserves macOS TCC permissions across rebuilds), else ad-hoc
+# 4. Inside-out code signing (preserves `dev.gaecoli.pulsebar` identifier on PulseBarUI and TCC grants across rebuilds)
 SIGN_ID="${PULSEBAR_CODESIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
   SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"((Developer ID Application|Apple Development|PulseBar Local Dev)[^"]*)".*/\1/p' | head -n 1 || true)
 fi
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --deep --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --deep --sign - "$APP" 2>/dev/null || true
+  codesign --force --sign "$SIGN_ID" --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || codesign --force --sign - --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || true
+  codesign --force --sign "$SIGN_ID" "$APP" 2>/dev/null || codesign --force --sign - "$APP" 2>/dev/null || true
   echo "Signed with identity: $SIGN_ID"
 else
-  codesign --force --deep --sign - "$APP" 2>/dev/null || true
+  codesign --force --sign - --identifier "dev.gaecoli.pulsebar" "$UIBIN" 2>/dev/null || true
+  codesign --force --sign - "$APP" 2>/dev/null || true
 fi
 
 echo "Built Native App: $APP (Host $(du -sh "$BIN" | awk '{print $1}'), UI $(du -sh "$UIBIN" | awk '{print $1}'), Total Bundle $(du -sh "$APP" | awk '{print $1}'))"
