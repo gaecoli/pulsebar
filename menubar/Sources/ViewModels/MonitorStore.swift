@@ -17,6 +17,7 @@ final class MonitorStore {
 
     // 1. Fine-grained @Observable host properties (updated in ~0.2ms via native Mach/IOKit)
     var hostDeviceLabel: String = "PulseBar"
+    var hostSpecText: String = ""
     var hostCPUCores: Int = ProcessInfo.processInfo.processorCount
     var hostMemTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
     var hostLoad1: Double = 0
@@ -42,6 +43,23 @@ final class MonitorStore {
     var activeAgents: [String] = []
     var topCPUProcs: [ProcInfo] = []
     var topMemProcs: [ProcInfo] = []
+
+    private static func readHostSpecText() -> String {
+        var size = 0
+        sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+        var chip = ""
+        if size > 0 {
+            var buf = [CChar](repeating: 0, count: size)
+            if sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 {
+                chip = String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let ramGB = Int(round(Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)))
+        if !chip.isEmpty {
+            return "\(chip) · \(ramGB) GB"
+        }
+        return "\(ramGB) GB"
+    }
 
     var hostUptimeText: String {
         var tv = timeval()
@@ -210,6 +228,7 @@ final class MonitorStore {
 
     private init() {
         self.hostDeviceLabel = machService.deviceLabel
+        self.hostSpecText = Self.readHostSpecText()
         self.hostCPUCores = machService.cpuCores
         self.hostMemTotalGB = machService.memTotalGB
 

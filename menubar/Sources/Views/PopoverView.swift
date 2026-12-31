@@ -358,7 +358,8 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.hostDeviceLabel)
                     .font(.system(size: 13, weight: .semibold))
-                Text(L("\(presenceText) · 已运行 \(store.hostUptimeText)", "\(presenceText) · Up \(store.hostUptimeText)"))
+                let specPrefix = store.hostSpecText.isEmpty ? presenceText : store.hostSpecText
+                Text(L("\(specPrefix) · 已运行 \(store.hostUptimeText)", "\(specPrefix) · Up \(store.hostUptimeText)"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
