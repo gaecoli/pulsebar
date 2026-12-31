@@ -12,12 +12,19 @@ extension AITokenLedgerService {
         cacheDir.appendingPathComponent("quotas-cache.json").path
     }
 
-    func loadPersistedQuotasCache() {
+    func loadPersistedQuotasCacheIfNeeded() {
+        lock.lock()
+        let needLoad = !didLoadQuotaCache
+        if needLoad { didLoadQuotaCache = true }
+        lock.unlock()
+        guard needLoad else { return }
         guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: quotasCachePath, maxBytes: 256 * 1024),
               let entry = try? JSONDecoder().decode(QuotaDiskCache.self, from: data) else { return }
         lock.lock()
-        cachedQuotas = entry.quotas
-        lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+        if cachedQuotas.isEmpty && lastQuotaFetch == .distantPast {
+            cachedQuotas = entry.quotas
+            lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+        }
         lock.unlock()
     }
 
@@ -27,6 +34,7 @@ extension AITokenLedgerService {
     }
 
     func buildSnapshots(refreshQuotasAndGeo: Bool = false, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
+        loadPersistedQuotasCacheIfNeeded()
         lock.lock()
         let quotaAge = Date().timeIntervalSince(lastQuotaFetch)
         lock.unlock()
@@ -282,7 +290,13 @@ extension AITokenLedgerService {
         }
 
         guard let parsed = try? JSONDecoder().decode(OrcaResp.self, from: data),
-              let res = parsed.result else { return }
+              let res = parsed.result else {
+            // Back off 60s on malformed/schema-changed JSON so we never hot-loop orca on every tick
+            lock.lock()
+            lastQuotaFetch = attemptAt.addingTimeInterval(-(PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec))
+            lock.unlock()
+            return
+        }
         let rl = res.rateLimits
 
         let now = Date()

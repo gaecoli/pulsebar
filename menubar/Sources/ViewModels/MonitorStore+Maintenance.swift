@@ -375,8 +375,9 @@ extension MonitorStore {
             let ports = PulseBarSystemOps.listListeningPorts()
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.listeningPorts = ports
                 self.isScanningPorts = false
+                guard self.visiblePanels > 0 else { return }
+                self.listeningPorts = ports
             }
         }
     }

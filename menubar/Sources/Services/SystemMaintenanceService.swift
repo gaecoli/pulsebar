@@ -343,33 +343,26 @@ enum PulseBarSystemOps {
             let limit = DispatchTime.now().uptimeNanoseconds + graceNs
             while true {
                 let w = Darwin.waitpid(targetPID, &statusOut, WNOHANG)
-                if w == targetPID || w < 0 { return true }
+                if w == targetPID { return true }
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    return true // ECHILD or invalid PID: nothing left to reap
+                }
                 if DispatchTime.now().uptimeNanoseconds >= limit { return false }
                 usleep(5_000)
             }
         }
 
-        func spawnBackgroundReaper(_ targetPID: pid_t) {
-            DispatchQueue.global(qos: .background).async {
-                var st: Int32 = 0
-                for _ in 0..<120 {
-                    let w = Darwin.waitpid(targetPID, &st, WNOHANG)
-                    if w == targetPID || w < 0 { return }
-                    usleep(500_000)
-                }
-            }
-        }
-
         var status: Int32 = 0
         if timedOut {
-            // Terminate entire child process group cleanly, then SIGKILL with bounded reap + async fallback reaper (no zombies)
+            // Terminate entire child process group cleanly, then SIGKILL with bounded reap + shared timer reaper (zero blocked threads, zero zombies)
             _ = Darwin.kill(-pid, SIGTERM)
             _ = Darwin.kill(pid, SIGTERM)
             if !reapBounded(pid, graceNs: 120_000_000, statusOut: &status) {
                 _ = Darwin.kill(-pid, SIGKILL)
                 _ = Darwin.kill(pid, SIGKILL)
                 if !reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status) {
-                    spawnBackgroundReaper(pid)
+                    ZombieReaper.shared.track(pid)
                 }
             }
             return (-2, String(decoding: output, as: UTF8.self))
@@ -382,7 +375,7 @@ enum PulseBarSystemOps {
             _ = Darwin.kill(-pid, SIGKILL)
             _ = Darwin.kill(pid, SIGKILL)
             if !reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status) {
-                spawnBackgroundReaper(pid)
+                ZombieReaper.shared.track(pid)
             }
             return (-2, String(decoding: output, as: UTF8.self))
         }
@@ -471,5 +464,44 @@ enum PulseBarSystemOps {
         }
         guard matched else { return false }
         return Darwin.kill(pid, SIGTERM) == 0
+    }
+}
+
+// Single shared non-blocking DispatchSourceTimer zombie reaper (zero blocked GCD threads, EINTR-safe, auto-stops when empty).
+private final class ZombieReaper {
+    static let shared = ZombieReaper()
+    private let queue = DispatchQueue(label: "dev.gaecoli.pulsebar.reaper", qos: .background)
+    private var pendingPIDs = Set<pid_t>()
+    private var timer: DispatchSourceTimer?
+
+    func track(_ pid: pid_t) {
+        guard pid > 1 else { return }
+        queue.async { [self] in
+            pendingPIDs.insert(pid)
+            ensureTimerRunning()
+        }
+    }
+
+    private func ensureTimerRunning() {
+        guard timer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(250))
+        t.setEventHandler { [self] in
+            var remaining = Set<pid_t>()
+            for pid in pendingPIDs {
+                var st: Int32 = 0
+                let w = Darwin.waitpid(pid, &st, WNOHANG)
+                if w == 0 || (w < 0 && errno == EINTR) {
+                    remaining.insert(pid)
+                }
+            }
+            pendingPIDs = remaining
+            if pendingPIDs.isEmpty {
+                timer?.cancel()
+                timer = nil
+            }
+        }
+        t.resume()
+        timer = t
     }
 }

@@ -199,6 +199,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.bg", qos: .utility)
     private let updateQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.update", qos: .utility)
     private var lastUpdateFailureAt: TimeInterval = 0
+    private var isTerminating = false
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var displayAssertionID: IOPMAssertionID = 0
@@ -257,10 +258,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updateQueue.sync {
+            isTerminating = true
+            updateCheckTimer?.cancel()
+            updateCheckTimer = nil
+        }
         stopKeepAwake(broadcast: false)
         stopBarTimer()
-        updateCheckTimer?.cancel()
-        updateCheckTimer = nil
         if let hk = hotKeyRef {
             UnregisterEventHotKey(hk)
             hotKeyRef = nil
@@ -537,6 +541,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleNextUpdateCheck(afterSeconds: Int, leewaySeconds: Int) {
+        guard !isTerminating else { return }
         updateCheckTimer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: updateQueue)
         t.schedule(deadline: .now() + .seconds(max(60, afterSeconds)), repeating: .never, leeway: .seconds(max(10, leewaySeconds)))
@@ -548,6 +553,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkForUpdatesLightweightOnQueue() {
+        guard !isTerminating else { return }
         let now = Date().timeIntervalSince1970
         let lastSuccess = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
         let elapsedSinceSuccess = now - lastSuccess

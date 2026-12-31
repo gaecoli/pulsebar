@@ -505,6 +505,7 @@ final class AITokenLedgerService {
     var openCodeLastMtimeNS: Int64 = 0
     var cachedQuotas: [QuotaInfo] = []
     var lastQuotaFetch: Date = .distantPast
+    var didLoadQuotaCache = false
     var quotaHistory: [String: [(at: Date, used: Double)]] = [:]
     var tokenSpikeHistory: [(at: Date, tokens: Int64, events: Int64)] = []
     var ledgerTimeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
@@ -539,7 +540,6 @@ final class AITokenLedgerService {
             ]
         )
         self.state = loaded
-        loadPersistedQuotasCache()
         if let tzName = state.timezone, let tz = TimeZone(identifier: tzName) {
             self.ledgerTimeZone = tz
         } else {

@@ -89,13 +89,18 @@ final class MonitorStore {
     var autoKeepAwakeOnAgent: Bool = UserDefaults.standard.bool(forKey: "PulseBarAutoKeepAwakeOnAgent") {
         didSet {
             UserDefaults.standard.set(autoKeepAwakeOnAgent, forKey: "PulseBarAutoKeepAwakeOnAgent")
-            if !autoKeepAwakeOnAgent && keepAwakeOwnedByAuto {
-                keepAwakeOwnedByAuto = false
+            if !autoKeepAwakeOnAgent {
                 autoKeepAwakeStartedAt = nil
-                lastKeepAwakeRenewAt = .distantPast
-                stopKeepAwake(silent: true)
-                updateTimerLifecycle()
-            } else if autoKeepAwakeOnAgent {
+                autoKeepAwakeCapped = false
+                if keepAwakeOwnedByAuto {
+                    keepAwakeOwnedByAuto = false
+                    lastKeepAwakeRenewAt = .distantPast
+                    stopKeepAwake(silent: true)
+                    updateTimerLifecycle()
+                }
+            } else {
+                autoKeepAwakeStartedAt = nil
+                autoKeepAwakeCapped = false
                 evaluateAutoKeepAwake()
             }
         }
@@ -174,6 +179,7 @@ final class MonitorStore {
     @ObservationIgnored let ledger = AITokenLedgerService.shared
     @ObservationIgnored var keepAwakeOwnedByAuto = false
     @ObservationIgnored var autoKeepAwakeStartedAt: Date?
+    @ObservationIgnored var autoKeepAwakeCapped = false
     @ObservationIgnored var lastAgentWorkingAt: Date?
     @ObservationIgnored var lastKeepAwakeRenewAt: Date = .distantPast
     @ObservationIgnored var isPrewarmingDisk = false
@@ -313,8 +319,8 @@ final class MonitorStore {
         if self.keepAwake != active { self.keepAwake = active }
         if self.keepAwakeBadge != badge { self.keepAwakeBadge = active ? badge : nil }
         if !active && self.keepAwakeOwnedByAuto {
+            // Do NOT clear autoKeepAwakeStartedAt here so an unexpected Host lease drop cannot reset the 2h lifetime window
             self.keepAwakeOwnedByAuto = false
-            self.autoKeepAwakeStartedAt = nil
             self.lastKeepAwakeRenewAt = .distantPast
             self.updateTimerLifecycle()
         }
@@ -731,8 +737,11 @@ final class MonitorStore {
         let busy = hostPresence == "working" || !activeAgents.isEmpty
         let now = Date()
         if busy {
+            if autoKeepAwakeCapped { return }
             // Hard 2-hour continuous cap prevents idle resident agent processes from holding worker/assertions indefinitely
             if let started = autoKeepAwakeStartedAt, now.timeIntervalSince(started) >= PulseBarPolicy.autoKeepAwakeMaxTotalSec {
+                autoKeepAwakeCapped = true
+                autoKeepAwakeStartedAt = nil
                 if keepAwake && keepAwakeOwnedByAuto {
                     keepAwakeOwnedByAuto = false
                     lastKeepAwakeRenewAt = .distantPast
@@ -751,6 +760,7 @@ final class MonitorStore {
             }
         } else {
             autoKeepAwakeStartedAt = nil
+            autoKeepAwakeCapped = false
             if keepAwake && keepAwakeOwnedByAuto {
                 if let last = lastAgentWorkingAt, now.timeIntervalSince(last) >= PulseBarPolicy.autoKeepAwakeIdleStopSec {
                     keepAwakeOwnedByAuto = false

@@ -55,11 +55,17 @@ final class EgressGeoService {
         let savedAt: TimeInterval
     }
 
+    private enum DiskLoadState {
+        case idle
+        case loading
+        case loaded
+    }
+
     private let cond = NSCondition()
     private var cached: EgressTZInfo?
     private var cachedAt: Date = .distantPast
     private var isProbing = false
-    private var didLoadDiskCache = false
+    private var diskLoadState: DiskLoadState = .idle
     private let cachePath: String
 
     init(cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json") {
@@ -68,18 +74,29 @@ final class EgressGeoService {
 
     private func loadDiskCacheIfNeeded() {
         cond.lock()
-        let needLoad = !didLoadDiskCache
-        if needLoad { didLoadDiskCache = true }
+        while diskLoadState == .loading {
+            cond.wait()
+        }
+        if diskLoadState == .loaded {
+            cond.unlock()
+            return
+        }
+        diskLoadState = .loading
         cond.unlock()
-        guard needLoad else { return }
-        // Perform disk I/O outside `cond` lock
-        guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024),
-              let entry = try? JSONDecoder().decode(DiskCache.self, from: data) else { return }
+
+        // Perform bounded disk read outside `cond` lock while concurrent callers wait for `.loaded`
+        let loadedEntry: DiskCache? = {
+            guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024) else { return nil }
+            return try? JSONDecoder().decode(DiskCache.self, from: data)
+        }()
+
         cond.lock()
-        if cached == nil {
+        if let entry = loadedEntry, cached == nil {
             cached = entry.info
             cachedAt = Date(timeIntervalSince1970: entry.savedAt)
         }
+        diskLoadState = .loaded
+        cond.broadcast()
         cond.unlock()
     }
 

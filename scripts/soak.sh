@@ -94,6 +94,12 @@ read_fd_count() {
   fi
 }
 
+read_awake_assertions() {
+  local out
+  out=$(pmset -g assertions 2>/dev/null) || { echo "-1"; return 0; }
+  printf '%s\n' "$out" | grep -c "PulseBar KeepAwake" || true
+}
+
 HOST_PID=$(find_host_pid || true)
 if [ -z "$HOST_PID" ]; then
   open -g "$APP_PATH"
@@ -153,9 +159,18 @@ while [ "$(date +%s)" -lt "$END_TS" ]; do
   RSS_MB=$(awk -v k="${RSS_KB:-0}" 'BEGIN { printf "%.1f", k / 1024.0 }')
   FP_MB=$(read_footprint_mb "$HOST_PID")
   FDS=$(read_fd_count "$HOST_PID")
-  AWAKE=$(pmset -g assertions 2>/dev/null | grep -c "PulseBar KeepAwake" || true)
+  AWAKE=$(read_awake_assertions)
 
   printf "%-10s %-7s %-8s %-10s %-8s %-6s %-10s\n" "$(date +%H:%M:%S)" "$WORKERS" "${INTERVAL_CPU}%" "${RSS_MB}MB" "${FP_MB:-ERR}MB" "$FDS" "$AWAKE"
+
+  if [ "$AWAKE" -lt 0 ]; then
+    echo "FAIL: pmset assertions probe failed (fail-closed)" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+  if [ "$SOAK_PROFILE" = "cycle" ] && [ "$CYCLE" -eq 1 ] && [ "$WORKERS" -lt 1 ]; then
+    echo "FAIL: cycle profile did not observe a UI worker spawning on panel open" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
 
   if [ -z "${FP_MB:-}" ]; then
     echo "FAIL: footprint probe returned empty output (fail-closed)" >&2
@@ -188,20 +203,41 @@ done
 echo "==> Post-soak settle (waiting 18s for worker auto-exit)..."
 sleep 18
 
+if [ "$SOAK_PROFILE" = "cycle" ]; then
+  echo "==> Exercising KeepAwake assertion create -> release roundtrip..."
+  defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "start-auto:30:soak"
+  "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
+  sleep 1
+  ACTIVE_AWAKE=$(read_awake_assertions)
+  if [ "$ACTIVE_AWAKE" -lt 1 ]; then
+    echo "FAIL: KeepAwake roundtrip expected >=1 active assertion, got $ACTIVE_AWAKE" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+  defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "stop"
+  "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
+  sleep 1
+fi
+
 FINAL_WORKERS=$(count_worker_pids)
 FINAL_RSS_KB=$(ps -o rss= -p "$HOST_PID" | tr -d ' ')
 RSS_DRIFT_MB=$(awk -v a="${BASE_RSS_KB:-0}" -v b="${FINAL_RSS_KB:-0}" 'BEGIN { printf "%.1f", (b - a) / 1024.0 }')
 FINAL_FDS=$(read_fd_count "$HOST_PID")
 FD_DRIFT=$(( FINAL_FDS - BASE_FDS ))
 FINAL_FP_MB=$(read_footprint_mb "$HOST_PID")
-FINAL_AWAKE=$(pmset -g assertions 2>/dev/null | grep -c "PulseBar KeepAwake" || true)
+FINAL_AWAKE=$(read_awake_assertions)
 # Count non-worker direct children (workers are checked separately via FINAL_WORKERS)
 NON_WORKER_CHILDREN=$(ps -axo ppid=,args= | awk -v hp="$HOST_PID" -v bin="$BIN" '$1 == hp && !($2 == bin && $3 ~ /^--ui-/) { c++ } END { print c + 0 }')
 
 echo "Summary: host_pid=$HOST_PID final_workers=$FINAL_WORKERS fp=${FINAL_FP_MB:-ERR}MB rss_drift=${RSS_DRIFT_MB}MB fd_drift=$FD_DRIFT awake_assertions=$FINAL_AWAKE child_procs=$NON_WORKER_CHILDREN"
 
 [ "$FINAL_WORKERS" -ne 0 ] && { echo "FAIL: Expected 0 UI workers after idle settle, found $FINAL_WORKERS" >&2; FAILURES=$((FAILURES + 1)); }
-[ "$FINAL_AWAKE" -ne 0 ] && { echo "FAIL: Expected 0 leaked KeepAwake assertions, found $FINAL_AWAKE" >&2; FAILURES=$((FAILURES + 1)); }
+if [ "$FINAL_AWAKE" -lt 0 ]; then
+  echo "FAIL: Final pmset assertions probe failed (fail-closed)" >&2
+  FAILURES=$((FAILURES + 1))
+elif [ "$FINAL_AWAKE" -ne 0 ]; then
+  echo "FAIL: Expected 0 leaked KeepAwake assertions, found $FINAL_AWAKE" >&2
+  FAILURES=$((FAILURES + 1))
+fi
 [ "$NON_WORKER_CHILDREN" -ne 0 ] && { echo "FAIL: Expected 0 lingering child processes under host, found $NON_WORKER_CHILDREN" >&2; FAILURES=$((FAILURES + 1)); }
 if [ -z "${FINAL_FP_MB:-}" ]; then
   echo "FAIL: Final footprint probe returned empty output" >&2

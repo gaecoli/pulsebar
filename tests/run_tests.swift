@@ -193,8 +193,23 @@ enum PulseBarTestRunner {
         let egressSvc = EgressGeoService(cachePath: egressCache)
         let prevDisable = UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey)
         UserDefaults.standard.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
-        let snapCached = egressSvc.collectSnapshot(force: false)
-        expect(snapCached.aiExitTZ?.ip == "1.2.3.4", "EgressGeoService loads persisted 0600 disk cache without network")
+        let concurrentGroup = DispatchGroup()
+        let concurrentLock = NSLock()
+        var concurrentMatches = 0
+        for _ in 0..<8 {
+            concurrentGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let s = egressSvc.collectSnapshot(force: false)
+                if s.aiExitTZ?.ip == "1.2.3.4" {
+                    concurrentLock.lock()
+                    concurrentMatches += 1
+                    concurrentLock.unlock()
+                }
+                concurrentGroup.leave()
+            }
+        }
+        _ = concurrentGroup.wait(timeout: .now() + 3.0)
+        expect(concurrentMatches == 8, "EgressGeoService cold-start concurrent disk load returns cached IP to all 8 callers (got \(concurrentMatches)/8)")
         UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
         let snapDisabled = egressSvc.collectSnapshot(force: true)
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")

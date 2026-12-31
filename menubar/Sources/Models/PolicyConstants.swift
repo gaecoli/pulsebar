@@ -47,7 +47,7 @@ enum PulseBarPolicy {
     static let quotaProcessTimeoutSec: TimeInterval = 10.0
     static let egressCacheTTLSec: TimeInterval = 300.0
     static let egressForceCooldownSec: TimeInterval = 10.0
-    static let egressSingleFlightWaitSec: TimeInterval = 8.0
+    static let egressSingleFlightWaitSec: TimeInterval = 14.0
     static let egressProbeTimeoutSec: TimeInterval = 3.0
     static let egressIPTimeoutSec: TimeInterval = 2.0
     static let disableEgressProbeKey = "PulseBarDisableEgressProbe"
