@@ -297,6 +297,10 @@ final class MonitorStore {
                     self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: self.summary?.quotas == nil)
                 }
             }
+            bgQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self, self.visiblePanels > 0 else { return }
+                self.refreshInstalledAppsAsync()
+            }
             if Date().timeIntervalSince(lastUpdateCheck) >= autoUpdateCheckInterval {
                 bgQueue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
                     guard let self, self.visiblePanels > 0 else { return }

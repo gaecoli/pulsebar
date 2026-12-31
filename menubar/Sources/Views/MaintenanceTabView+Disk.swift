@@ -148,7 +148,6 @@ extension PopoverView {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 10)
                 } else if let rep, !rep.entries.isEmpty {
-                    LocalHoverHost { hoveredDiskEntryID, setHoveredDisk in
                     let denom = max(Double(rep.totalBytes), 1.0)
                     let segPalette: [Color] = [
                         DS.Palette.accent,
@@ -186,12 +185,11 @@ extension PopoverView {
                                                 }
                                             }
                                             .onHover { inside in
-                                                let next: String? = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
-                                                if hoveredDiskEntryID != next { setHoveredDisk(next) }
+                                                hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
                                             }
                                             .onTapGesture {
                                                 if item.isDirectory {
-                                                    setHoveredDisk(nil)
+                                                    hoveredDiskEntryID = nil
                                                     store.scanDiskSpace(path: item.path)
                                                 }
                                             }
@@ -221,7 +219,7 @@ extension PopoverView {
                                     let pctInt = Int(round((Double(item.bytes) / denom) * 100))
                                     Button {
                                         if item.isDirectory {
-                                            setHoveredDisk(nil)
+                                            hoveredDiskEntryID = nil
                                             store.scanDiskSpace(path: item.path)
                                         }
                                     } label: {
@@ -240,8 +238,7 @@ extension PopoverView {
                                     }
                                     .buttonStyle(.plain)
                                     .onHover { inside in
-                                        let next: String? = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
-                                        if hoveredDiskEntryID != next { setHoveredDisk(next) }
+                                        hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
                                     }
                                 }
                                 Spacer(minLength: 0)
@@ -346,12 +343,15 @@ extension PopoverView {
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .onHover { inside in
-                                let next: String? = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
-                                if hoveredDiskEntryID != next { setHoveredDisk(next) }
+                                if inside {
+                                    hoveredDiskEntryID = item.id
+                                } else if hoveredDiskEntryID == item.id {
+                                    hoveredDiskEntryID = nil
+                                }
                             }
                             .onTapGesture {
                                 if item.isDirectory {
-                                    setHoveredDisk(nil)
+                                    hoveredDiskEntryID = nil
                                     store.scanDiskSpace(path: item.path)
                                 }
                             }
@@ -375,7 +375,6 @@ extension PopoverView {
                                 }
                             }
                         }
-                    }
                     }
                 } else {
                     maintenanceCheckRow(ok: true, label: L("当前目录为空", "Empty folder"), detail: L("无子目录或 ≥16 KB 的文件", "No subfolders or files ≥16 KB"))

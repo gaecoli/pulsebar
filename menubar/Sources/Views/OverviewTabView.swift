@@ -382,73 +382,74 @@ extension PopoverView {
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 2)
                     } else {
-                        LocalHoverHost { hoveredProcID, setHoveredProc in
-                            ForEach(displayProcs) { p in
-                                let isHov = hoveredProcID == p.id
-                                let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
-                                HStack(spacing: 4) {
-                                    Text(p.name).font(.system(size: 11)).lineLimit(1)
-                                    Spacer()
-                                    Text(String(format: "%.1f%%", p.cpuPct))
-                                        .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular))
-                                        .monospacedDigit()
-                                        .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
+                        ForEach(displayProcs) { p in
+                            let isHov = hoveredProcID == p.id
+                            let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
+                            HStack(spacing: 4) {
+                                Text(p.name).font(.system(size: 11)).lineLimit(1)
+                                Spacer()
+                                Text(String(format: "%.1f%%", p.cpuPct))
+                                    .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular))
+                                    .monospacedDigit()
+                                    .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
+                                    .frame(width: 52, alignment: .trailing)
+                                if isHov {
+                                    if isProt {
+                                        Label(L("保护", "Guard"), systemImage: "lock.fill")
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 52, alignment: .trailing)
+                                    } else if let pid = p.pid {
+                                        Button {
+                                            store.stopProcess(pid: pid, name: p.name)
+                                        } label: {
+                                            Text(L("停止", "Stop"))
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color.red.opacity(0.85), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                         .frame(width: 52, alignment: .trailing)
-                                    if isHov {
-                                        if isProt {
-                                            Label(L("保护", "Guard"), systemImage: "lock.fill")
-                                                .font(.system(size: 9, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 52, alignment: .trailing)
-                                        } else if let pid = p.pid {
-                                            Button {
-                                                store.stopProcess(pid: pid, name: p.name)
-                                            } label: {
-                                                Text(L("停止", "Stop"))
-                                                    .font(.system(size: 9.5, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 1.5)
-                                                    .background(Color.red.opacity(0.85), in: Capsule())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .frame(width: 52, alignment: .trailing)
-                                        }
-                                    } else {
-                                        Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
-                                            .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
-                                            .monospacedDigit()
-                                            .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
-                                            .frame(width: 52, alignment: .trailing)
                                     }
+                                } else {
+                                    Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
+                                        .monospacedDigit()
+                                        .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
+                                        .frame(width: 52, alignment: .trailing)
                                 }
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    let next: String? = inside ? p.id : (hoveredProcID == p.id ? nil : hoveredProcID)
-                                    if hoveredProcID != next { setHoveredProc(next) }
+                            }
+                            .contentShape(Rectangle())
+                            .onHover { inside in
+                                if inside {
+                                    hoveredProcID = p.id
+                                } else if hoveredProcID == p.id {
+                                    hoveredProcID = nil
                                 }
-                                .contextMenu {
-                                    if let pid = p.pid {
-                                        Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
+                            }
+                            .contextMenu {
+                                if let pid = p.pid {
+                                    Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString("\(pid)", forType: .string)
+                                        store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
+                                    }
+                                    if let path = MachMetricsService.processPath(pid: pid) {
+                                        Button(L("显示在访达", "Reveal in Finder")) {
+                                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                        }
+                                        Button(L("复制路径", "Copy Path")) {
                                             NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString("\(pid)", forType: .string)
-                                            store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
+                                            NSPasteboard.general.setString(path, forType: .string)
+                                            store.showToast(L("已复制进程路径", "Copied path"))
                                         }
-                                        if let path = MachMetricsService.processPath(pid: pid) {
-                                            Button(L("显示在访达", "Reveal in Finder")) {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                            }
-                                            Button(L("复制路径", "Copy Path")) {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.setString(path, forType: .string)
-                                                store.showToast(L("已复制进程路径", "Copied path"))
-                                            }
-                                        }
-                                        if !isProt {
-                                            Divider()
-                                            Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
-                                                store.stopProcess(pid: pid, name: p.name)
-                                            }
+                                    }
+                                    if !isProt {
+                                        Divider()
+                                        Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
+                                            store.stopProcess(pid: pid, name: p.name)
                                         }
                                     }
                                 }
