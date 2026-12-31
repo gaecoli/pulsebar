@@ -668,6 +668,7 @@ private struct LiveNetworkCard: View {
                 Text(L("网络", "Network"))
                     .font(DS.Typography.sectionTitle)
                     .lineLimit(1)
+                    .fixedSize()
                 if let netInfo = store.localNetInfo {
                     Button {
                         NSPasteboard.general.clearContents()
@@ -681,6 +682,7 @@ private struct LiveNetworkCard: View {
                             .padding(.vertical, 1.5)
                             .background(DS.Palette.accent.opacity(0.10), in: Capsule())
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
@@ -704,6 +706,7 @@ private struct LiveNetworkCard: View {
                                 .padding(.vertical, 1.5)
                                 .background(DS.Palette.success.opacity(0.10), in: Capsule())
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .buttonStyle(.plain)
                         .help(regionText.isEmpty
@@ -720,16 +723,34 @@ private struct LiveNetworkCard: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background(DS.Palette.surfaceSubtle, in: Capsule())
+                    .fixedSize()
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 10) {
-                    Label(fmtSpeed(store.nativeNetRxKBps), systemImage: "arrow.down")
-                        .foregroundStyle(DS.Palette.success)
-                    Label(fmtSpeed(store.nativeNetTxKBps), systemImage: "arrow.up")
-                        .foregroundStyle(DS.Palette.accent)
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(fmtSpeed(store.nativeNetRxKBps))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .foregroundStyle(DS.Palette.success)
+                    .frame(minWidth: 66, alignment: .trailing)
+
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(fmtSpeed(store.nativeNetTxKBps))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .foregroundStyle(DS.Palette.accent)
+                    .frame(minWidth: 66, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold))
                 .monospacedDigit()
+                .fixedSize()
+                .layoutPriority(1)
             }
             .transaction { $0.animation = nil }
         }
