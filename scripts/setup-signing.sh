@@ -24,6 +24,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -Fq "\"$CERT_NAME\""; then
+  echo "==> Found existing '${CERT_NAME}' certificate in Keychain; requesting Code Signing trust..."
+  security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN" > "$TMP_DIR/cert.pem"
+  security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP_DIR/cert.pem"
+  security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "\"$CERT_NAME\""
+  echo "Done! Future 'make install-menubar' builds will automatically sign with '${CERT_NAME}'."
+  exit 0
+fi
+
 cat > "$TMP_DIR/cert.cnf" <<EOF
 [ req ]
 default_bits       = 2048
