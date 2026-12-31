@@ -376,7 +376,6 @@ extension PopoverView {
                             }
                         }
                     }
-                    .animation(.easeOut(duration: 0.14), value: curPath)
                 } else {
                     maintenanceCheckRow(ok: true, label: L("当前目录为空", "Empty folder"), detail: L("无子目录或 ≥16 KB 的文件", "No subfolders or files ≥16 KB"))
                 }

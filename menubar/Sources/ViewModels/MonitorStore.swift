@@ -404,14 +404,19 @@ final class MonitorStore {
             guard let self else { return }
             var badgeDirty = false
 
-            if let c = cpu, self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - c) >= 0.4 {
-                self.nativeCPUUsedPct = c
-                badgeDirty = true
+            if let c = cpu {
+                let smoothed = self.nativeCPUUsedPct.map { $0 * 0.65 + c * 0.35 } ?? c
+                if self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - smoothed) >= 0.8 {
+                    self.nativeCPUUsedPct = smoothed
+                    badgeDirty = true
+                }
             }
             if let m = mem {
-                if self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - m.usedPct) >= 0.3 {
-                    self.nativeMemUsedPct = m.usedPct
-                    self.nativeMemUsedGB = m.usedGB
+                let smoothedMem = self.nativeMemUsedPct.map { $0 * 0.70 + m.usedPct * 0.30 } ?? m.usedPct
+                let smoothedGB = self.nativeMemUsedGB.map { $0 * 0.70 + m.usedGB * 0.30 } ?? m.usedGB
+                if self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - smoothedMem) >= 0.5 {
+                    self.nativeMemUsedPct = smoothedMem
+                    self.nativeMemUsedGB = smoothedGB
                     badgeDirty = true
                 }
             }
@@ -449,11 +454,13 @@ final class MonitorStore {
                     )
                 }
             }
-            let rxChanged = abs(self.nativeNetRxKBps - net.rxKBps) >= 0.2 || (net.rxKBps < 0.05 && self.nativeNetRxKBps > 0)
-            let txChanged = abs(self.nativeNetTxKBps - net.txKBps) >= 0.2 || (net.txKBps < 0.05 && self.nativeNetTxKBps > 0)
+            let rxVal = net.rxKBps < 0.05 ? 0 : net.rxKBps
+            let txVal = net.txKBps < 0.05 ? 0 : net.txKBps
+            let rxChanged = abs(self.nativeNetRxKBps - rxVal) >= 0.5 || (rxVal == 0 && self.nativeNetRxKBps > 0)
+            let txChanged = abs(self.nativeNetTxKBps - txVal) >= 0.5 || (txVal == 0 && self.nativeNetTxKBps > 0)
             if rxChanged || txChanged {
-                self.nativeNetRxKBps = net.rxKBps < 0.05 ? 0 : net.rxKBps
-                self.nativeNetTxKBps = net.txKBps < 0.05 ? 0 : net.txKBps
+                self.nativeNetRxKBps = rxVal
+                self.nativeNetTxKBps = txVal
                 if self.menuBarMetricsActive { badgeDirty = true }
             }
 

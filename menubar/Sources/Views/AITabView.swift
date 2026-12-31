@@ -7,7 +7,7 @@ extension PopoverView {
         HStack(spacing: 3) {
             ForEach(TokenRange.allCases, id: \.self) { r in
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) { range = r }
+                    range = r
                 } label: {
                     Text(r.title)
                         .font(.system(size: 11, weight: range == r ? .semibold : .medium))
@@ -16,8 +16,8 @@ extension PopoverView {
                         .background {
                             if range == r {
                                 Capsule()
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
-                                    .shadow(color: Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
+                                    .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                             }
                         }
                         .foregroundStyle(range == r ? .primary : .secondary)

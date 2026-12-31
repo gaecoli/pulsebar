@@ -57,7 +57,6 @@ struct LiquidGlassCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
                     .strokeBorder(DS.Palette.cardBorder, lineWidth: 0.5)
             )
-            .shadow(color: DS.Palette.cardShadow, radius: 4, x: 0, y: 1.5)
     }
 }
 
