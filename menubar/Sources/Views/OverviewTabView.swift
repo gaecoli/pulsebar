@@ -301,160 +301,7 @@ extension PopoverView {
 
             quickActionsCard
 
-            LiquidGlassCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !store.activeAgents.isEmpty {
-                        HStack(spacing: 6) {
-                            Text("Agent")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(store.activeAgents, id: \.self) { ag in
-                                        HStack(spacing: 3.5) {
-                                            Circle().fill(DS.Palette.success).frame(width: 5, height: 5)
-                                            Text(ag)
-                                                .font(.system(size: 10, weight: .medium))
-                                                .lineLimit(1)
-                                        }
-                                        .fixedSize(horizontal: true, vertical: true)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2.5)
-                                        .background(Color.white.opacity(0.1), in: Capsule())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let displayProcs: [ProcInfo] = procSort == .mem ? store.topMemProcs : store.topCPUProcs
-                    if !store.activeAgents.isEmpty {
-                        Divider().opacity(0.2)
-                    }
-                    HStack(spacing: 4) {
-                        Text(L("高占用进程", "Top Processes"))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            procSort = .cpu
-                        } label: {
-                            HStack(spacing: 2.5) {
-                                Text("CPU")
-                                if procSort == .cpu {
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 7.5, weight: .bold))
-                                }
-                            }
-                            .font(.system(size: 9.5, weight: procSort == .cpu ? .bold : .medium))
-                            .foregroundStyle(procSort == .cpu ? DS.Palette.accent : Color.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(procSort == .cpu ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
-                            .frame(width: 52, alignment: .trailing)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            procSort = .mem
-                        } label: {
-                            HStack(spacing: 2.5) {
-                                Text(L("内存", "MEM"))
-                                if procSort == .mem {
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 7.5, weight: .bold))
-                                }
-                            }
-                            .font(.system(size: 9.5, weight: procSort == .mem ? .bold : .medium))
-                            .foregroundStyle(procSort == .mem ? DS.Palette.accent : Color.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(procSort == .mem ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
-                            .frame(width: 52, alignment: .trailing)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if displayProcs.isEmpty {
-                        compactLoadingRow(L("正在采集进程占用…", "Sampling top processes…"))
-                    } else {
-                        ForEach(displayProcs) { p in
-                            let isHov = hoveredProcID == p.id
-                            let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
-                            HStack(spacing: 4) {
-                                Text(p.name).font(.system(size: 11)).lineLimit(1)
-                                Spacer()
-                                Text(String(format: "%.1f%%", p.cpuPct))
-                                    .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular))
-                                    .monospacedDigit()
-                                    .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
-                                    .frame(width: 52, alignment: .trailing)
-                                if isHov {
-                                    if isProt {
-                                        Label(L("保护", "Guard"), systemImage: "lock.fill")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 52, alignment: .trailing)
-                                    } else if let pid = p.pid {
-                                        Button {
-                                            store.stopProcess(pid: pid, name: p.name)
-                                        } label: {
-                                            Text(L("停止", "Stop"))
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 1.5)
-                                                .background(Color.red.opacity(0.85), in: Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .frame(width: 52, alignment: .trailing)
-                                    }
-                                } else {
-                                    Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
-                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
-                                        .monospacedDigit()
-                                        .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
-                                        .frame(width: 52, alignment: .trailing)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                            .onHover { inside in
-                                if inside {
-                                    hoveredProcID = p.id
-                                } else if hoveredProcID == p.id {
-                                    hoveredProcID = nil
-                                }
-                            }
-                            .contextMenu {
-                                if let pid = p.pid {
-                                    Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString("\(pid)", forType: .string)
-                                        store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
-                                    }
-                                    if let path = MachMetricsService.processPath(pid: pid) {
-                                        Button(L("显示在访达", "Reveal in Finder")) {
-                                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                        }
-                                        Button(L("复制路径", "Copy Path")) {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(path, forType: .string)
-                                            store.showToast(L("已复制进程路径", "Copied path"))
-                                        }
-                                    }
-                                    if !isProt {
-                                        Divider()
-                                        Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
-                                            store.stopProcess(pid: pid, name: p.name)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            TopProcessesCard(store: store)
         }
     }
 
@@ -612,15 +459,7 @@ extension PopoverView {
     }
 
     func compactLoadingRow(_ message: String) -> some View {
-        HStack(spacing: 7) {
-            ProgressView()
-                .controlSize(.mini)
-            Text(message)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 6)
+        CompactLoadingRow(message: message)
     }
 
     func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -638,6 +477,184 @@ extension PopoverView {
         .buttonStyle(.plain)
     }
 
+}
+
+// Shared lightweight native loading row (zero custom animations / zero GPU cost)
+struct CompactLoadingRow: View {
+    let message: String
+    var body: some View {
+        HStack(spacing: 7) {
+            ProgressView()
+                .controlSize(.mini)
+            Text(message)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+// Isolated Top Processes card: owns local hover & sort @State so rapid vertical mouse scrubbing NEVER re-evaluates PopoverView or rings!
+private struct TopProcessesCard: View {
+    let store: MonitorStore
+    @State private var procSort: ProcSort = .cpu
+    @State private var hoveredProcID: String?
+
+    var body: some View {
+        LiquidGlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                if !store.activeAgents.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("Agent")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(store.activeAgents, id: \.self) { ag in
+                                    HStack(spacing: 3.5) {
+                                        Circle().fill(DS.Palette.success).frame(width: 5, height: 5)
+                                        Text(ag)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.white.opacity(0.1), in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                    Divider().opacity(0.2)
+                }
+                let displayProcs: [ProcInfo] = procSort == .mem ? store.topMemProcs : store.topCPUProcs
+                HStack(spacing: 4) {
+                    Text(L("高占用进程", "Top Processes"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        procSort = .cpu
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text("CPU")
+                            if procSort == .cpu {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 7.5, weight: .bold))
+                            }
+                        }
+                        .font(.system(size: 9.5, weight: procSort == .cpu ? .bold : .medium))
+                        .foregroundStyle(procSort == .cpu ? DS.Palette.accent : Color.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(procSort == .cpu ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
+                        .frame(width: 52, alignment: .trailing)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        procSort = .mem
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text(L("内存", "MEM"))
+                            if procSort == .mem {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 7.5, weight: .bold))
+                            }
+                        }
+                        .font(.system(size: 9.5, weight: procSort == .mem ? .bold : .medium))
+                        .foregroundStyle(procSort == .mem ? DS.Palette.accent : Color.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(procSort == .mem ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
+                        .frame(width: 52, alignment: .trailing)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if displayProcs.isEmpty {
+                    CompactLoadingRow(message: L("正在采集进程占用…", "Sampling top processes…"))
+                } else {
+                    ForEach(displayProcs) { p in
+                        let isHov = hoveredProcID == p.id
+                        let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
+                        HStack(spacing: 4) {
+                            Text(p.name).font(.system(size: 11)).lineLimit(1)
+                            Spacer()
+                            Text(String(format: "%.1f%%", p.cpuPct))
+                                .font(.system(size: 11, weight: procSort == .cpu ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(procSort == .cpu ? Color.primary : Color.secondary)
+                                .frame(width: 52, alignment: .trailing)
+                            if isHov {
+                                if isProt {
+                                    Label(L("保护", "Guard"), systemImage: "lock.fill")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 52, alignment: .trailing)
+                                } else if let pid = p.pid {
+                                    Button {
+                                        store.stopProcess(pid: pid, name: p.name)
+                                    } label: {
+                                        Text(L("停止", "Stop"))
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.red.opacity(0.85), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .frame(width: 52, alignment: .trailing)
+                                }
+                            } else {
+                                Text(p.memMB >= 1024 ? String(format: "%.1fG", p.memMB / 1024.0) : String(format: "%.0fM", p.memMB))
+                                    .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
+                                    .monospacedDigit()
+                                    .foregroundStyle(procSort == .mem ? Color.primary : Color.secondary)
+                                    .frame(width: 52, alignment: .trailing)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside {
+                                hoveredProcID = p.id
+                            } else if hoveredProcID == p.id {
+                                hoveredProcID = nil
+                            }
+                        }
+                        .contextMenu {
+                            if let pid = p.pid {
+                                Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString("\(pid)", forType: .string)
+                                    store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
+                                }
+                                if let path = MachMetricsService.processPath(pid: pid) {
+                                    Button(L("显示在访达", "Reveal in Finder")) {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                    }
+                                    Button(L("复制路径", "Copy Path")) {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(path, forType: .string)
+                                        store.showToast(L("已复制进程路径", "Copied path"))
+                                    }
+                                }
+                                if !isProt {
+                                    Divider()
+                                    Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
+                                        store.stopProcess(pid: pid, name: p.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Compact single-row Network bar: current Rx/Tx speed + clickable LAN & WAN IP chips (zero GeometryReader / Bezier / hover overhead!).
