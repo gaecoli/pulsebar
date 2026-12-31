@@ -763,6 +763,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.maxSize = NSSize(width: min(1240, sf.width - 24), height: min(980, sf.height - 32))
         p.onDismiss = { [weak self] in self?.hidePanel() }
         p.contentViewController = vc
+        // Set explicit content size AFTER assigning contentViewController (AppKit otherwise shrinks NSPanel to NSHostingView's minWidth/minHeight!)
+        p.setContentSize(NSSize(width: panelW, height: panelH))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true

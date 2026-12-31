@@ -151,7 +151,14 @@ struct PopoverView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(minWidth: DS.Size.panelMinWidth, maxWidth: .infinity, minHeight: DS.Size.panelMinHeight, maxHeight: .infinity)
+        .frame(
+            minWidth: DS.Size.panelMinWidth,
+            idealWidth: DS.Size.panelWidth,
+            maxWidth: .infinity,
+            minHeight: DS.Size.panelMinHeight,
+            idealHeight: DS.Size.panelHeight,
+            maxHeight: .infinity
+        )
         // Perimeter edge drag handles (top/bottom/left/right margins only; zero hit-test overlap with main content)
         .overlay(alignment: .top) { WindowDragArea().frame(height: 10) }
         .overlay(alignment: .bottom) { WindowDragArea().frame(height: 10) }
