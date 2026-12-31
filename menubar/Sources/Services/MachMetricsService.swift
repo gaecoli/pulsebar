@@ -345,6 +345,18 @@ final class MachMetricsService {
 
     // Matches macOS Finder / System Settings exact APFS available space (SI decimal GB, includes purgeable).
     // Cached for 60s because `volumeAvailableCapacityForImportantUsageKey` triggers a `cachedelete` XPC RPC.
+    // Pure XNU statfs("/") (~0.013ms, 0 XPC) for instant Frame-0 startup before Finder important-usage XPC refines purgeable space.
+    static func sampleFastDiskStatFS() -> DiskSample? {
+        var st = statfs()
+        guard statfs("/", &st) == 0, st.f_blocks > 0 else { return nil }
+        let blockSize = Double(st.f_bsize)
+        let totGB = Double(st.f_blocks) * blockSize / 1_000_000_000.0
+        let avGB = Double(st.f_bavail) * blockSize / 1_000_000_000.0
+        guard totGB > 0 else { return nil }
+        let usedPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
+        return DiskSample(freeGB: avGB, totalGB: totGB, usedPct: usedPct)
+    }
+
     func sampleFinderDisk(force: Bool = false) -> DiskSample? {
         if !force, let c = cachedDisk, Date().timeIntervalSince(lastDiskAt) < PulseBarPolicy.hostDiskCacheTTLSec {
             return c

@@ -94,6 +94,12 @@ enum MenuBarFinderService {
         return listRunningMenuBarApps()
     }
 
+    private static let excludedSystemNames: Set<String> = [
+        "ControlCenter", "SystemUIServer", "Window Server",
+        "MenuBarAgent", "TextInputMenuAgent", "Siri", "Spotlight",
+        "NotificationCenter", "WiFiAgent", "AirPlayUIAgent"
+    ]
+
     private static func listViaAccessibility(
         screenMinX: CGFloat,
         screenMaxX: CGFloat,
@@ -101,12 +107,14 @@ enum MenuBarFinderService {
         notchMaxX: CGFloat?
     ) -> [MenuBarItemInfo] {
         var items: [MenuBarItemInfo] = []
+        var seenKey = Set<String>()
         let selfPID = getpid()
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
             if pid == selfPID { continue }
+            if let bid = app.bundleIdentifier, bid.hasPrefix("com.apple.") { continue }
             guard let name = app.localizedName, !name.isEmpty else { continue }
-            if name == "ControlCenter" || name == "SystemUIServer" || name == "Window Server" { continue }
+            if excludedSystemNames.contains(name) { continue }
 
             let axApp = AXUIElementCreateApplication(pid)
             var extrasRef: CFTypeRef?
@@ -133,9 +141,16 @@ enum MenuBarFinderService {
                 // Skip zero-sized / unmounted status items
                 if sz.width <= 1 || sz.height <= 1 { continue }
 
-                let title = (titleRef as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let rawTitle = (titleRef as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (descRef as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? ""
+                // Avoid redundant subtitle when AXTitle/AXDescription repeats the app name
+                let title = rawTitle.caseInsensitiveCompare(name) == .orderedSame ? "" : rawTitle
+
+                // Deduplicate identical app items at overlapping x positions (e.g. multi-element status wrappers)
+                let dedupKey = "\(pid)|\(Int(round(pt.x / 4.0)))|\(title.lowercased())"
+                guard seenKey.insert(dedupKey).inserted else { continue }
+
                 let hiddenByBar = (pt.x + sz.width) <= screenMinX + 2 || pt.y < -4
                 let behind: Bool = {
                     if hiddenByBar || pt.x >= screenMaxX { return false }
