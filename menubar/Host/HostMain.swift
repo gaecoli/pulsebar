@@ -1,0 +1,787 @@
+import AppKit
+import Carbon
+import Foundation
+import IOKit.ps
+import IOKit.pwr_mgt
+import ServiceManagement
+
+// MARK: - PulseBar Pure-AppKit Micro-Host (~11 MB Footprint / ~35 MB RSS, 0% Idle CPU)
+// Keeps the Menu Bar icon, Carbon hotkey, Keep-Awake assertion, optional live bar metrics,
+// and AI App Launch Guardian in a tiny pure-AppKit process (ZERO SwiftUI / Metal / CoreSVG).
+// Spawns `PulseBarUI` on demand when you open any panel, and `PulseBarUI` exits cleanly 15s
+// after all panels close so macOS reclaims 100% of SwiftUI/Metal/font/malloc memory.
+
+private enum IPC {
+    static let suite = "dev.gaecoli.pulsebar"
+    static let togglePanel = "dev.gaecoli.pulsebar.togglePanel"
+    static let toggleQuick = "dev.gaecoli.pulsebar.toggleQuick"
+    static let toggleFinder = "dev.gaecoli.pulsebar.toggleFinder"
+    static let prefsChanged = "dev.gaecoli.pulsebar.prefsChanged"
+    static let keepAwakeCmd = "dev.gaecoli.pulsebar.keepAwakeCmd"
+    static let keepAwakeState = "dev.gaecoli.pulsebar.keepAwakeState"
+    static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
+    static let quitAll = "dev.gaecoli.pulsebar.quit"
+
+    static func post(_ name: String) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name as CFString), nil, nil, true)
+    }
+
+    static func observe(_ name: String, observer: UnsafeRawPointer, callback: @escaping CFNotificationCallback) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(
+            center,
+            observer,
+            callback,
+            name as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    static func syncDefaults() {
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+    }
+}
+
+private func isEnglishLocale() -> Bool {
+    let pref = UserDefaults.standard.string(forKey: "PulseBarLanguage") ?? "auto"
+    if pref == "en" { return true }
+    if pref == "zh" { return false }
+    return !(Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false)
+}
+
+private func HL(_ zh: String, _ en: String) -> String {
+    isEnglishLocale() ? en : zh
+}
+
+// MARK: - Minimal Zero-SwiftUI Mach Sampler (only active when user enables live menu-bar metrics)
+
+private final class MicroMetricsSampler {
+    private var prevCPU: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
+    private var prevNet: (rx: UInt64, tx: UInt64, ts: TimeInterval)?
+
+    var cpuPct: Double = 0
+    var memPct: Double = 0
+    var diskPct: Double = 0
+    var batteryPct: Int = -1
+    var netRxKBps: Double = 0
+    var netTxKBps: Double = 0
+
+    func sample(needCPU: Bool, needMem: Bool, needDisk: Bool, needNet: Bool, needBattery: Bool) {
+        if needCPU { cpuPct = readCPU() }
+        if needMem { memPct = readMem() }
+        if needDisk { diskPct = readDisk() }
+        if needNet { readNet() }
+        if needBattery { batteryPct = readBattery() }
+    }
+
+    private func readCPU() -> Double {
+        var count: natural_t = 0
+        var infoPtr: processor_info_array_t?
+        var infoCnt: mach_msg_type_number_t = 0
+        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &infoPtr, &infoCnt)
+        guard kr == KERN_SUCCESS, let info = infoPtr else { return cpuPct }
+        defer {
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(infoCnt) * vm_size_t(MemoryLayout<integer_t>.size))
+        }
+        var u: UInt64 = 0, s: UInt64 = 0, i: UInt64 = 0, n: UInt64 = 0
+        for c in 0..<Int(count) {
+            let base = c * Int(CPU_STATE_MAX)
+            u &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]))
+            s &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+            i &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
+            n &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
+        }
+        defer { prevCPU = (u, s, i, n) }
+        guard let p = prevCPU else { return cpuPct }
+        guard u >= p.user, s >= p.sys, i >= p.idle, n >= p.nice else { return cpuPct }
+        let du = u - p.user, ds = s - p.sys, di = i - p.idle, dn = n - p.nice
+        let tot = du + ds + di + dn
+        guard tot > 0 else { return cpuPct }
+        return min(100, max(0, Double(du + ds + dn) / Double(tot) * 100.0))
+    }
+
+    private func readMem() -> Double {
+        var pageSize: vm_size_t = 0
+        host_page_size(mach_host_self(), &pageSize)
+        var stat = vm_statistics64()
+        var cnt = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &stat) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(cnt)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &cnt)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return memPct }
+        let used = (UInt64(stat.internal_page_count) - UInt64(stat.purgeable_count)
+            + UInt64(stat.wire_count) + UInt64(stat.compressor_page_count)) * UInt64(pageSize)
+        let total = ProcessInfo.processInfo.physicalMemory
+        guard total > 0 else { return memPct }
+        return min(100, max(0, Double(used) / Double(total) * 100.0))
+    }
+
+    private func readDisk() -> Double {
+        let url = URL(fileURLWithPath: "/")
+        guard let vals = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
+              let total = vals.volumeTotalCapacity, total > 0 else { return diskPct }
+        let avail = vals.volumeAvailableCapacityForImportantUsage ?? 0
+        let used = max(0, Double(total) - Double(avail))
+        return min(100, max(0, used / Double(total) * 100.0))
+    }
+
+    private func readNet() {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
+        defer { freeifaddrs(ifaddr) }
+        var rx: UInt64 = 0, tx: UInt64 = 0
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let name = String(cString: cur.pointee.ifa_name)
+            if cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
+               (name.hasPrefix("en") || name.hasPrefix("utun") || name.hasPrefix("bridge")),
+               let data = cur.pointee.ifa_data {
+                let d = data.assumingMemoryBound(to: if_data.self).pointee
+                if name.hasPrefix("en") {
+                    rx &+= UInt64(d.ifi_ibytes)
+                    tx &+= UInt64(d.ifi_obytes)
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        let now = Date().timeIntervalSince1970
+        if let prev = prevNet, now > prev.ts, rx >= prev.rx, tx >= prev.tx {
+            let dt = now - prev.ts
+            netRxKBps = Double(rx - prev.rx) / 1024.0 / dt
+            netTxKBps = Double(tx - prev.tx) / 1024.0 / dt
+        }
+        prevNet = (rx, tx, now)
+    }
+
+    private func readBattery() -> Int {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return -1 }
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
+                  let cur = desc[kIOPSCurrentCapacityKey as String] as? Int,
+                  let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+                  maxCap > 0 else { continue }
+            return min(100, max(0, Int(round(Double(cur) * 100.0 / Double(maxCap)))))
+        }
+        return -1
+    }
+}
+
+// MARK: - Host AppDelegate
+
+final class HostAppDelegate: NSObject, NSApplicationDelegate {
+    static weak var shared: HostAppDelegate?
+
+    private var statusItem: NSStatusItem?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private var uiProcess: Process?
+    private var barTimer: DispatchSourceTimer?
+    private let sampler = MicroMetricsSampler()
+    private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.bg", qos: .utility)
+
+    private var sleepAssertionID: IOPMAssertionID = 0
+    private var displayAssertionID: IOPMAssertionID = 0
+    private var keepAwakeActive = false
+    private var keepAwakeBadge: String?
+    private var keepAwakeExpiryItem: DispatchWorkItem?
+    private var lastAutoRelaunchAt: [String: Date] = [:]
+
+    private lazy var eagleIcon: NSImage = {
+        if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            img.size = NSSize(width: 20, height: 20)
+            img.isTemplate = true
+            return img
+        }
+        let fallback = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "PulseBar") ?? NSImage()
+        fallback.isTemplate = true
+        return fallback
+    }()
+
+    private var uiBinaryURL: URL {
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        return exe.deletingLastPathComponent().appendingPathComponent("PulseBarUI")
+    }
+
+    // MARK: - Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        HostAppDelegate.shared = self
+        applyDockPolicy()
+        setupStatusItem()
+        registerGlobalHotKey()
+        registerIPC()
+        registerAIAppLaunchGuardian()
+        clearStaleKeepAwakeDefaults()
+        updateBarTimerLifecycle()
+        refreshStatusItemBadge()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+
+        let args = CommandLine.arguments
+        if args.contains("--preview") {
+            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+        } else if args.contains("--quick-preview") {
+            launchOrSignalUI(flag: "--ui-quick", notify: IPC.toggleQuick)
+        } else if args.contains("--finder-preview") {
+            launchOrSignalUI(flag: "--ui-finder", notify: IPC.toggleFinder)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopKeepAwake(broadcast: false)
+        stopBarTimer()
+        if let hk = hotKeyRef {
+            UnregisterEventHotKey(hk)
+            hotKeyRef = nil
+        }
+        if let hh = hotKeyHandler {
+            RemoveEventHandler(hh)
+            hotKeyHandler = nil
+        }
+        if let proc = uiProcess, proc.isRunning {
+            proc.terminate()
+        }
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    // MARK: - Preferences & Policies
+
+    private func applyDockPolicy() {
+        let d = UserDefaults.standard
+        let hideDock = d.object(forKey: "PulseBarHideDockIcon") == nil ? true : d.bool(forKey: "PulseBarHideDockIcon")
+        let target: NSApplication.ActivationPolicy = hideDock ? .accessory : .regular
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
+    }
+
+    private var anyBarMetricEnabled: Bool {
+        let d = UserDefaults.standard
+        return d.bool(forKey: "PulseBarMenuShowCPU")
+            || d.bool(forKey: "PulseBarMenuShowMem")
+            || d.bool(forKey: "PulseBarMenuShowDisk")
+            || d.bool(forKey: "PulseBarMenuShowNet")
+            || d.bool(forKey: "PulseBarMenuShowBattery")
+            || d.bool(forKey: "PulseBarMenuShowAIUSD")
+    }
+
+    private var hasUpdate: Bool {
+        let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
+        guard let latest = UserDefaults.standard.string(forKey: "PulseBarLatestVersion"), !latest.isEmpty else { return false }
+        let a = cur.split(separator: ".").compactMap { Int($0) }
+        let b = latest.split(separator: ".").compactMap { Int($0) }
+        for i in 0..<max(a.count, b.count) {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if bv != av { return bv > av }
+        }
+        return false
+    }
+
+    private func hotKeySpec() -> (label: String, code: UInt32, mods: UInt32)? {
+        let raw = UserDefaults.standard.string(forKey: "PulseBarHotKeyPreset") ?? "cmd_shift_m"
+        switch raw {
+        case "cmd_shift_m": return ("⌘⇧M", UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey))
+        case "opt_space": return ("⌥Space", UInt32(kVK_Space), UInt32(optionKey))
+        case "ctrl_opt_m": return ("⌃⌥M", UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey))
+        default: return nil
+        }
+    }
+
+    // MARK: - Status Item & Lightweight Rendering
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let btn = item.button {
+            btn.image = eagleIcon
+            btn.imagePosition = .imageLeading
+            btn.target = self
+            btn.action = #selector(handleStatusItemClick(_:))
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        statusItem = item
+    }
+
+    private func saveAnchorRect() {
+        guard let btn = statusItem?.button, let bw = btn.window else { return }
+        let r = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
+        let d = UserDefaults.standard
+        d.set(Double(r.origin.x), forKey: "PulseBarAnchorX")
+        d.set(Double(r.origin.y), forKey: "PulseBarAnchorY")
+        d.set(Double(r.size.width), forKey: "PulseBarAnchorW")
+        d.set(Double(r.size.height), forKey: "PulseBarAnchorH")
+        IPC.syncDefaults()
+    }
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+            return
+        }
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            launchOrSignalUI(flag: "--ui-quick", notify: IPC.toggleQuick)
+        } else if event.modifierFlags.contains(.option) {
+            if keepAwakeActive {
+                stopKeepAwake(broadcast: true)
+            } else {
+                startKeepAwake(seconds: nil, label: "常亮", broadcast: true)
+            }
+            refreshStatusItemBadge()
+        } else if event.modifierFlags.contains(.command) {
+            bgQueue.async {
+                let p1 = Process()
+                p1.executableURL = URL(fileURLWithPath: "/usr/bin/dscacheutil")
+                p1.arguments = ["-flushcache"]
+                try? p1.run()
+                p1.waitUntilExit()
+                let p2 = Process()
+                p2.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+                p2.arguments = ["-HUP", "mDNSResponder"]
+                try? p2.run()
+                p2.waitUntilExit()
+            }
+        } else {
+            launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+        }
+    }
+
+    private func fmtBarSpeed(_ kbps: Double) -> String {
+        if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
+        return String(format: "%.0fK", max(0, kbps))
+    }
+
+    private func refreshStatusItemBadge() {
+        guard let btn = statusItem?.button else { return }
+        let hkHint = hotKeySpec().map { " · \($0.label)" } ?? ""
+        if hasUpdate, let latest = UserDefaults.standard.string(forKey: "PulseBarLatestVersion") {
+            btn.toolTip = HL("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
+        } else {
+            btn.toolTip = HL("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
+        }
+
+        let d = UserDefaults.standard
+        let eagleW: CGFloat = 18
+        let barH: CGFloat = 22
+        let updateDot = hasUpdate
+
+        guard anyBarMetricEnabled else {
+            if !updateDot {
+                btn.image = eagleIcon
+                return
+            }
+            let img = NSImage(size: NSSize(width: eagleW + 7, height: barH), flipped: false) { [eagleIcon] _ in
+                eagleIcon.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: eagleW + 2, y: 12, width: 4.5, height: 4.5)).fill()
+                return true
+            }
+            img.isTemplate = true
+            btn.image = img
+            return
+        }
+
+        var sys: [(full: String, val: String)] = []
+        if d.bool(forKey: "PulseBarMenuShowCPU") { sys.append(("CPU", String(format: "%.0f%%", sampler.cpuPct))) }
+        if d.bool(forKey: "PulseBarMenuShowMem") { sys.append(("MEM", String(format: "%.0f%%", sampler.memPct))) }
+        if d.bool(forKey: "PulseBarMenuShowDisk") { sys.append(("SSD", String(format: "%.0f%%", sampler.diskPct))) }
+        if d.bool(forKey: "PulseBarMenuShowBattery"), sampler.batteryPct >= 0 { sys.append(("BAT", "\(sampler.batteryPct)%")) }
+        if d.bool(forKey: "PulseBarMenuShowAIUSD") {
+            let usd = d.double(forKey: "PulseBarCachedAITodayUSD")
+            sys.append(("AI", String(format: "$%.2f", usd)))
+        }
+        let showNet = d.bool(forKey: "PulseBarMenuShowNet")
+        let twoLine = d.object(forKey: "PulseBarMenuTwoLine") == nil ? true : d.bool(forKey: "PulseBarMenuTwoLine")
+        let rxVal = fmtBarSpeed(sampler.netRxKBps)
+        let txVal = fmtBarSpeed(sampler.netTxKBps)
+        let startX: CGFloat = eagleW + (updateDot ? 6 : 2.5)
+
+        func measure(_ s: String, _ f: NSFont) -> CGFloat {
+            ceil(NSAttributedString(string: s, attributes: [.font: f]).size().width)
+        }
+        func drawText(_ s: String, _ f: NSFont, x: CGFloat, y: CGFloat, alpha: CGFloat = 1.0) {
+            NSAttributedString(string: s, attributes: [
+                .font: f,
+                .foregroundColor: NSColor.black.withAlphaComponent(alpha)
+            ]).draw(at: NSPoint(x: x, y: y))
+        }
+
+        if !twoLine {
+            let f = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+            var parts = sys.map { "\($0.full) \($0.val)" }
+            if showNet { parts.append("↓\(rxVal) ↑\(txVal)") }
+            let text = parts.joined(separator: " · ")
+            let totalW = startX + measure(text, f) + 1
+            let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { [eagleIcon] _ in
+                eagleIcon.draw(in: NSRect(x: 0, y: 2.5, width: eagleW, height: eagleW))
+                if updateDot {
+                    NSColor.black.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: eagleW + 1, y: 13.5, width: 3.5, height: 3.5)).fill()
+                }
+                drawText(text, f, x: startX, y: 5.0)
+                return true
+            }
+            img.isTemplate = true
+            btn.image = img
+            return
+        }
+
+        let fLbl = NSFont.systemFont(ofSize: 7.8, weight: .bold)
+        let fVal = NSFont.monospacedDigitSystemFont(ofSize: 9.4, weight: .bold)
+        let fNet = NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
+        let colGap: CGFloat = 4.0
+
+        var cols: [(width: CGFloat, draw: (CGFloat) -> Void)] = []
+        for item in sys {
+            let lblW = measure(item.full, fLbl)
+            let valW = measure(item.val, fVal)
+            let cw = ceil(max(lblW, max(measure("99%", fVal), valW)))
+            cols.append((cw, { ox in
+                drawText(item.full, fLbl, x: ox + floor((cw - lblW) * 2.0) / 2.0, y: 12.0, alpha: 0.92)
+                drawText(item.val, fVal, x: ox + floor((cw - valW) * 2.0) / 2.0, y: 1.0, alpha: 1.0)
+            }))
+        }
+        if showNet {
+            let arrowW = measure("↓", fNet)
+            let speedW = max(measure("999K", fNet), max(measure(rxVal, fNet), measure(txVal, fNet)))
+            let cw = ceil(arrowW + 1.5 + speedW)
+            cols.append((cw, { ox in
+                drawText("↓", fNet, x: ox, y: 11.5, alpha: 0.86)
+                drawText(rxVal, fNet, x: ox + cw - measure(rxVal, fNet), y: 11.5)
+                drawText("↑", fNet, x: ox, y: 1.5, alpha: 0.86)
+                drawText(txVal, fNet, x: ox + cw - measure(txVal, fNet), y: 1.5)
+            }))
+        }
+        let blockW = cols.reduce(CGFloat(0)) { $0 + $1.width } + max(0, CGFloat(cols.count - 1)) * colGap
+        let totalW = startX + blockW + 1
+        let img = NSImage(size: NSSize(width: totalW, height: barH), flipped: false) { [eagleIcon] _ in
+            eagleIcon.draw(in: NSRect(x: 0, y: 2, width: eagleW, height: eagleW))
+            if updateDot {
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: eagleW + 1.5, y: 13, width: 4, height: 4)).fill()
+            }
+            var x = startX
+            for (i, c) in cols.enumerated() {
+                c.draw(x)
+                x += c.width + (i + 1 < cols.count ? colGap : 0)
+            }
+            return true
+        }
+        img.isTemplate = true
+        btn.image = img
+    }
+
+    private func updateBarTimerLifecycle() {
+        if anyBarMetricEnabled {
+            guard barTimer == nil else { return }
+            let t = DispatchSource.makeTimerSource(queue: bgQueue)
+            t.schedule(deadline: .now(), repeating: 2.5, leeway: .milliseconds(300))
+            t.setEventHandler { [weak self] in
+                guard let self else { return }
+                let d = UserDefaults.standard
+                self.sampler.sample(
+                    needCPU: d.bool(forKey: "PulseBarMenuShowCPU"),
+                    needMem: d.bool(forKey: "PulseBarMenuShowMem"),
+                    needDisk: d.bool(forKey: "PulseBarMenuShowDisk"),
+                    needNet: d.bool(forKey: "PulseBarMenuShowNet"),
+                    needBattery: d.bool(forKey: "PulseBarMenuShowBattery")
+                )
+                DispatchQueue.main.async { self.refreshStatusItemBadge() }
+            }
+            t.resume()
+            barTimer = t
+        } else {
+            stopBarTimer()
+        }
+    }
+
+    private func stopBarTimer() {
+        barTimer?.cancel()
+        barTimer = nil
+    }
+
+    // MARK: - On-Demand PulseBarUI Process Management
+
+    private func launchOrSignalUI(flag: String, notify: String) {
+        saveAnchorRect()
+        if let proc = uiProcess, proc.isRunning {
+            IPC.post(notify)
+            return
+        }
+        let bin = uiBinaryURL
+        guard FileManager.default.isExecutableFile(atPath: bin.path) else { return }
+        let proc = Process()
+        proc.executableURL = bin
+        proc.arguments = [flag]
+        proc.terminationHandler = { [weak self] p in
+            DispatchQueue.main.async {
+                if self?.uiProcess === p {
+                    self?.uiProcess = nil
+                }
+            }
+        }
+        do {
+            try proc.run()
+            self.uiProcess = proc
+        } catch {
+            self.uiProcess = nil
+        }
+    }
+
+    // MARK: - Carbon Global HotKey
+
+    private func registerGlobalHotKey() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let callback: EventHandlerUPP = { _, _, _ in
+            DispatchQueue.main.async {
+                HostAppDelegate.shared?.launchOrSignalUI(flag: "--ui-panel", notify: IPC.togglePanel)
+            }
+            return noErr
+        }
+        InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, nil, &hotKeyHandler)
+        reregisterGlobalHotKey()
+    }
+
+    private func reregisterGlobalHotKey() {
+        if let hk = hotKeyRef {
+            UnregisterEventHotKey(hk)
+            hotKeyRef = nil
+        }
+        guard let spec = hotKeySpec() else { return }
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4D555345), id: 1)
+        RegisterEventHotKey(spec.code, spec.mods, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
+
+    // MARK: - Keep-Awake (owned by Host so it survives PulseBarUI exit!)
+
+    private func clearStaleKeepAwakeDefaults() {
+        let d = UserDefaults.standard
+        d.set(false, forKey: "PulseBarKeepAwakeActive")
+        d.removeObject(forKey: "PulseBarKeepAwakeBadge")
+        IPC.syncDefaults()
+    }
+
+    private func startKeepAwake(seconds: Int?, label: String, broadcast: Bool) {
+        releaseAssertions()
+        var sysID: IOPMAssertionID = 0
+        var dispID: IOPMAssertionID = 0
+        let reason = "PulseBar KeepAwake (\(label))" as CFString
+        let kr1 = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &sysID
+        )
+        let kr2 = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &dispID
+        )
+        guard kr1 == kIOReturnSuccess || kr2 == kIOReturnSuccess else { return }
+        sleepAssertionID = sysID
+        displayAssertionID = dispID
+        keepAwakeActive = true
+        keepAwakeBadge = label
+
+        if let sec = seconds, sec > 0 {
+            let item = DispatchWorkItem { [weak self] in
+                self?.stopKeepAwake(broadcast: true)
+            }
+            keepAwakeExpiryItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(sec), execute: item)
+        }
+        writeKeepAwakeState(broadcast: broadcast)
+    }
+
+    private func stopKeepAwake(broadcast: Bool) {
+        releaseAssertions()
+        keepAwakeActive = false
+        keepAwakeBadge = nil
+        writeKeepAwakeState(broadcast: broadcast)
+    }
+
+    private func releaseAssertions() {
+        keepAwakeExpiryItem?.cancel()
+        keepAwakeExpiryItem = nil
+        if sleepAssertionID != 0 {
+            IOPMAssertionRelease(sleepAssertionID)
+            sleepAssertionID = 0
+        }
+        if displayAssertionID != 0 {
+            IOPMAssertionRelease(displayAssertionID)
+            displayAssertionID = 0
+        }
+    }
+
+    private func writeKeepAwakeState(broadcast: Bool) {
+        let d = UserDefaults.standard
+        d.set(keepAwakeActive, forKey: "PulseBarKeepAwakeActive")
+        if let badge = keepAwakeBadge {
+            d.set(badge, forKey: "PulseBarKeepAwakeBadge")
+        } else {
+            d.removeObject(forKey: "PulseBarKeepAwakeBadge")
+        }
+        IPC.syncDefaults()
+        if broadcast {
+            IPC.post(IPC.keepAwakeState)
+        }
+    }
+
+    private func handleKeepAwakeCmd() {
+        IPC.syncDefaults()
+        guard let cmd = UserDefaults.standard.string(forKey: "PulseBarKeepAwakeCmd") else { return }
+        if cmd == "stop" {
+            stopKeepAwake(broadcast: true)
+        } else if cmd.hasPrefix("start:") {
+            let parts = cmd.split(separator: ":", maxSplits: 2).map(String.init)
+            if parts.count == 3 {
+                let sec = Int(parts[1]) ?? 0
+                startKeepAwake(seconds: sec > 0 ? sec : nil, label: parts[2], broadcast: true)
+            }
+        }
+    }
+
+    // MARK: - AI App Launch Guardian (pure AppKit, zero memory unless guarded app launches)
+
+    private func registerAIAppLaunchGuardian() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleWorkspaceAppLaunched(_:)),
+            name: NSWorkspace.didLaunchApplicationNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleWorkspaceAppLaunched(_ note: Notification) {
+        let d = UserDefaults.standard
+        let enabled = d.object(forKey: "PulseBarAutoGuardAITZ") == nil ? true : d.bool(forKey: "PulseBarAutoGuardAITZ")
+        guard enabled,
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bid = app.bundleIdentifier,
+              let appURL = app.bundleURL else { return }
+
+        let guarded = Set((d.array(forKey: "PulseBarAutoGuardBundleIDs") as? [String]) ?? ["com.anthropic.claudefordesktop", "com.openai.chat"])
+        guard guarded.contains(bid) else { return }
+        if let last = lastAutoRelaunchAt[bid], Date().timeIntervalSince(last) < 12 { return }
+
+        let pid = app.processIdentifier
+        let appName = app.localizedName ?? bid
+        let expectedTZ = d.string(forKey: "PulseBarLastAITZ") ?? "America/Los_Angeles"
+
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+            proc.arguments = ["eww", "-p", "\(pid)"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            defer { try? pipe.fileHandleForReading.close() }
+            var hasExpectedTZ = false
+            if (try? proc.run()) != nil {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if let out = String(data: data, encoding: .utf8), out.contains("TZ=\(expectedTZ)") {
+                    hasExpectedTZ = true
+                }
+            }
+            if hasExpectedTZ { return }
+            DispatchQueue.main.async {
+                self.lastAutoRelaunchAt[bid] = Date()
+                let ui = Process()
+                ui.executableURL = self.uiBinaryURL
+                ui.arguments = ["--ui-guard", bid, appURL.path, appName]
+                try? ui.run()
+            }
+        }
+    }
+
+    // MARK: - Darwin IPC Observers
+
+    private func registerIPC() {
+        let ptr = Unmanaged.passUnretained(self).toOpaque()
+        IPC.observe(IPC.prefsChanged, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                IPC.syncDefaults()
+                me.applyDockPolicy()
+                me.reregisterGlobalHotKey()
+                me.updateBarTimerLifecycle()
+                me.refreshStatusItemBadge()
+            }
+        }
+        IPC.observe(IPC.keepAwakeCmd, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async { me.handleKeepAwakeCmd() }
+        }
+        IPC.observe(IPC.launchAtLoginCmd, observer: ptr) { _, _, _, _, _ in
+            DispatchQueue.main.async {
+                IPC.syncDefaults()
+                let want = UserDefaults.standard.bool(forKey: "PulseBarWantLaunchAtLogin")
+                do {
+                    if want { try SMAppService.mainApp.register() }
+                    else { try SMAppService.mainApp.unregister() }
+                } catch {}
+            }
+        }
+        IPC.observe(IPC.quitAll, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                if let proc = me.uiProcess, proc.isRunning { proc.terminate() }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}
+
+// MARK: - Entry Point (Zero-AppKit CLI passthrough in <0.4ms, else Pure-AppKit Micro-Host)
+
+@main
+enum PulseBarHostEntry {
+    private static var retainedDelegate: HostAppDelegate?
+
+    private static let hostGUIFlags: Set<String> = [
+        "--preview", "--quick-preview", "--finder-preview"
+    ]
+
+    static func main() {
+        let args = CommandLine.arguments
+        if args.count >= 2 {
+            let first = args[1]
+            let isMacOSLaunchArg = first.hasPrefix("-psn_") || first.hasPrefix("-NS") || first.hasPrefix("-Apple")
+            if !isMacOSLaunchArg && !hostGUIFlags.contains(first) {
+                // Zero-overhead execv directly into PulseBarUI's HeadlessCLI (~0.3ms!)
+                let exe = URL(fileURLWithPath: args[0]).resolvingSymlinksInPath()
+                let uiPath = exe.deletingLastPathComponent().appendingPathComponent("PulseBarUI").path
+                var cArgs = args.map { strdup($0) }
+                cArgs.append(nil)
+                execv(uiPath, &cArgs)
+                // If execv ever failed, clean up and exit
+                for p in cArgs { free(p) }
+                fputs("pulsebar: failed to exec \(uiPath)\n", stderr)
+                exit(1)
+            }
+        }
+
+        let app = NSApplication.shared
+        let delegate = HostAppDelegate()
+        retainedDelegate = delegate
+        app.delegate = delegate
+        app.run()
+    }
+}

@@ -47,6 +47,7 @@ for label in com.peter.muse-monitor com.peter.muse-exporter com.peter.pulsebar d
   rm -f "$HOME/Library/LaunchAgents/${label}.plist"
 done
 pkill -x pulsebar-daemon 2>/dev/null || true
+pkill -x PulseBarUI 2>/dev/null || true
 pkill -x PulseBar 2>/dev/null || true
 sleep 0.5
 rm -rf "$APP_DST"

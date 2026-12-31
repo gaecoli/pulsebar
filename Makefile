@@ -27,6 +27,7 @@ install-menubar: build-menubar
 	launchctl bootout gui/$$(id -u)/dev.gaecoli.pulsebar 2>/dev/null || true
 	rm -f ~/Library/LaunchAgents/com.peter.muse-monitor.plist ~/Library/LaunchAgents/com.peter.muse-exporter.plist ~/Library/LaunchAgents/com.peter.pulsebar.plist ~/Library/LaunchAgents/dev.gaecoli.pulsebar.plist
 	pkill -x pulsebar-daemon 2>/dev/null || true
+	pkill -x PulseBarUI 2>/dev/null || true
 	pkill -x PulseBar 2>/dev/null || true
 	sleep 0.5
 	rm -rf /Applications/MuseMonitor.app /Applications/PulseBar.app

@@ -87,6 +87,10 @@ extension MonitorStore {
                 self.latestVersion = ver
                 self.updateAssetURL = zipURL
                 self.expectedZipSHA256 = detectedSHA
+                UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
+                if WorkerIPC.isWorkerMode {
+                    WorkerIPC.post(WorkerIPC.prefsChanged)
+                }
                 AppDelegate.sharedDelegate?.refreshStatusItemBadge()
                 if manual {
                     if self.hasUpdate {
@@ -215,6 +219,9 @@ extension MonitorStore {
         ledger.flushState(force: true)
         showToast(L("升级完成，正在重启…", "Upgrade complete — relaunching…"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if WorkerIPC.isWorkerMode {
+                WorkerIPC.post(WorkerIPC.quitAll)
+            }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             proc.arguments = ["-n", "/Applications/PulseBar.app"]

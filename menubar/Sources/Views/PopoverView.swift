@@ -336,7 +336,7 @@ struct PopoverView: View {
                 .buttonStyle(.plain)
                 .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
 
-                Button(L("退出", "Quit")) { NSApplication.shared.terminate(nil) }
+                Button(L("退出", "Quit")) { AppDelegate.sharedDelegate?.quitEntireApp() }
                     .font(.system(size: 10.5))
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)

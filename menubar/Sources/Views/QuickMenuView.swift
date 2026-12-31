@@ -359,7 +359,7 @@ struct QuickMenuView: View {
                     Spacer()
 
                     Button {
-                        NSApplication.shared.terminate(nil)
+                        AppDelegate.sharedDelegate?.quitEntireApp()
                     } label: {
                         Text(L("退出", "Quit"))
                             .font(.system(size: 10.5, weight: .medium))

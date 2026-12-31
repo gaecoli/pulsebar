@@ -230,6 +230,9 @@ final class MonitorStore {
         self.hostSpecText = Self.readHostSpecText()
         self.hostCPUCores = machService.cpuCores
         self.hostMemTotalGB = machService.memTotalGB
+        if WorkerIPC.isWorkerMode {
+            syncKeepAwakeFromHost()
+        }
 
         ledger.onTokensUpdated = { [weak self] in
             guard let self, self.visiblePanels > 0 else { return }
@@ -272,6 +275,18 @@ final class MonitorStore {
         cleanup()
     }
 
+    var isBusyWithBackgroundWork: Bool {
+        isUpdating || isMaintaining || isScanningApps || isScanningDisk || isScanningLargeFiles || isScanningDuplicates || isScanningPurge
+    }
+
+    func syncKeepAwakeFromHost() {
+        let d = UserDefaults.standard
+        let active = d.bool(forKey: "PulseBarKeepAwakeActive")
+        let badge = d.string(forKey: "PulseBarKeepAwakeBadge")
+        if self.keepAwake != active { self.keepAwake = active }
+        if self.keepAwakeBadge != badge { self.keepAwakeBadge = active ? badge : nil }
+    }
+
     func cleanup() {
         timer?.cancel()
         timer = nil
@@ -280,7 +295,11 @@ final class MonitorStore {
         ledger.stopWatching()
         ledger.flushState(force: true)
         HardwareController.shared.trimIdleResources()
-        stopKeepAwake(silent: true)
+        if WorkerIPC.isWorkerMode {
+            releaseSleepAssertions()
+        } else {
+            stopKeepAwake(silent: true)
+        }
     }
 
     // Coalesced 15-minute background maintenance (3m leeway -> near-zero idle wakeups; never re-opens kqueue FDs while closed!)
@@ -582,6 +601,10 @@ final class MonitorStore {
             guard let self else { return }
             self.live = newLive
             self.summary = newSum
+            UserDefaults.standard.set(newLive.costToday.todayUSD, forKey: "PulseBarCachedAITodayUSD")
+            if let tz = newSum.network?.aiExitTZ?.tz, !tz.isEmpty {
+                UserDefaults.standard.set(tz, forKey: "PulseBarLastAITZ")
+            }
             for q in newSum.quotas ?? [] {
                 if let fh = q.fiveHourUsed, fh >= 90 {
                     let acc = q.account.isEmpty ? q.provider : q.account
@@ -656,6 +679,17 @@ final class MonitorStore {
 
     func startKeepAwake(seconds: Int?, label: String, silent: Bool = false) {
         if !silent { keepAwakeOwnedByAuto = false }
+        if WorkerIPC.isWorkerMode {
+            let sec = seconds ?? 0
+            UserDefaults.standard.set("start:\(sec):\(label)", forKey: "PulseBarKeepAwakeCmd")
+            WorkerIPC.post(WorkerIPC.keepAwakeCmd)
+            keepAwake = true
+            keepAwakeBadge = label
+            if !silent {
+                showToast(L("常亮已开启 (\(label))", "Keep-awake enabled (\(label))"))
+            }
+            return
+        }
         releaseSleepAssertions()
 
         var sysID: IOPMAssertionID = 0
@@ -708,6 +742,19 @@ final class MonitorStore {
     }
 
     func stopKeepAwake(silent: Bool = false) {
+        if WorkerIPC.isWorkerMode {
+            UserDefaults.standard.set("stop", forKey: "PulseBarKeepAwakeCmd")
+            WorkerIPC.post(WorkerIPC.keepAwakeCmd)
+            let reset = {
+                if self.keepAwake { self.keepAwake = false }
+                if self.keepAwakeBadge != nil { self.keepAwakeBadge = nil }
+            }
+            if Thread.isMainThread { reset() } else { DispatchQueue.main.async(execute: reset) }
+            if !silent {
+                showToast(L("常亮已关闭", "Keep-awake disabled"))
+            }
+            return
+        }
         releaseSleepAssertions()
         let reset = {
             if self.keepAwake { self.keepAwake = false }

@@ -65,6 +65,40 @@ enum HotKeyPreset: String, CaseIterable, Identifiable {
     }
 }
 
+enum WorkerIPC {
+    static let togglePanel = "dev.gaecoli.pulsebar.togglePanel"
+    static let toggleQuick = "dev.gaecoli.pulsebar.toggleQuick"
+    static let toggleFinder = "dev.gaecoli.pulsebar.toggleFinder"
+    static let prefsChanged = "dev.gaecoli.pulsebar.prefsChanged"
+    static let keepAwakeCmd = "dev.gaecoli.pulsebar.keepAwakeCmd"
+    static let keepAwakeState = "dev.gaecoli.pulsebar.keepAwakeState"
+    static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
+    static let quitAll = "dev.gaecoli.pulsebar.quit"
+
+    static let isWorkerMode: Bool = {
+        let args = CommandLine.arguments
+        return args.contains("--ui-panel")
+            || args.contains("--ui-quick")
+            || args.contains("--ui-finder")
+            || args.contains("--ui-guard")
+    }()
+
+    static func syncDefaults() {
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+    }
+
+    static func post(_ name: String) {
+        syncDefaults()
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name as CFString), nil, nil, true)
+    }
+
+    static func observe(_ name: String, observer: UnsafeRawPointer, callback: @escaping CFNotificationCallback) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(center, observer, callback, name as CFString, nil, .deliverImmediately)
+    }
+}
+
 @Observable
 final class MenuBarPreferences {
     static let shared = MenuBarPreferences()
@@ -90,6 +124,7 @@ final class MenuBarPreferences {
     var language: AppLanguage = Lang.current {
         didSet {
             Lang.set(language)
+            if WorkerIPC.isWorkerMode { WorkerIPC.post(WorkerIPC.prefsChanged) }
             AppDelegate.sharedDelegate?.refreshStatusItemBadge()
         }
     }
@@ -116,6 +151,11 @@ final class MenuBarPreferences {
 
     var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled) {
         didSet {
+            if WorkerIPC.isWorkerMode {
+                UserDefaults.standard.set(launchAtLogin, forKey: "PulseBarWantLaunchAtLogin")
+                WorkerIPC.post(WorkerIPC.launchAtLoginCmd)
+                return
+            }
             do {
                 if launchAtLogin {
                     try SMAppService.mainApp.register()
@@ -130,9 +170,16 @@ final class MenuBarPreferences {
         }
     }
 
-    var hideDockIcon: Bool = UserDefaults.standard.bool(forKey: hideDockKey) {
+    var hideDockIcon: Bool = {
+        if UserDefaults.standard.object(forKey: hideDockKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: hideDockKey)
+    }() {
         didSet {
             UserDefaults.standard.set(hideDockIcon, forKey: Self.hideDockKey)
+            if WorkerIPC.isWorkerMode {
+                WorkerIPC.post(WorkerIPC.prefsChanged)
+                return
+            }
             NSApp.setActivationPolicy(hideDockIcon ? .accessory : .regular)
             if !hideDockIcon {
                 NSApp.activate(ignoringOtherApps: true)
@@ -194,7 +241,11 @@ final class MenuBarPreferences {
     var hotKeyPreset: HotKeyPreset = HotKeyPreset(rawValue: UserDefaults.standard.string(forKey: hotKeyPresetKey) ?? HotKeyPreset.cmdShiftM.rawValue) ?? .cmdShiftM {
         didSet {
             UserDefaults.standard.set(hotKeyPreset.rawValue, forKey: Self.hotKeyPresetKey)
-            AppDelegate.sharedDelegate?.reregisterGlobalHotKey()
+            if WorkerIPC.isWorkerMode {
+                WorkerIPC.post(WorkerIPC.prefsChanged)
+            } else {
+                AppDelegate.sharedDelegate?.reregisterGlobalHotKey()
+            }
         }
     }
 
@@ -243,6 +294,7 @@ final class MenuBarPreferences {
     }() {
         didSet {
             UserDefaults.standard.set(barTwoLine, forKey: Self.mbTwoLineKey)
+            if WorkerIPC.isWorkerMode { WorkerIPC.post(WorkerIPC.prefsChanged) }
             AppDelegate.sharedDelegate?.refreshStatusItemBadge()
         }
     }
@@ -252,6 +304,10 @@ final class MenuBarPreferences {
     }
 
     private func notifyBarChanged() {
+        if WorkerIPC.isWorkerMode {
+            WorkerIPC.post(WorkerIPC.prefsChanged)
+            return
+        }
         MonitorStore.shared.menuBarMetricsActive = anyBarMetricEnabled
         if anyBarMetricEnabled {
             MonitorStore.shared.reloadFiles()
@@ -299,6 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outsideClickMonitor: Any?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
+    private var idleExitWorkItem: DispatchWorkItem?
+    private let idleExitDelay: TimeInterval = 15.0
     private var lastAutoRelaunchAt: [String: Date] = [:]
     static weak var sharedDelegate: AppDelegate?
 
@@ -306,8 +364,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
-        NSApp.setActivationPolicy(prefs.hideDockIcon ? .accessory : .regular)
         NSApp.appearance = prefs.appearance.nsAppearance
+
+        if WorkerIPC.isWorkerMode {
+            NSApp.setActivationPolicy(.accessory)
+            registerWorkerIPC()
+            let args = CommandLine.arguments
+            if let idx = args.firstIndex(of: "--ui-guard"), idx + 3 < args.count {
+                let opt = MonitorStore.AIAppOption(id: args[idx + 1], name: args[idx + 3], bundleID: args[idx + 1], appPath: args[idx + 2])
+                MonitorStore.shared.launchIsolatedApp(opt)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                    MonitorStore.shared.cleanup()
+                    NSApp.terminate(nil)
+                }
+                return
+            }
+            if args.contains("--ui-quick") {
+                toggleQuickMenu()
+            } else if args.contains("--ui-finder") {
+                toggleMenuBarFinder()
+            } else {
+                togglePanel()
+            }
+            return
+        }
+
+        NSApp.setActivationPolicy(prefs.hideDockIcon ? .accessory : .regular)
         setupStatusItem()
         registerGlobalHotKey()
         registerAIAppLaunchGuardian()
@@ -327,6 +409,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if CommandLine.arguments.contains("--quick-preview") {
             toggleQuickMenu()
         }
+    }
+
+    private func registerWorkerIPC() {
+        let ptr = Unmanaged.passUnretained(self).toOpaque()
+        WorkerIPC.observe(WorkerIPC.togglePanel, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<AppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                WorkerIPC.syncDefaults()
+                me.togglePanel()
+            }
+        }
+        WorkerIPC.observe(WorkerIPC.toggleQuick, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<AppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                WorkerIPC.syncDefaults()
+                me.toggleQuickMenu()
+            }
+        }
+        WorkerIPC.observe(WorkerIPC.toggleFinder, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<AppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                WorkerIPC.syncDefaults()
+                me.toggleMenuBarFinder()
+            }
+        }
+        WorkerIPC.observe(WorkerIPC.keepAwakeState, observer: ptr) { _, _, _, _, _ in
+            DispatchQueue.main.async {
+                WorkerIPC.syncDefaults()
+                if MonitorStore.isInitialized {
+                    MonitorStore.shared.syncKeepAwakeFromHost()
+                }
+            }
+        }
+        WorkerIPC.observe(WorkerIPC.quitAll, observer: ptr) { _, _, _, _, _ in
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func savedAnchorRect() -> NSRect? {
+        let d = UserDefaults.standard
+        let w = d.double(forKey: "PulseBarAnchorW")
+        let h = d.double(forKey: "PulseBarAnchorH")
+        guard w > 0, h > 0 else { return nil }
+        return NSRect(x: d.double(forKey: "PulseBarAnchorX"), y: d.double(forKey: "PulseBarAnchorY"), width: w, height: h)
+    }
+
+    private func cancelIdleExit() {
+        idleExitWorkItem?.cancel()
+        idleExitWorkItem = nil
+    }
+
+    private func scheduleIdleExitIfNeeded() {
+        guard WorkerIPC.isWorkerMode else { return }
+        guard panel == nil && quickPanel == nil && finderPanel == nil else {
+            cancelIdleExit()
+            return
+        }
+        cancelIdleExit()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.panel == nil && self.quickPanel == nil && self.finderPanel == nil else { return }
+            if MonitorStore.isInitialized && MonitorStore.shared.isBusyWithBackgroundWork {
+                self.scheduleIdleExitIfNeeded()
+                return
+            }
+            if MonitorStore.isInitialized {
+                MonitorStore.shared.cleanup()
+            }
+            NSApp.terminate(nil)
+        }
+        idleExitWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + idleExitDelay, execute: item)
+    }
+
+    func quitEntireApp() {
+        if WorkerIPC.isWorkerMode {
+            WorkerIPC.post(WorkerIPC.quitAll)
+        }
+        NSApp.terminate(nil)
     }
 
     private func registerAIAppLaunchGuardian() {
@@ -581,6 +747,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelIdleExit()
         hideFinderPanel()
         hideQuickMenu()
         hidePanel()
@@ -592,7 +759,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             RemoveEventHandler(hh)
             hotKeyHandler = nil
         }
-        MonitorStore.shared.cleanup()
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        if MonitorStore.isInitialized {
+            MonitorStore.shared.cleanup()
+        }
     }
 
     private func registerGlobalHotKey() {
@@ -658,6 +828,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let btn = self.statusItem?.button, let bw = btn.window {
                 let btnRect = bw.convertToScreen(btn.convert(btn.bounds, to: nil))
                 if btnRect.contains(loc) { return }
+            } else if WorkerIPC.isWorkerMode, let anchor = self.savedAnchorRect(), anchor.insetBy(dx: -4, dy: -4).contains(loc) {
+                return
             }
             if let qp = self.quickPanel, qp.isVisible, qp.frame.contains(loc) { return }
             if let fp = self.finderPanel, fp.isVisible, fp.frame.contains(loc) { return }
@@ -686,6 +858,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fp.contentViewController = nil
         self.finderPanel = nil
         installOutsideClickMonitor()
+        scheduleIdleExitIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             malloc_zone_pressure_relief(nil, 0)
         }
@@ -696,6 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hideFinderPanel()
             return
         }
+        cancelIdleExit()
         hideQuickMenu()
         hidePanel()
         let view = MenuBarFinderView(onClose: { [weak self] in self?.hideFinderPanel() })
@@ -738,6 +912,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         qp.contentViewController = nil
         self.quickPanel = nil
         installOutsideClickMonitor()
+        scheduleIdleExitIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             malloc_zone_pressure_relief(nil, 0)
         }
@@ -748,6 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hideQuickMenu()
             return
         }
+        cancelIdleExit()
         hidePanel()
         prefs.launchAtLogin = (SMAppService.mainApp.status == .enabled)
 
@@ -794,6 +970,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let x = min(max(btnRect.midX - w / 2, sf.minX + 8), sf.maxX - w - 8)
             let y = btnRect.minY - h - 6
             qp.setFrameOrigin(NSPoint(x: x, y: y))
+        } else if let anchor = savedAnchorRect(),
+                  let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }) ?? NSScreen.main {
+            let sf = screen.visibleFrame
+            let x = min(max(anchor.midX - w / 2, sf.minX + 8), sf.maxX - w - 8)
+            let y = anchor.minY - h - 6
+            qp.setFrameOrigin(NSPoint(x: x, y: y))
         } else if let screen = NSScreen.main {
             let sf = screen.visibleFrame
             qp.setFrameOrigin(NSPoint(x: sf.maxX - w - 16, y: sf.maxY - h - 10))
@@ -811,6 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.contentViewController = nil
         self.panel = nil
         installOutsideClickMonitor()
+        scheduleIdleExitIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             malloc_zone_pressure_relief(nil, 0)
         }
@@ -821,6 +1004,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hidePanel()
             return
         }
+        cancelIdleExit()
         hideQuickMenu()
 
         let view = PopoverView(store: MonitorStore.shared) { [weak self] in
