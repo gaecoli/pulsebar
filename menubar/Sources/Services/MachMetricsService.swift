@@ -589,9 +589,10 @@ final class MachMetricsService {
         let tiSize = Int32(MemoryLayout<proc_taskinfo>.stride)
         var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
 
+        let selfPID = getpid()
         for idx in 0..<pidCount {
             let pid = pids[idx]
-            if pid <= 0 { continue }
+            if pid <= 0 || pid == selfPID { continue }
 
             var ti = proc_taskinfo()
             guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize else { continue }

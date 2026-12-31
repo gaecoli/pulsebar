@@ -122,6 +122,7 @@ final class EgressGeoService {
         struct GeoDTO: Decodable {
             struct TZ: Decodable { let id: String? }
             let success: Bool?
+            let ip: String?
             let country_code: String?
             let city: String?
             let timezone: TZ?
@@ -139,6 +140,6 @@ final class EgressGeoService {
               let tz = dto.timezone?.id, !tz.isEmpty else { return nil }
         let cc = (dto.country_code ?? "US").uppercased()
         let loc = Self.countryLocaleTable[cc] ?? "en_US.UTF-8"
-        return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc)
+        return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc, ip: dto.ip)
     }
 }

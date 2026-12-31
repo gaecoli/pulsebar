@@ -173,6 +173,7 @@ struct EgressTZInfo: Codable {
     let city: String?
     let tz: String?
     let locale: String?
+    var ip: String? = nil
 }
 
 struct NetSnapshot: Codable {

@@ -277,6 +277,9 @@ final class MonitorStore {
         if visible {
             visiblePanels += 1
             PrivacyMonitorService.shared.refreshNow()
+            if localNetInfo == nil {
+                localNetInfo = machService.sampleLocalNetwork()
+            }
             ledger.startWatching()
             sampleHostMetricsAsync(includeProcesses: true)
             bgQueue.asyncAfter(deadline: .now() + 0.28) { [weak self] in

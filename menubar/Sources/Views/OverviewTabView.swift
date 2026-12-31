@@ -297,37 +297,51 @@ extension PopoverView {
                 let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps
                 let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(hoveredPt != nil ? L("网速 · \(hoveredPt!.timeLabel)", "Network · \(hoveredPt!.timeLabel)") : L("实时网速", "Live Network"))
                             .font(DS.Typography.sectionTitle)
-                        Button {
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                showNetInfo.toggle()
-                                if showNetInfo { store.refreshLocalNetworkInfo() }
-                            }
-                        } label: {
-                            Image(systemName: "wifi")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(showNetInfo ? DS.Palette.accent : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(L("按需查看局域网 IP（点击复制）", "Show local IPv4 on demand"))
-                        if showNetInfo, let netInfo = store.localNetInfo {
+                            .lineLimit(1)
+                        if let netInfo = store.localNetInfo {
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(netInfo.ipv4, forType: .string)
-                                store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied IP \(netInfo.ipv4)"))
+                                store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied LAN IP \(netInfo.ipv4)"))
                             } label: {
-                                Text("\(netInfo.interface) · \(netInfo.ipv4)")
-                                    .font(DS.Typography.code)
+                                Text("LAN \(netInfo.ipv4)")
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(DS.Palette.accent)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
                                     .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                    .lineLimit(1)
                             }
                             .buttonStyle(.plain)
+                            .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
                         }
-                        Spacer()
+                        if let egress = store.summary?.network?.aiExitTZ {
+                            let egressText = (egress.ip?.isEmpty == false)
+                                ? "WAN \(egress.ip!)"
+                                : [egress.country, egress.city].compactMap { $0 }.joined(separator: " ")
+                            if !egressText.isEmpty {
+                                Button {
+                                    let val = (egress.ip?.isEmpty == false) ? egress.ip! : egressText
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(val, forType: .string)
+                                    store.showToast(L("已复制出口信息 \(val)", "Copied egress \(val)"))
+                                } label: {
+                                    Text(egressText)
+                                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(DS.Palette.success)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(DS.Palette.success.opacity(0.10), in: Capsule())
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L("点击复制出口 IP / 节点", "Click to copy egress IP / region"))
+                            }
+                        }
+                        Spacer(minLength: 4)
                         HStack(spacing: 10) {
                             Label(fmtSpeed(displayRx), systemImage: "arrow.down")
                                 .foregroundStyle(DS.Palette.success)
@@ -336,8 +350,8 @@ extension PopoverView {
                         }
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
-                        .contentTransition(.numericText())
                     }
+                    .transaction { $0.animation = nil }
 
                     // Pure SwiftUI Path sparkline (zero Charts.framework / MetalPerformanceShaders overhead)
                     GeometryReader { geo in
@@ -408,6 +422,7 @@ extension PopoverView {
                         }
                     }
                     .frame(height: 42)
+                    .transaction { $0.animation = nil }
                 }
             }
 
