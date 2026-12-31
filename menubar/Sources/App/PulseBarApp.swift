@@ -556,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard (panel?.isVisible ?? false) || (quickPanel?.isVisible ?? false) || (finderPanel?.isVisible ?? false) else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self else { return }
+            if MenuBarFinderService.isReorderingOrCoolingDown { return }
             let loc = NSEvent.mouseLocation
             if let anchor = self.savedAnchorRect(), anchor.insetBy(dx: -4, dy: -4).contains(loc) {
                 return

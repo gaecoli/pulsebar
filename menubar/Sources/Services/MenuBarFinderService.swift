@@ -25,6 +25,17 @@ struct MenuBarItemInfo: Identifiable, Hashable {
 }
 
 enum MenuBarFinderService {
+    private static let reorderStateLock = NSLock()
+    private static var _isReorderingInProgress = false
+    private static var _suppressOutsideDismissUntil: CFAbsoluteTime = 0
+
+    static var isReorderingOrCoolingDown: Bool {
+        reorderStateLock.lock()
+        let active = _isReorderingInProgress || CFAbsoluteTimeGetCurrent() < _suppressOutsideDismissUntil
+        reorderStateLock.unlock()
+        return active
+    }
+
     static var isTahoeOrLater: Bool {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
     }
@@ -278,6 +289,16 @@ enum MenuBarFinderService {
 
         let savedCursor = CGEvent(source: nil)?.location
         guard let src = CGEventSource(stateID: .hidSystemState) else { return false }
+
+        reorderStateLock.lock()
+        _isReorderingInProgress = true
+        reorderStateLock.unlock()
+        defer {
+            reorderStateLock.lock()
+            _isReorderingInProgress = false
+            _suppressOutsideDismissUntil = CFAbsoluteTimeGetCurrent() + 0.45
+            reorderStateLock.unlock()
+        }
 
         // 1. Move real pointer onto the menu bar icon first so WindowServer targets it
         CGWarpMouseCursorPosition(startPt)

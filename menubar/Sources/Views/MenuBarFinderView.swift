@@ -83,6 +83,7 @@ struct MenuBarFinderView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                .background(WindowDragArea())
 
                 // Visual horizontal Menu Bar mirror strip (drag icons directly left ↔ right!)
                 if canReorder {
@@ -296,7 +297,6 @@ struct MenuBarFinderView: View {
 
                                     Button {
                                         MenuBarFinderService.triggerOrActivate(item)
-                                        onClose()
                                     } label: {
                                         HStack(spacing: 8) {
                                             if let icon = NSRunningApplication(processIdentifier: item.pid)?.icon {
