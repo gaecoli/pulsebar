@@ -32,6 +32,7 @@ final class MonitorStore {
     var nativeNetTxKBps: Double = 0
     var hostBatteryPct: Int = -1
     var hostCharging: Bool = false
+    var hostOnAC: Bool = false
     var hostBatteryHealthPct: Int = -1
     var hostBatteryCycles: Int = -1
     var hostBatteryWatts: Double?
@@ -90,7 +91,10 @@ final class MonitorStore {
             UserDefaults.standard.set(autoKeepAwakeOnAgent, forKey: "PulseBarAutoKeepAwakeOnAgent")
             if !autoKeepAwakeOnAgent && keepAwakeOwnedByAuto {
                 keepAwakeOwnedByAuto = false
+                autoKeepAwakeStartedAt = nil
+                lastKeepAwakeRenewAt = .distantPast
                 stopKeepAwake(silent: true)
+                updateTimerLifecycle()
             } else if autoKeepAwakeOnAgent {
                 evaluateAutoKeepAwake()
             }
@@ -169,8 +173,11 @@ final class MonitorStore {
     @ObservationIgnored let machService = MachMetricsService()
     @ObservationIgnored let ledger = AITokenLedgerService.shared
     @ObservationIgnored var keepAwakeOwnedByAuto = false
+    @ObservationIgnored var autoKeepAwakeStartedAt: Date?
     @ObservationIgnored var lastAgentWorkingAt: Date?
     @ObservationIgnored var lastKeepAwakeRenewAt: Date = .distantPast
+    @ObservationIgnored var isPrewarmingDisk = false
+    @ObservationIgnored var stoppingPortIDs = Set<String>()
     @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0
     @ObservationIgnored var displayAssertionID: IOPMAssertionID = 0
     @ObservationIgnored var keepAwakeExpiryItem: DispatchWorkItem?
@@ -305,6 +312,12 @@ final class MonitorStore {
         let badge = d.string(forKey: "PulseBarKeepAwakeBadge")
         if self.keepAwake != active { self.keepAwake = active }
         if self.keepAwakeBadge != badge { self.keepAwakeBadge = active ? badge : nil }
+        if !active && self.keepAwakeOwnedByAuto {
+            self.keepAwakeOwnedByAuto = false
+            self.autoKeepAwakeStartedAt = nil
+            self.lastKeepAwakeRenewAt = .distantPast
+            self.updateTimerLifecycle()
+        }
     }
 
     func refreshFullDiskAccessAndRescan() {
@@ -575,11 +588,18 @@ final class MonitorStore {
                 if let b = bat {
                     if self.hostBatteryPct != b.pct { self.hostBatteryPct = b.pct }
                     if self.hostCharging != b.charging { self.hostCharging = b.charging }
+                    if self.hostOnAC != b.onAC { self.hostOnAC = b.onAC }
                     if self.hostBatteryHealthPct != b.healthPct { self.hostBatteryHealthPct = b.healthPct }
                     if self.hostBatteryCycles != b.cycles { self.hostBatteryCycles = b.cycles }
                     if self.hostBatteryWatts != b.watts { self.hostBatteryWatts = b.watts }
                     if self.hostAdapterWatts != b.adapterWatts { self.hostAdapterWatts = b.adapterWatts }
-                    if MenuBarPreferences.shared.thresholdAlertsEnabled && b.pct > 0 && b.pct <= MenuBarPreferences.shared.batteryAlertPct && !b.charging && !b.onAC {
+                    if MenuBarPreferences.shared.thresholdAlertsEnabled
+                        && AlertPolicy.shouldAlertLowBattery(
+                            pct: b.pct,
+                            threshold: MenuBarPreferences.shared.batteryAlertPct,
+                            charging: b.charging,
+                            onAC: b.onAC
+                        ) {
                         self.postEdgeAlert(
                             key: "mac_low_bat",
                             title: L("PulseBar 电量提醒", "PulseBar Low Battery"),
@@ -709,8 +729,19 @@ final class MonitorStore {
     func evaluateAutoKeepAwake() {
         guard autoKeepAwakeOnAgent else { return }
         let busy = hostPresence == "working" || !activeAgents.isEmpty
+        let now = Date()
         if busy {
-            let now = Date()
+            // Hard 2-hour continuous cap prevents idle resident agent processes from holding worker/assertions indefinitely
+            if let started = autoKeepAwakeStartedAt, now.timeIntervalSince(started) >= PulseBarPolicy.autoKeepAwakeMaxTotalSec {
+                if keepAwake && keepAwakeOwnedByAuto {
+                    keepAwakeOwnedByAuto = false
+                    lastKeepAwakeRenewAt = .distantPast
+                    stopKeepAwake(silent: true)
+                    updateTimerLifecycle()
+                }
+                return
+            }
+            if autoKeepAwakeStartedAt == nil { autoKeepAwakeStartedAt = now }
             lastAgentWorkingAt = now
             let needRenew = !keepAwake || (keepAwakeOwnedByAuto && now.timeIntervalSince(lastKeepAwakeRenewAt) >= PulseBarPolicy.autoKeepAwakeRenewIntervalSec)
             if needRenew {
@@ -718,12 +749,15 @@ final class MonitorStore {
                 lastKeepAwakeRenewAt = now
                 startKeepAwake(seconds: PulseBarPolicy.autoKeepAwakeLeaseSec, label: "AI保活", silent: true, isAuto: true)
             }
-        } else if keepAwake && keepAwakeOwnedByAuto {
-            if let last = lastAgentWorkingAt, Date().timeIntervalSince(last) >= PulseBarPolicy.autoKeepAwakeIdleStopSec {
-                keepAwakeOwnedByAuto = false
-                lastKeepAwakeRenewAt = .distantPast
-                stopKeepAwake(silent: true)
-                updateTimerLifecycle()
+        } else {
+            autoKeepAwakeStartedAt = nil
+            if keepAwake && keepAwakeOwnedByAuto {
+                if let last = lastAgentWorkingAt, now.timeIntervalSince(last) >= PulseBarPolicy.autoKeepAwakeIdleStopSec {
+                    keepAwakeOwnedByAuto = false
+                    lastKeepAwakeRenewAt = .distantPast
+                    stopKeepAwake(silent: true)
+                    updateTimerLifecycle()
+                }
             }
         }
     }

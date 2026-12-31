@@ -16,6 +16,7 @@ enum PulseBarPolicy {
     static let autoKeepAwakeLeaseSec: Int = 180
     static let autoKeepAwakeRenewIntervalSec: TimeInterval = 60.0
     static let autoKeepAwakeIdleStopSec: TimeInterval = 300.0
+    static let autoKeepAwakeMaxTotalSec: TimeInterval = 7200.0 // Hard 2h cap prevents infinite worker/assertion residency
 
     // Sampling, hydration & cache cadences
     static let hostMenuBarSampleIntervalSec: TimeInterval = 2.5
@@ -42,8 +43,11 @@ enum PulseBarPolicy {
 
     // Egress / Geo & Quotas
     static let quotaCacheTTLSec: TimeInterval = 300.0
+    static let quotaFailureBackoffSec: TimeInterval = 60.0
+    static let quotaProcessTimeoutSec: TimeInterval = 10.0
     static let egressCacheTTLSec: TimeInterval = 300.0
     static let egressForceCooldownSec: TimeInterval = 10.0
+    static let egressSingleFlightWaitSec: TimeInterval = 8.0
     static let egressProbeTimeoutSec: TimeInterval = 3.0
     static let egressIPTimeoutSec: TimeInterval = 2.0
     static let disableEgressProbeKey = "PulseBarDisableEgressProbe"

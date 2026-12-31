@@ -8,28 +8,33 @@ extension MonitorStore {
         refreshMaintenance(force: false)
     }
 
-    // 5-second throttled lazy loader: only loads cards relevant to the active maintenance tab
+    // 5-second throttled lazy loader: checks throttle before launching redundant tab scans
     func refreshMaintenance(force: Bool = false) {
         let now = Date()
         let withinThrottle = !force && now.timeIntervalSince(lastMaintenanceScan) < PulseBarPolicy.maintenanceThrottleSec
-        if selectedTab == .uninstall && (force || installedAppsForUninstall.isEmpty) {
-            refreshUninstallApps(force: force)
-        } else if force {
-            refreshUninstallApps(force: true)
-        }
-        if selectedTab == .clean {
-            if force || purgeArtifacts.isEmpty {
-                refreshPurgeArtifacts(force: force)
+        if withinThrottle {
+            // Still ensure current tab's primary list isn't empty on tab switch inside the 5s window
+            if selectedTab == .uninstall && installedAppsForUninstall.isEmpty {
+                refreshUninstallApps(force: false)
+            } else if selectedTab == .clean {
+                if purgeArtifacts.isEmpty { refreshPurgeArtifacts(force: false) }
+                if diskAnalysis == nil {
+                    scanDiskSpace(path: lastDiskPath, force: false)
+                    prewarmQuickDiskScopes()
+                }
             }
+            if !doctorLines.isEmpty && analyzeReport != nil { return }
+        }
+
+        if selectedTab == .uninstall || force {
+            refreshUninstallApps(force: force)
+        }
+        if selectedTab == .clean || force {
+            refreshPurgeArtifacts(force: force)
             if force || diskAnalysis == nil {
                 scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
                 prewarmQuickDiskScopes()
             }
-        } else if force {
-            refreshPurgeArtifacts(force: true)
-        }
-        if withinThrottle && !doctorLines.isEmpty && analyzeReport != nil {
-            return
         }
         lastMaintenanceScan = now
         bgQueue.async { [weak self] in
@@ -56,8 +61,8 @@ extension MonitorStore {
         let cached = !force ? diskCache[target] : nil
         diskLock.unlock()
 
-        // Instant 0ms switch when directory was scanned within the last 5 minutes
-        if let cached, Date().timeIntervalSince(cached.ts) < 300 {
+        // Instant 0ms switch when directory was scanned within diskCacheTTLSec
+        if let cached, Date().timeIntervalSince(cached.ts) < PulseBarPolicy.diskCacheTTLSec {
             DispatchQueue.main.async {
                 self.diskAnalysis = cached.report
                 self.isScanningDisk = false
@@ -107,7 +112,7 @@ extension MonitorStore {
             self.diskLock.lock()
             let stillCurrent = (self.diskScanGen == myGen) && report.isFinal
             if stillCurrent {
-                if self.diskCache.count >= 32 {
+                if self.diskCache.count >= PulseBarPolicy.diskCacheMaxEntries {
                     if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
                         self.diskCache.removeValue(forKey: oldestKey)
                     }
@@ -124,9 +129,13 @@ extension MonitorStore {
     }
 
     func prewarmQuickDiskScopes() {
-        // Lightweight prewarm only for /Applications (never auto-scans huge ~/Library or TCC folders);
-        // bound to current diskScanGen so closing the panel cancels it immediately.
+        // Lightweight single-flight prewarm only for /Applications; bound to diskScanGen with atomic check-and-insert.
         diskLock.lock()
+        if isPrewarmingDisk {
+            diskLock.unlock()
+            return
+        }
+        isPrewarmingDisk = true
         let myGen = diskScanGen
         diskLock.unlock()
         final class WeakBox: @unchecked Sendable {
@@ -136,6 +145,13 @@ extension MonitorStore {
         let box = WeakBox(self)
         let scopes = ["/Applications"]
         bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            defer {
+                if let s = box.store {
+                    s.diskLock.lock()
+                    s.isPrewarmingDisk = false
+                    s.diskLock.unlock()
+                }
+            }
             guard let self, self.isPanelVisibleThreadSafe else { return }
             let isCancelledCheck: @Sendable () -> Bool = {
                 guard let s = box.store, s.isPanelVisibleThreadSafe else { return true }
@@ -152,14 +168,17 @@ extension MonitorStore {
                 self.diskLock.unlock()
                 if hasFresh { continue }
                 let rep = PulseBarDiskAnalyzer.scanDirectory(std, isCancelled: isCancelledCheck)
-                if rep.isFinal && !isCancelledCheck() {
+                if rep.isFinal {
                     self.diskLock.lock()
-                    if self.diskCache.count >= PulseBarPolicy.diskCacheMaxEntries {
-                        if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
-                            self.diskCache.removeValue(forKey: oldestKey)
+                    let stillValid = (self.diskScanGen == myGen) && self.isPanelVisibleThreadSafe
+                    if stillValid {
+                        if self.diskCache.count >= PulseBarPolicy.diskCacheMaxEntries {
+                            if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
+                                self.diskCache.removeValue(forKey: oldestKey)
+                            }
                         }
+                        self.diskCache[std] = (rep, Date())
                     }
-                    self.diskCache[std] = (rep, Date())
                     self.diskLock.unlock()
                 }
             }
@@ -192,7 +211,7 @@ extension MonitorStore {
 
     func refreshUninstallApps(force: Bool = false) {
         guard !isScanningApps else { return }
-        if !force && !installedAppsForUninstall.isEmpty && Date().timeIntervalSince(lastUninstallScan) < 15 {
+        if !force && !installedAppsForUninstall.isEmpty && Date().timeIntervalSince(lastUninstallScan) < PulseBarPolicy.uninstallCacheTTLSec {
             return
         }
         isScanningApps = true
@@ -363,7 +382,13 @@ extension MonitorStore {
     }
 
     func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
+        guard stoppingPortIDs.insert(port.id).inserted else { return }
         appOpQueue.async { [weak self] in
+            defer {
+                DispatchQueue.main.async {
+                    self?.stoppingPortIDs.remove(port.id)
+                }
+            }
             guard let self else { return }
             let ok = PulseBarSystemOps.stopListeningPort(
                 pid: port.pid,
@@ -373,7 +398,8 @@ extension MonitorStore {
             )
             if ok {
                 self.showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.visiblePanels > 0 else { return }
                     self.refreshListeningPorts()
                 }
             } else {

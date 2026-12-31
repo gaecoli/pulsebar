@@ -531,15 +531,15 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // Low-power 6-hour background update check on dedicated queue (never blocks 2.5s menu-bar sampler; retries on failure).
+    // Low-power dynamic 6-hour background update check on dedicated queue (zero 15-min empty wakeups when healthy).
     private func startBackgroundUpdateTimer() {
-        guard updateCheckTimer == nil else { return }
+        scheduleNextUpdateCheck(afterSeconds: PulseBarPolicy.hostUpdateStartupDelaySec, leewaySeconds: PulseBarPolicy.hostUpdateLeewaySec)
+    }
+
+    private func scheduleNextUpdateCheck(afterSeconds: Int, leewaySeconds: Int) {
+        updateCheckTimer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: updateQueue)
-        t.schedule(
-            deadline: .now() + .seconds(PulseBarPolicy.hostUpdateStartupDelaySec),
-            repeating: .seconds(Int(PulseBarPolicy.updateFailureBackoffSec)),
-            leeway: .seconds(PulseBarPolicy.hostUpdateLeewaySec)
-        )
+        t.schedule(deadline: .now() + .seconds(max(60, afterSeconds)), repeating: .never, leeway: .seconds(max(10, leewaySeconds)))
         t.setEventHandler { [weak self] in
             self?.checkForUpdatesLightweightOnQueue()
         }
@@ -550,8 +550,17 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private func checkForUpdatesLightweightOnQueue() {
         let now = Date().timeIntervalSince1970
         let lastSuccess = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
-        if now - lastSuccess < PulseBarPolicy.autoUpdateCheckIntervalSec { return }
-        if now - lastUpdateFailureAt < PulseBarPolicy.updateFailureBackoffSec { return }
+        let elapsedSinceSuccess = now - lastSuccess
+        if elapsedSinceSuccess < PulseBarPolicy.autoUpdateCheckIntervalSec {
+            let remaining = Int(ceil(PulseBarPolicy.autoUpdateCheckIntervalSec - elapsedSinceSuccess))
+            scheduleNextUpdateCheck(afterSeconds: max(60, remaining), leewaySeconds: PulseBarPolicy.hostUpdateLeewaySec)
+            return
+        }
+        if now - lastUpdateFailureAt < PulseBarPolicy.updateFailureBackoffSec {
+            let remaining = Int(ceil(PulseBarPolicy.updateFailureBackoffSec - (now - lastUpdateFailureAt)))
+            scheduleNextUpdateCheck(afterSeconds: max(60, remaining), leewaySeconds: 60)
+            return
+        }
 
         let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
         var detectedVer: String?
@@ -589,11 +598,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
         guard let ver = detectedVer else {
             lastUpdateFailureAt = now
+            scheduleNextUpdateCheck(afterSeconds: Int(PulseBarPolicy.updateFailureBackoffSec), leewaySeconds: 60)
             return
         }
         UserDefaults.standard.set(now, forKey: "PulseBarLastUpdateCheckAt")
         UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
         HostIPC.syncDefaults()
+        scheduleNextUpdateCheck(afterSeconds: Int(PulseBarPolicy.autoUpdateCheckIntervalSec), leewaySeconds: PulseBarPolicy.hostUpdateLeewaySec)
         DispatchQueue.main.async { [weak self] in
             self?.lastBadgeSignature = ""
             self?.refreshStatusItemBadge()

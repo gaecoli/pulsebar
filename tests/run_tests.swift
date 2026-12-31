@@ -79,7 +79,12 @@ enum PulseBarTestRunner {
         expect(!PulseBarSystemOps.stopListeningPort(pid: 1, expectedProcess: "launchd", expectedPort: 80), "Refuses to kill launchd PID 1")
         expect(!PulseBarSystemOps.stopListeningPort(pid: getpid(), expectedProcess: "self", expectedPort: 80), "Refuses to kill self PID")
         expect(!PulseBarSystemOps.stopListeningPort(pid: 999999, expectedProcess: "nonexistent", expectedPort: 65530, expectedStartTimeSec: 12345), "Refuses to kill unverified PID/port/startTime")
-        expect((PulseBarSystemOps.processStartTimeSec(pid: getpid()) ?? 0) > 0, "processStartTimeSec returns real start time for live PID")
+        let selfStart = PulseBarSystemOps.processStartTimeSec(pid: getpid()) ?? 0
+        expect(selfStart > 0, "processStartTimeSec returns real start time for live PID")
+        let ppid = getppid()
+        if ppid > 1, let parentStart = PulseBarSystemOps.processStartTimeSec(pid: ppid), parentStart > 0 {
+            expect(!PulseBarSystemOps.stopListeningPort(pid: ppid, expectedProcess: "mismatch", expectedPort: 65530, expectedStartTimeSec: parentStart &+ 999), "Rejects live PID when expectedStartTimeSec mismatches")
+        }
 
         // 9. Bounded subprocess runner: normal exit, sleeping hang timeout, continuous stdout writer timeout, UTF-8 mid-char cap
         let (echoCode, echoOut) = PulseBarSystemOps.runProcess(path: "/bin/echo", args: ["pulsebar-ok"], timeoutSeconds: 2.0)
@@ -91,9 +96,9 @@ enum PulseBarTestRunner {
         expect(toCode == -2 && sleepMs < 1500, "runProcess kills hanging sleep child on timeout (code=\(toCode), elapsed=\(Int(sleepMs))ms)")
 
         let yesT0 = DispatchTime.now().uptimeNanoseconds
-        let (yesCode, _) = PulseBarSystemOps.runProcess(path: "/usr/bin/yes", args: ["pulsebar"], timeoutSeconds: 0.25, maxOutputBytes: 4096)
+        let (yesCode, yesOut) = PulseBarSystemOps.runProcess(path: "/usr/bin/yes", args: ["pulsebar"], timeoutSeconds: 0.25, maxOutputBytes: 4096)
         let yesMs = Double(DispatchTime.now().uptimeNanoseconds - yesT0) / 1_000_000.0
-        expect(yesCode == -2 && yesMs < 1500, "runProcess enforces deadline even on continuous stdout writer /usr/bin/yes (code=\(yesCode), elapsed=\(Int(yesMs))ms)")
+        expect(yesCode == -2 && yesMs < 1500 && yesOut.contains("pulsebar"), "runProcess enforces deadline on continuous writer /usr/bin/yes and preserves partial output (code=\(yesCode), elapsed=\(Int(yesMs))ms)")
 
         let (capCode, capOut) = PulseBarSystemOps.runProcess(path: "/usr/bin/seq", args: ["1", "20000"], timeoutSeconds: 3.0, maxOutputBytes: 1024)
         expect(capCode == 0 && capOut.utf8.count <= 1024 && !capOut.isEmpty, "runProcess caps output cleanly at maxOutputBytes (got \(capOut.utf8.count)B)")
@@ -120,6 +125,7 @@ enum PulseBarTestRunner {
         // 11. Real PulseBarPolicy production helpers (saturatingActivePages + 0600 atomic write + O_NOFOLLOW read)
         expect(PulseBarPolicy.sqlitePageSize >= 1000 && PulseBarPolicy.sqliteMaxPagesPerScan >= 10, "SQLite pagination bounds configured")
         expect(PulseBarPolicy.autoKeepAwakeLeaseSec >= 60 && PulseBarPolicy.autoKeepAwakeLeaseSec <= 600, "Auto keep-awake lease is finite")
+        expect(PulseBarPolicy.autoKeepAwakeMaxTotalSec >= 600 && PulseBarPolicy.autoKeepAwakeMaxTotalSec <= 14400, "Auto keep-awake has hard total lifetime cap")
         expect(PulseBarPolicy.saturatingActivePages(internalCount: 100, purgeableCount: 250) == 0, "Production saturatingActivePages clamps underflow to 0")
         expect(PulseBarPolicy.saturatingActivePages(internalCount: 300, purgeableCount: 100) == 200, "Production saturatingActivePages computes exact diff")
 
@@ -194,12 +200,17 @@ enum PulseBarTestRunner {
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
         UserDefaults.standard.set(prevDisable, forKey: PulseBarPolicy.disableEgressProbeKey)
 
-        // 15. Real PrivacyMonitorService balanced start/stop & MachMetricsService onAC/charging check
+        // 15. Real PrivacyMonitorService balanced start/stop & AlertPolicy battery charging/onAC matrix
         PrivacyMonitorService.shared.startEventMonitoring()
         PrivacyMonitorService.shared.stopEventMonitoring()
         let mach = MachMetricsService()
         let bat = mach.sampleBattery()
-        expect(bat.pct >= -1 && bat.pct <= 100 && (!bat.charging || bat.onAC || bat.pct >= 0), "MachMetricsService.sampleBattery returns valid charging/onAC semantics")
+        expect(bat.pct >= -1 && bat.pct <= 100, "MachMetricsService.sampleBattery returns valid pct range")
+        expect(AlertPolicy.shouldAlertLowBattery(pct: 12, threshold: 15, charging: false, onAC: false), "Low battery alerts when discharging on battery")
+        expect(!AlertPolicy.shouldAlertLowBattery(pct: 12, threshold: 15, charging: true, onAC: true), "Low battery suppressed while charging")
+        expect(!AlertPolicy.shouldAlertLowBattery(pct: 12, threshold: 15, charging: false, onAC: true), "Low battery suppressed when plugged into AC (optimized charge hold)")
+        expect(!AlertPolicy.shouldAlertLowBattery(pct: 50, threshold: 15, charging: false, onAC: false), "Normal battery level does not alert")
+        expect(!AlertPolicy.shouldAlertLowBattery(pct: -1, threshold: 15, charging: false, onAC: false), "Desktop Mac (pct=-1) never triggers low battery alert")
 
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

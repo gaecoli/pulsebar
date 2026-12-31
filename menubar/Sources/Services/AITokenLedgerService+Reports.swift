@@ -27,7 +27,10 @@ extension AITokenLedgerService {
     }
 
     func buildSnapshots(refreshQuotasAndGeo: Bool = false, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
-        if refreshQuotasAndGeo || Date().timeIntervalSince(lastQuotaFetch) >= PulseBarPolicy.quotaCacheTTLSec {
+        lock.lock()
+        let quotaAge = Date().timeIntervalSince(lastQuotaFetch)
+        lock.unlock()
+        if refreshQuotasAndGeo || quotaAge >= PulseBarPolicy.quotaCacheTTLSec {
             refreshQuotas()
         }
         let netSnap = EgressGeoService.shared.collectSnapshot(force: refreshQuotasAndGeo)
@@ -189,16 +192,32 @@ extension AITokenLedgerService {
     }
 
     func refreshQuotas() {
-        lastQuotaFetch = Date()
+        let attemptAt = Date()
         let orcaCandidates = [
             "/Applications/Orca.app/Contents/Resources/bin/orca",
             "/opt/homebrew/bin/orca",
             "/usr/local/bin/orca"
         ]
-        guard let orcaBin = orcaCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+        guard let orcaBin = orcaCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            lock.lock()
+            lastQuotaFetch = attemptAt
+            lock.unlock()
+            return
+        }
 
-        let (code, out) = PulseBarSystemOps.runProcess(path: orcaBin, args: ["account", "list", "--json"], mergeStderr: false)
-        guard code == 0, let data = out.data(using: .utf8), !data.isEmpty else { return }
+        let (code, out) = PulseBarSystemOps.runProcess(
+            path: orcaBin,
+            args: ["account", "list", "--json"],
+            mergeStderr: false,
+            timeoutSeconds: PulseBarPolicy.quotaProcessTimeoutSec
+        )
+        guard code == 0, let data = out.data(using: .utf8), !data.isEmpty else {
+            // Short failure backoff (60s) rather than suppressing retries for full 300s TTL
+            lock.lock()
+            lastQuotaFetch = attemptAt.addingTimeInterval(-(PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec))
+            lock.unlock()
+            return
+        }
 
         struct OrcaResp: Decodable {
             struct SavedAcc: Decodable {
@@ -386,8 +405,10 @@ extension AITokenLedgerService {
             stateDirty = true
         }
         cachedQuotas = list
-        savePersistedQuotasCache(list, at: now)
+        lastQuotaFetch = now
         lock.unlock()
+        // Persist outside lock so disk I/O never blocks ledger lock holders
+        savePersistedQuotasCache(list, at: now)
     }
 
     func recordBalanceLocked(provider: String, balCNY: Double, now: Date) -> (Double, Double) {

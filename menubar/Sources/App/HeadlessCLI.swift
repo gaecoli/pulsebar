@@ -105,7 +105,8 @@ enum HeadlessCLI {
                      mem?.usedPct ?? 0, mem?.usedGB ?? 0, mach.memTotalGB,
                      disk?.usedPct ?? 0, disk?.freeGB ?? 0))
         let wattsStr = bat.watts.map { String(format: ", %+.1fW", $0) } ?? ""
-        let batDesc = bat.pct >= 0 ? "\(bat.pct)% (charging=\(bat.charging)\(wattsStr), health=\(bat.healthPct)%)" : "AC Power"
+        let powerMode = bat.charging ? "charging" : (bat.onAC ? "AC" : "battery")
+        let batDesc = bat.pct >= 0 ? "\(bat.pct)% (\(powerMode)\(wattsStr), health=\(bat.healthPct)%)" : "AC Power"
         print(String(format: "Net/Power: ↓ %.1f KB/s  ↑ %.1f KB/s | %@", net.rxKBps, net.txKBps, batDesc))
         let btAccs = HardwareController.shared.probeAccessoryPowerSources()
         if !btAccs.isEmpty {

@@ -28,7 +28,6 @@ test:
 	./menubar/build/pulsebar-tests
 
 soak:
-	chmod +x ./scripts/soak.sh
 	./scripts/soak.sh
 
 build-menubar:

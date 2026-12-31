@@ -27,6 +27,15 @@ enum AlertPolicy {
         return todayUSD >= dailyBudgetUSD
     }
 
+    static func shouldAlertLowBattery(
+        pct: Int,
+        threshold: Int,
+        charging: Bool,
+        onAC: Bool
+    ) -> Bool {
+        pct > 0 && pct <= threshold && !charging && !onAC
+    }
+
     static func computeHealthScore(
         memUsedPct: Double?,
         diskFreeGB: Double?,

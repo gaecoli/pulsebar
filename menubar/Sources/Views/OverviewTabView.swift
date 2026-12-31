@@ -122,16 +122,21 @@ extension PopoverView {
                                 if let w = store.hostBatteryWatts, abs(w) >= 0.2 {
                                     return w > 0 ? String(format: "+%.1fW", w) : String(format: "%.1fW", w)
                                 }
-                                if let aw = store.hostAdapterWatts, store.hostCharging {
+                                if let aw = store.hostAdapterWatts, store.hostCharging || store.hostOnAC {
                                     return L("\(aw)W 电源", "\(aw)W AC")
                                 }
-                                return store.hostBatteryHealthPct > 0 ? L("健康\(store.hostBatteryHealthPct)%", "Health \(store.hostBatteryHealthPct)%") : (store.hostCharging ? L("充电中", "Charging") : L("电池", "Battery"))
+                                if store.hostBatteryHealthPct > 0 {
+                                    return L("健康\(store.hostBatteryHealthPct)%", "Health \(store.hostBatteryHealthPct)%")
+                                }
+                                if store.hostCharging { return L("充电中", "Charging") }
+                                if store.hostOnAC { return L("已接电源", "On AC") }
+                                return L("电池", "Battery")
                             }()
                             CompactRingGauge(
                                 title: L("电量", "Battery"),
                                 pct: Double(store.hostBatteryPct),
                                 sub: batSub,
-                                icon: store.hostCharging ? "bolt.fill" : nil,
+                                icon: store.hostCharging ? "bolt.fill" : (store.hostOnAC ? "powerplug.fill" : nil),
                                 colors: store.hostBatteryPct <= 20 ? [DS.Palette.warning, DS.Palette.danger] : [DS.Palette.success.opacity(0.75), DS.Palette.success]
                             )
                         } else {
@@ -186,7 +191,7 @@ extension PopoverView {
                     if store.hostBatteryHealthPct > 0 || store.hostBatteryCycles > 0 {
                         Divider().opacity(0.18)
                         HStack(spacing: 8) {
-                            Image(systemName: store.hostCharging ? "battery.100percent.bolt" : "battery.100percent")
+                            Image(systemName: store.hostCharging ? "battery.100percent.bolt" : (store.hostOnAC ? "powerplug.fill" : "battery.100percent"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(store.hostBatteryHealthPct >= 80 ? DS.Palette.success : DS.Palette.warning)
                             if store.hostBatteryHealthPct > 0 {
@@ -201,7 +206,7 @@ extension PopoverView {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if let aw = store.hostAdapterWatts, store.hostCharging {
+                            if let aw = store.hostAdapterWatts, store.hostCharging || store.hostOnAC {
                                 Text(L("\(aw)W 电源", "\(aw)W AC"))
                                     .font(.system(size: 9.5))
                                     .monospacedDigit()

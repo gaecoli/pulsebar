@@ -71,7 +71,7 @@ Download either the lean **`arm64`** DMG (`2.7 MB`, M1–M4) or the **`universal
 ```bash
 git clone https://github.com/gaecoli/pulsebar.git
 cd pulsebar
-make test              # 32 unit tests
+make test              # 13-module production regression suite
 make install-menubar   # builds & installs /Applications/PulseBar.app
 ```
 
@@ -96,7 +96,7 @@ Measured on Apple Silicon (macOS 14+, Release build; verify locally with `make t
 |---|---|
 | Idle CPU | **`0.0%`** |
 | Idle physical memory (`phys_footprint`) | **`~10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
-| Leak & endurance gate | `make soak` (`scripts/soak.sh` — enforces `0 leaks`, FD/RSS drift & assertion limits) |
+| Local soak smoke/endurance harness | `make soak` (`scripts/soak.sh` — host footprint, RSS/FD drift, worker auto-exit & `leaks` gate) |
 | App bundle (`arm64` / `universal`) | **`3.9 MB`** / **`6.4 MB`** |
 | Shell (`sh -c` / `bash`) calls | **`0`** (direct-argv `posix_spawn` with poll deadline, process-group kill & output cap) |
 

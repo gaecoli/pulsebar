@@ -349,17 +349,30 @@ enum PulseBarSystemOps {
             }
         }
 
+        func spawnBackgroundReaper(_ targetPID: pid_t) {
+            DispatchQueue.global(qos: .background).async {
+                var st: Int32 = 0
+                for _ in 0..<120 {
+                    let w = Darwin.waitpid(targetPID, &st, WNOHANG)
+                    if w == targetPID || w < 0 { return }
+                    usleep(500_000)
+                }
+            }
+        }
+
         var status: Int32 = 0
         if timedOut {
-            // Terminate entire child process group cleanly, then SIGKILL with bounded reap (never hangs on D-state)
+            // Terminate entire child process group cleanly, then SIGKILL with bounded reap + async fallback reaper (no zombies)
             _ = Darwin.kill(-pid, SIGTERM)
             _ = Darwin.kill(pid, SIGTERM)
             if !reapBounded(pid, graceNs: 120_000_000, statusOut: &status) {
                 _ = Darwin.kill(-pid, SIGKILL)
                 _ = Darwin.kill(pid, SIGKILL)
-                _ = reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status)
+                if !reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status) {
+                    spawnBackgroundReaper(pid)
+                }
             }
-            return (-2, "")
+            return (-2, String(decoding: output, as: UTF8.self))
         }
 
         // Wait bounded for exit after pipe EOF (in case child closed stdout before exiting)
@@ -368,8 +381,10 @@ enum PulseBarSystemOps {
         if !reapBounded(pid, graceNs: remainingNs, statusOut: &status) {
             _ = Darwin.kill(-pid, SIGKILL)
             _ = Darwin.kill(pid, SIGKILL)
-            _ = reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status)
-            return (-2, "")
+            if !reapBounded(pid, graceNs: PulseBarPolicy.finalReapGraceNs, statusOut: &status) {
+                spawnBackgroundReaper(pid)
+            }
+            return (-2, String(decoding: output, as: UTF8.self))
         }
 
         let exitCode: Int32

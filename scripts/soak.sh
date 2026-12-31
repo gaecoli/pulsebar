@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-# Quantified PulseBar Endurance & Leak Soak Gate
-# Enforces hard pass/fail thresholds (non-zero exit on violation):
-#   - Host PID isolated strictly from `--ui-*` worker PIDs
+# Quantified Fail-Closed PulseBar Endurance & Leak Soak Gate
+# Enforces hard pass/fail thresholds (non-zero exit on any violation or probe failure):
+#   - Host PID isolated from `--ui-*` worker PIDs (supports macOS `-psn_*` launch args)
 #   - Interval CPU% (computed from cumulative CPU time delta, not lifetime average)
-#   - Footprint ceiling, RSS drift ceiling, open FD drift ceiling
-#   - Zero leaked child processes, zero leaked auto KeepAwake assertions, zero malloc leaks (`leaks`)
+#   - Fail-closed Footprint ceiling (checked every tick AND post-settle), RSS drift, open FD drift
+#   - Zero lingering UI workers, zero lingering non-worker child processes, zero KeepAwake assertions, strict 0 leaks
 #
 # Usage:
 #   make soak                                   # default 30m soak
@@ -22,8 +22,9 @@ MAX_IDLE_CPU_PCT="${MAX_IDLE_CPU_PCT:-2.0}"
 APP_PATH="${PULSEBAR_APP:-/Applications/PulseBar.app}"
 BIN="$APP_PATH/Contents/MacOS/PulseBar"
 
-case "$SOAK_MINUTES" in ''|*[!0-9]*) echo "Invalid SOAK_MINUTES=$SOAK_MINUTES" >&2; exit 2 ;; esac
-case "$SOAK_INTERVAL" in ''|*[!0-9]*|0) echo "Invalid SOAK_INTERVAL=$SOAK_INTERVAL" >&2; exit 2 ;; esac
+case "$SOAK_MINUTES" in ''|*[!0-9]*|0) echo "Invalid SOAK_MINUTES=$SOAK_MINUTES (must be >= 1)" >&2; exit 2 ;; esac
+case "$SOAK_INTERVAL" in ''|*[!0-9]*|0) echo "Invalid SOAK_INTERVAL=$SOAK_INTERVAL (must be >= 1)" >&2; exit 2 ;; esac
+case "$SOAK_PROFILE" in cycle|idle) ;; *) echo "Invalid SOAK_PROFILE=$SOAK_PROFILE (use cycle or idle)" >&2; exit 2 ;; esac
 
 if [ ! -x "$BIN" ]; then
   echo "PulseBar not found at $BIN — run 'make install-menubar' first." >&2
@@ -37,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Pre-compile a tiny C Darwin notifier once (zero per-cycle swift compiler overhead)
+# Pre-compile a tiny C Darwin notifier once (zero per-cycle compiler overhead)
 cat > "$TMP_DIR/notify.c" << 'EOF'
 #include <notify.h>
 #include <stdio.h>
@@ -50,7 +51,7 @@ EOF
 clang -Os "$TMP_DIR/notify.c" -o "$NOTIFIER"
 
 find_host_pid() {
-  ps -axo pid=,args= | awk -v bin="$BIN" '$2 == bin && NF == 2 { print $1; exit }'
+  ps -axo pid=,args= | awk -v bin="$BIN" '$2 == bin && (NF == 2 || $3 ~ /^-psn_/) { print $1; exit }'
 }
 
 count_worker_pids() {
@@ -82,6 +83,17 @@ read_footprint_mb() {
     }'
 }
 
+read_fd_count() {
+  local p="$1"
+  local lines
+  lines=$(lsof -p "$p" 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${lines:-0}" -lt 2 ]; then
+    echo "-1"
+  else
+    echo $((lines - 1))
+  fi
+}
+
 HOST_PID=$(find_host_pid || true)
 if [ -z "$HOST_PID" ]; then
   open -g "$APP_PATH"
@@ -96,7 +108,11 @@ fi
 # Warmup baseline
 sleep 2
 BASE_RSS_KB=$(ps -o rss= -p "$HOST_PID" | tr -d ' ')
-BASE_FDS=$(( $(lsof -p "$HOST_PID" 2>/dev/null | wc -l | tr -d ' ') - 1 ))
+BASE_FDS=$(read_fd_count "$HOST_PID")
+if [ "$BASE_FDS" -lt 0 ]; then
+  echo "FAIL: lsof could not read baseline FD count for host_pid=$HOST_PID" >&2
+  exit 1
+fi
 PREV_CPU_SEC=$(read_cpu_sec "$HOST_PID")
 PREV_TS=$(date +%s)
 FAILURES=0
@@ -136,17 +152,24 @@ while [ "$(date +%s)" -lt "$END_TS" ]; do
   RSS_KB=$(ps -o rss= -p "$HOST_PID" | tr -d ' ')
   RSS_MB=$(awk -v k="${RSS_KB:-0}" 'BEGIN { printf "%.1f", k / 1024.0 }')
   FP_MB=$(read_footprint_mb "$HOST_PID")
-  FDS=$(( $(lsof -p "$HOST_PID" 2>/dev/null | wc -l | tr -d ' ') - 1 ))
+  FDS=$(read_fd_count "$HOST_PID")
   AWAKE=$(pmset -g assertions 2>/dev/null | grep -c "PulseBar KeepAwake" || true)
 
-  printf "%-10s %-7s %-8s %-10s %-8s %-6s %-10s\n" "$(date +%H:%M:%S)" "$WORKERS" "${INTERVAL_CPU}%" "${RSS_MB}MB" "${FP_MB:-n/a}MB" "$FDS" "$AWAKE"
+  printf "%-10s %-7s %-8s %-10s %-8s %-6s %-10s\n" "$(date +%H:%M:%S)" "$WORKERS" "${INTERVAL_CPU}%" "${RSS_MB}MB" "${FP_MB:-ERR}MB" "$FDS" "$AWAKE"
 
-  if [ -n "${FP_MB:-}" ]; then
-    if awk -v fp="$FP_MB" -v max="$MAX_FOOTPRINT_MB" 'BEGIN { exit !(fp > max) }'; then
-      echo "FAIL: Host footprint ${FP_MB}MB exceeded ceiling ${MAX_FOOTPRINT_MB}MB" >&2
-      FAILURES=$((FAILURES + 1))
-    fi
+  if [ -z "${FP_MB:-}" ]; then
+    echo "FAIL: footprint probe returned empty output (fail-closed)" >&2
+    FAILURES=$((FAILURES + 1))
+  elif awk -v fp="$FP_MB" -v max="$MAX_FOOTPRINT_MB" 'BEGIN { exit !(fp > max) }'; then
+    echo "FAIL: Host footprint ${FP_MB}MB exceeded ceiling ${MAX_FOOTPRINT_MB}MB" >&2
+    FAILURES=$((FAILURES + 1))
   fi
+
+  if [ "$FDS" -lt 0 ]; then
+    echo "FAIL: lsof probe failed for host_pid=$HOST_PID (fail-closed)" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+
   if [ "$WORKERS" -eq 0 ]; then
     if awk -v c="$INTERVAL_CPU" -v max="$MAX_IDLE_CPU_PCT" 'BEGIN { exit !(c > max) }'; then
       echo "FAIL: Idle host CPU ${INTERVAL_CPU}% exceeded ${MAX_IDLE_CPU_PCT}%" >&2
@@ -168,23 +191,34 @@ sleep 18
 FINAL_WORKERS=$(count_worker_pids)
 FINAL_RSS_KB=$(ps -o rss= -p "$HOST_PID" | tr -d ' ')
 RSS_DRIFT_MB=$(awk -v a="${BASE_RSS_KB:-0}" -v b="${FINAL_RSS_KB:-0}" 'BEGIN { printf "%.1f", (b - a) / 1024.0 }')
-FINAL_FDS=$(( $(lsof -p "$HOST_PID" 2>/dev/null | wc -l | tr -d ' ') - 1 ))
+FINAL_FDS=$(read_fd_count "$HOST_PID")
 FD_DRIFT=$(( FINAL_FDS - BASE_FDS ))
 FINAL_FP_MB=$(read_footprint_mb "$HOST_PID")
 FINAL_AWAKE=$(pmset -g assertions 2>/dev/null | grep -c "PulseBar KeepAwake" || true)
-ORPHAN_CHILDREN=$(ps -axo ppid=,comm= | awk -v hp="$HOST_PID" '$1 == hp { c++ } END { print c + 0 }')
+# Count non-worker direct children (workers are checked separately via FINAL_WORKERS)
+NON_WORKER_CHILDREN=$(ps -axo ppid=,args= | awk -v hp="$HOST_PID" -v bin="$BIN" '$1 == hp && !($2 == bin && $3 ~ /^--ui-/) { c++ } END { print c + 0 }')
 
-echo "Summary: host_pid=$HOST_PID final_workers=$FINAL_WORKERS fp=${FINAL_FP_MB:-n/a}MB rss_drift=${RSS_DRIFT_MB}MB fd_drift=$FD_DRIFT awake_assertions=$FINAL_AWAKE child_procs=$ORPHAN_CHILDREN"
+echo "Summary: host_pid=$HOST_PID final_workers=$FINAL_WORKERS fp=${FINAL_FP_MB:-ERR}MB rss_drift=${RSS_DRIFT_MB}MB fd_drift=$FD_DRIFT awake_assertions=$FINAL_AWAKE child_procs=$NON_WORKER_CHILDREN"
 
 [ "$FINAL_WORKERS" -ne 0 ] && { echo "FAIL: Expected 0 UI workers after idle settle, found $FINAL_WORKERS" >&2; FAILURES=$((FAILURES + 1)); }
 [ "$FINAL_AWAKE" -ne 0 ] && { echo "FAIL: Expected 0 leaked KeepAwake assertions, found $FINAL_AWAKE" >&2; FAILURES=$((FAILURES + 1)); }
-[ "$ORPHAN_CHILDREN" -ne 0 ] && { echo "FAIL: Expected 0 lingering child processes under host, found $ORPHAN_CHILDREN" >&2; FAILURES=$((FAILURES + 1)); }
-if awk -v d="$RSS_DRIFT_MB" -v max="$MAX_RSS_DRIFT_MB" 'BEGIN { exit !(d > max) }'; then
-  echo "FAIL: RSS drift ${RSS_DRIFT_MB}MB exceeded ${MAX_RSS_DRIFT_MB}MB" >&2
+[ "$NON_WORKER_CHILDREN" -ne 0 ] && { echo "FAIL: Expected 0 lingering child processes under host, found $NON_WORKER_CHILDREN" >&2; FAILURES=$((FAILURES + 1)); }
+if [ -z "${FINAL_FP_MB:-}" ]; then
+  echo "FAIL: Final footprint probe returned empty output" >&2
+  FAILURES=$((FAILURES + 1))
+elif awk -v fp="$FINAL_FP_MB" -v max="$MAX_FOOTPRINT_MB" 'BEGIN { exit !(fp > max) }'; then
+  echo "FAIL: Final host footprint ${FINAL_FP_MB}MB exceeded ceiling ${MAX_FOOTPRINT_MB}MB" >&2
   FAILURES=$((FAILURES + 1))
 fi
-if [ "$FD_DRIFT" -gt "$MAX_FD_DRIFT" ]; then
+if [ "$FINAL_FDS" -lt 0 ]; then
+  echo "FAIL: Final lsof probe failed" >&2
+  FAILURES=$((FAILURES + 1))
+elif [ "$FD_DRIFT" -gt "$MAX_FD_DRIFT" ]; then
   echo "FAIL: FD drift $FD_DRIFT exceeded $MAX_FD_DRIFT" >&2
+  FAILURES=$((FAILURES + 1))
+fi
+if awk -v d="$RSS_DRIFT_MB" -v max="$MAX_RSS_DRIFT_MB" 'BEGIN { exit !(d > max) }'; then
+  echo "FAIL: RSS drift ${RSS_DRIFT_MB}MB exceeded ${MAX_RSS_DRIFT_MB}MB" >&2
   FAILURES=$((FAILURES + 1))
 fi
 

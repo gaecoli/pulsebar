@@ -66,13 +66,21 @@ final class EgressGeoService {
         self.cachePath = cachePath
     }
 
-    private func loadDiskCacheLocked() {
-        guard !didLoadDiskCache else { return }
-        didLoadDiskCache = true
+    private func loadDiskCacheIfNeeded() {
+        cond.lock()
+        let needLoad = !didLoadDiskCache
+        if needLoad { didLoadDiskCache = true }
+        cond.unlock()
+        guard needLoad else { return }
+        // Perform disk I/O outside `cond` lock
         guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024),
               let entry = try? JSONDecoder().decode(DiskCache.self, from: data) else { return }
-        cached = entry.info
-        cachedAt = Date(timeIntervalSince1970: entry.savedAt)
+        cond.lock()
+        if cached == nil {
+            cached = entry.info
+            cachedAt = Date(timeIntervalSince1970: entry.savedAt)
+        }
+        cond.unlock()
     }
 
     private func saveDiskCache(_ info: EgressTZInfo, at date: Date) {
@@ -96,8 +104,9 @@ final class EgressGeoService {
             return nil
         }
 
+        loadDiskCacheIfNeeded()
+
         cond.lock()
-        loadDiskCacheLocked()
         let age = Date().timeIntervalSince(cachedAt)
         if let c = cached,
            (!force && age < PulseBarPolicy.egressCacheTTLSec)
@@ -105,9 +114,9 @@ final class EgressGeoService {
             cond.unlock()
             return c
         }
-        // True single-flight: concurrent callers wait (bounded 5s) for the in-flight probe and share its fresh result
+        // True single-flight: concurrent callers wait (bounded 8s) for the in-flight probe and share its fresh result
         if isProbing {
-            let waitUntil = Date().addingTimeInterval(5.0)
+            let waitUntil = Date().addingTimeInterval(PulseBarPolicy.egressSingleFlightWaitSec)
             while isProbing && Date() < waitUntil {
                 cond.wait(until: waitUntil)
             }
@@ -117,13 +126,6 @@ final class EgressGeoService {
         }
         isProbing = true
         cond.unlock()
-
-        defer {
-            cond.lock()
-            isProbing = false
-            cond.broadcast()
-            cond.unlock()
-        }
 
         var resolved: EgressTZInfo?
         if hasSurge, let (policy, iata) = probeSurgePoP(), let pop = Self.iataPopTable[iata] {
@@ -140,15 +142,22 @@ final class EgressGeoService {
             resolved = EgressTZInfo(node: nil, country: nil, city: nil, tz: nil, locale: nil, ip: pubIP)
         }
 
+        let now = Date()
+        cond.lock()
         if let r = resolved {
-            let now = Date()
-            cond.lock()
             cached = r
             cachedAt = now
-            cond.unlock()
+        }
+        let result = cached
+        isProbing = false
+        cond.broadcast()
+        cond.unlock()
+
+        // Persist outside lock & after broadcast so waiting callers never block on disk I/O
+        if let r = resolved {
             saveDiskCache(r, at: now)
         }
-        return resolved ?? cached
+        return result
     }
 
     private func probeSurgePoP() -> (policy: String, iata: String)? {
