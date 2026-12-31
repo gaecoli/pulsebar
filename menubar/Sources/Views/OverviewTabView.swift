@@ -292,139 +292,12 @@ extension PopoverView {
                 }
             }
 
-            LiquidGlassCard(padding: 10) {
-                let hoveredPt = hoveredNetID.flatMap { id in store.netSeries.first(where: { $0.id == id }) }
-                let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps
-                let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(hoveredPt != nil ? L("网速 · \(hoveredPt!.timeLabel)", "Network · \(hoveredPt!.timeLabel)") : L("实时网速", "Live Network"))
-                            .font(DS.Typography.sectionTitle)
-                            .lineLimit(1)
-                        if let netInfo = store.localNetInfo {
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(netInfo.ipv4, forType: .string)
-                                store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied LAN IP \(netInfo.ipv4)"))
-                            } label: {
-                                Text("LAN \(netInfo.ipv4)")
-                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(DS.Palette.accent)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(DS.Palette.accent.opacity(0.10), in: Capsule())
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
-                        }
-                        if let egress = store.summary?.network?.aiExitTZ {
-                            let egressText = (egress.ip?.isEmpty == false)
-                                ? "WAN \(egress.ip!)"
-                                : [egress.country, egress.city].compactMap { $0 }.joined(separator: " ")
-                            if !egressText.isEmpty {
-                                Button {
-                                    let val = (egress.ip?.isEmpty == false) ? egress.ip! : egressText
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(val, forType: .string)
-                                    store.showToast(L("已复制出口信息 \(val)", "Copied egress \(val)"))
-                                } label: {
-                                    Text(egressText)
-                                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(DS.Palette.success)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(DS.Palette.success.opacity(0.10), in: Capsule())
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(.plain)
-                                .help(L("点击复制出口 IP / 节点", "Click to copy egress IP / region"))
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        HStack(spacing: 10) {
-                            Label(fmtSpeed(displayRx), systemImage: "arrow.down")
-                                .foregroundStyle(DS.Palette.success)
-                            Label(fmtSpeed(displayTx), systemImage: "arrow.up")
-                                .foregroundStyle(DS.Palette.accent)
-                        }
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                    }
-                    .transaction { $0.animation = nil }
-
-                    // Pure SwiftUI Path sparkline (zero Charts.framework / MetalPerformanceShaders overhead)
-                    GeometryReader { geo in
-                        let series = store.netSeries
-                        let w = max(geo.size.width, 1)
-                        let hgt = max(geo.size.height, 1)
-                        let maxVal = max(10.0, series.reduce(0.0) { max($0, max($1.rx, $1.tx)) } * 1.15)
-                        let count = max(series.count, 2)
-                        let xAt: (Int) -> CGFloat = { i in
-                            count > 1 ? CGFloat(i) / CGFloat(count - 1) * w : w
-                        }
-                        let yAt: (Double) -> CGFloat = { v in
-                            hgt - CGFloat(min(max(v / maxVal, 0), 1)) * (hgt - 4) - 2
-                        }
-
-                        ZStack(alignment: .topLeading) {
-                            Path { p in
-                                p.move(to: CGPoint(x: 0, y: hgt * 0.5))
-                                p.addLine(to: CGPoint(x: w, y: hgt * 0.5))
-                            }
-                            .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
-
-                            if series.count >= 2 {
-                                let rxPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.rx)) }
-                                let txPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.tx)) }
-
-                                smoothCurvePath(points: rxPts, closedToBottom: hgt)
-                                    .fill(LinearGradient(colors: [DS.Palette.success.opacity(0.18), DS.Palette.success.opacity(0.0)], startPoint: .top, endPoint: .bottom))
-
-                                smoothCurvePath(points: txPts, closedToBottom: hgt)
-                                    .fill(LinearGradient(colors: [DS.Palette.accent.opacity(0.10), DS.Palette.accent.opacity(0.0)], startPoint: .top, endPoint: .bottom))
-
-                                smoothCurvePath(points: rxPts, closedToBottom: nil)
-                                    .stroke(DS.Palette.success, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-
-                                smoothCurvePath(points: txPts, closedToBottom: nil)
-                                    .stroke(DS.Palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
-
-                                if let hp = hoveredPt, let hi = series.firstIndex(where: { $0.id == hp.id }) {
-                                    let hx = xAt(hi)
-                                    Path { p in
-                                        p.move(to: CGPoint(x: hx, y: 0))
-                                        p.addLine(to: CGPoint(x: hx, y: hgt))
-                                    }
-                                    .stroke(Color.primary.opacity(0.28), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
-                                    Circle().fill(DS.Palette.success).frame(width: 5.5, height: 5.5).position(x: hx, y: yAt(hp.rx))
-                                    Circle().fill(DS.Palette.accent).frame(width: 4.5, height: 4.5).position(x: hx, y: yAt(hp.tx))
-                                }
-                            }
-
-                            Text(fmtSpeedShort(maxVal))
-                                .font(.system(size: 8, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 2)
-                        }
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let loc):
-                                guard !series.isEmpty else { return }
-                                let relX = min(max(loc.x / w, 0), 1)
-                                let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
-                                let targetID = series[idx].id
-                                if hoveredNetID != targetID { hoveredNetID = targetID }
-                            case .ended:
-                                hoveredNetID = nil
-                            }
-                        }
-                    }
-                    .frame(height: 42)
-                    .transaction { $0.animation = nil }
-                }
-            }
+            LiveNetworkCard(
+                store: store,
+                fmtSpeed: fmtSpeed,
+                fmtSpeedShort: fmtSpeedShort,
+                smoothCurvePath: smoothCurvePath
+            )
 
             quickActionsCard
 
@@ -756,4 +629,185 @@ extension PopoverView {
         .buttonStyle(.plain)
     }
 
+}
+
+// Isolated Live Network card: hovering scrubs ONLY an O(1) index overlay (zero OverviewTabView or Bezier path recomputation!).
+private struct LiveNetworkCard: View {
+    let store: MonitorStore
+    let fmtSpeed: (Double) -> String
+    let fmtSpeedShort: (Double) -> String
+    let smoothCurvePath: ([CGPoint], CGFloat?) -> Path
+
+    @State private var hoveredIdx: Int? = nil
+
+    var body: some View {
+        let series = store.netSeries
+        let safeIdx = hoveredIdx.flatMap { ($0 >= 0 && $0 < series.count) ? $0 : nil }
+        let hoveredPt = safeIdx.map { series[$0] }
+        let displayRx = hoveredPt?.rx ?? store.nativeNetRxKBps
+        let displayTx = hoveredPt?.tx ?? store.nativeNetTxKBps
+        let maxVal = max(10.0, series.reduce(0.0) { max($0, max($1.rx, $1.tx)) } * 1.15)
+
+        LiquidGlassCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(hoveredPt != nil ? L("网速 · \(hoveredPt!.timeLabel)", "Network · \(hoveredPt!.timeLabel)") : L("实时网速", "Live Network"))
+                        .font(DS.Typography.sectionTitle)
+                        .lineLimit(1)
+                    if let netInfo = store.localNetInfo {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(netInfo.ipv4, forType: .string)
+                            store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied LAN IP \(netInfo.ipv4)"))
+                        } label: {
+                            Text("LAN \(netInfo.ipv4)")
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(DS.Palette.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
+                    }
+                    if let egress = store.summary?.network?.aiExitTZ {
+                        let egressText = (egress.ip?.isEmpty == false)
+                            ? "WAN \(egress.ip!)"
+                            : [egress.country, egress.city].compactMap { $0 }.joined(separator: " ")
+                        if !egressText.isEmpty {
+                            Button {
+                                let val = (egress.ip?.isEmpty == false) ? egress.ip! : egressText
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(val, forType: .string)
+                                store.showToast(L("已复制出口信息 \(val)", "Copied egress \(val)"))
+                            } label: {
+                                Text(egressText)
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(DS.Palette.success)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.success.opacity(0.10), in: Capsule())
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                            .help(L("点击复制出口 IP / 节点", "Click to copy egress IP / region"))
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 10) {
+                        Label(fmtSpeed(displayRx), systemImage: "arrow.down")
+                            .foregroundStyle(DS.Palette.success)
+                        Label(fmtSpeed(displayTx), systemImage: "arrow.up")
+                            .foregroundStyle(DS.Palette.accent)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                }
+
+                GeometryReader { geo in
+                    let w = max(geo.size.width, 1)
+                    let hgt = max(geo.size.height, 1)
+                    let count = max(series.count, 2)
+                    let lastID = series.last?.id ?? -1
+
+                    ZStack(alignment: .topLeading) {
+                        NetCurvesLayer(
+                            series: series,
+                            lastID: lastID,
+                            width: w,
+                            height: hgt,
+                            maxVal: maxVal,
+                            smoothCurvePath: smoothCurvePath
+                        )
+                        .equatable()
+
+                        if let hi = safeIdx, let hp = hoveredPt {
+                            let hx = count > 1 ? CGFloat(hi) / CGFloat(count - 1) * w : w
+                            let ry = hgt - CGFloat(min(max(hp.rx / maxVal, 0), 1)) * (hgt - 4) - 2
+                            let ty = hgt - CGFloat(min(max(hp.tx / maxVal, 0), 1)) * (hgt - 4) - 2
+                            Path { p in
+                                p.move(to: CGPoint(x: hx, y: 0))
+                                p.addLine(to: CGPoint(x: hx, y: hgt))
+                            }
+                            .stroke(Color.primary.opacity(0.28), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+                            Circle().fill(DS.Palette.success).frame(width: 5.5, height: 5.5).position(x: hx, y: ry)
+                            Circle().fill(DS.Palette.accent).frame(width: 4.5, height: 4.5).position(x: hx, y: ty)
+                        }
+
+                        Text(fmtSpeedShort(maxVal))
+                            .font(.system(size: 8, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 2)
+                    }
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let loc):
+                            guard !series.isEmpty else { return }
+                            let relX = min(max(loc.x / w, 0), 1)
+                            let idx = min(max(Int(round(relX * Double(series.count - 1))), 0), series.count - 1)
+                            if hoveredIdx != idx { hoveredIdx = idx }
+                        case .ended:
+                            if hoveredIdx != nil { hoveredIdx = nil }
+                        }
+                    }
+                }
+                .frame(height: 42)
+            }
+            .transaction { $0.animation = nil }
+        }
+    }
+}
+
+private struct NetCurvesLayer: View, Equatable {
+    let series: [NetPoint]
+    let lastID: Int
+    let width: CGFloat
+    let height: CGFloat
+    let maxVal: Double
+    let smoothCurvePath: ([CGPoint], CGFloat?) -> Path
+
+    static func == (lhs: NetCurvesLayer, rhs: NetCurvesLayer) -> Bool {
+        lhs.series.count == rhs.series.count
+            && lhs.lastID == rhs.lastID
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+            && lhs.maxVal == rhs.maxVal
+    }
+
+    var body: some View {
+        let count = max(series.count, 2)
+        let xAt: (Int) -> CGFloat = { i in
+            count > 1 ? CGFloat(i) / CGFloat(count - 1) * width : width
+        }
+        let yAt: (Double) -> CGFloat = { v in
+            height - CGFloat(min(max(v / maxVal, 0), 1)) * (height - 4) - 2
+        }
+        ZStack(alignment: .topLeading) {
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: height * 0.5))
+                p.addLine(to: CGPoint(x: width, y: height * 0.5))
+            }
+            .stroke(Color.primary.opacity(0.07), lineWidth: 0.6)
+
+            if series.count >= 2 {
+                let rxPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.rx)) }
+                let txPts = series.enumerated().map { CGPoint(x: xAt($0.offset), y: yAt($0.element.tx)) }
+
+                smoothCurvePath(rxPts, height)
+                    .fill(LinearGradient(colors: [DS.Palette.success.opacity(0.18), DS.Palette.success.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+
+                smoothCurvePath(txPts, height)
+                    .fill(LinearGradient(colors: [DS.Palette.accent.opacity(0.10), DS.Palette.accent.opacity(0.0)], startPoint: .top, endPoint: .bottom))
+
+                smoothCurvePath(rxPts, nil)
+                    .stroke(DS.Palette.success, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+
+                smoothCurvePath(txPts, nil)
+                    .stroke(DS.Palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .drawingGroup()
+    }
 }
