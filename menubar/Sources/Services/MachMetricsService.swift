@@ -214,17 +214,20 @@ final class MachMetricsService {
         let stride = Int(CPU_STATE_MAX)
         for core in 0..<Int(cpuCount) {
             let base = core * stride
-            u += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_USER)]))
-            s += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_SYSTEM)]))
-            i += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_IDLE)]))
-            n += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_NICE)]))
+            // Cast via UInt32(bitPattern:) so high-bit kernel ticks NEVER sign-extend to 0xFFFFFFFFxxxxxxxx
+            u &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]))
+            s &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+            i &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
+            n &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
         }
         defer { prevCPUTicks = (u, s, i, n) }
         guard let prev = prevCPUTicks else { return nil }
-        let du = u >= prev.user ? u - prev.user : 0
-        let ds = s >= prev.sys ? s - prev.sys : 0
-        let di = i >= prev.idle ? i - prev.idle : 0
-        let dn = n >= prev.nice ? n - prev.nice : 0
+        // Reject impossible backward jumps on 32-bit wraparound instead of zeroing idle -> fake 100% spike
+        guard u >= prev.user, s >= prev.sys, i >= prev.idle, n >= prev.nice else { return nil }
+        let du = u - prev.user
+        let ds = s - prev.sys
+        let di = i - prev.idle
+        let dn = n - prev.nice
         let total = du + ds + di + dn
         guard total > 0 else { return nil }
         return min(100, max(0, Double(du + ds + dn) * 100.0 / Double(total)))
