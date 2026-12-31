@@ -377,10 +377,7 @@ extension PopoverView {
                         .buttonStyle(.plain)
                     }
                     if displayProcs.isEmpty {
-                        Text(L("采集中…", "Sampling…"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 2)
+                        compactLoadingRow(L("正在采集进程占用…", "Sampling top processes…"))
                     } else {
                         ForEach(displayProcs) { p in
                             let isHov = hoveredProcID == p.id
@@ -614,6 +611,18 @@ extension PopoverView {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    func compactLoadingRow(_ message: String) -> some View {
+        HStack(spacing: 7) {
+            ProgressView()
+                .controlSize(.mini)
+            Text(message)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 6)
+    }
+
     func quickMiniBtn(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 3.5) {
@@ -684,6 +693,16 @@ private struct LiveNetworkCard: View {
                               ? L("点击复制公网出口 IP", "Click to copy public egress IP")
                               : L("公网出口 (\(regionText)) · 点击复制", "Public egress (\(regionText)) · Click to copy"))
                     }
+                } else if store.summary == nil {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text(L("出口", "WAN"))
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(DS.Palette.surfaceSubtle, in: Capsule())
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 10) {

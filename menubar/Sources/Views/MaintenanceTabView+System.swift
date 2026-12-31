@@ -19,7 +19,9 @@ extension PopoverView {
                         .foregroundStyle(.secondary)
                 }
 
-                if store.startupItems.isEmpty {
+                if !store.hasCompletedInitialMaintenance && store.startupItems.isEmpty {
+                    compactLoadingRow(L("正在读取开机启动项…", "Loading login items…"))
+                } else if store.startupItems.isEmpty {
                     maintenanceCheckRow(ok: true, label: L("无用户启动项", "No user login items"), detail: L("~/Library/LaunchAgents 为空", "~/Library/LaunchAgents is empty"))
                 } else {
                     VStack(spacing: 4.5) {
@@ -155,9 +157,7 @@ extension PopoverView {
                 }
 
                 if store.doctorLines.isEmpty {
-                    Text(L("正在执行自检…", "Running diagnostics…"))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                    compactLoadingRow(L("正在执行 9 项系统自检…", "Running 9-point diagnostics…"))
                 } else {
                     let sorted = store.doctorLines.sorted { !$0.ok && $1.ok }
                     LazyVGrid(columns: cols, spacing: 5) {

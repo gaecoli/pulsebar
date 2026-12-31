@@ -122,11 +122,9 @@ extension PopoverView {
                     )
                 }
 
-                if store.isScanningApps && store.installedAppsForUninstall.isEmpty {
-                    Text(L("正在扫描 /Applications 与 8 类用户残留目录…", "Scanning /Applications and leftover directories…"))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
+                if (store.isScanningApps || !store.hasCompletedInitialMaintenance) && store.installedAppsForUninstall.isEmpty {
+                    compactLoadingRow(L("正在扫描 /Applications 与 8 类用户残留目录…", "Scanning /Applications and leftover directories…"))
+                        .padding(.vertical, 2)
                 } else if visibleApps.isEmpty {
                     Text(L("未找到匹配应用", "No matching apps"))
                         .font(.system(size: 10))

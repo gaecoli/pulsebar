@@ -139,6 +139,23 @@ final class EgressGeoService {
         )
     }
 
+    /// Instant local-only snapshot from memory / persisted 0600 disk cache (zero subprocess/network calls).
+    func cachedSnapshotOnly() -> NetSnapshot {
+        if UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
+            return NetSnapshot(surgeRunning: false, aiExitTZ: nil, checkedAt: ISO8601DateFormatter().string(from: Date()))
+        }
+        loadDiskCacheIfNeeded()
+        cond.lock()
+        let info = cached
+        cond.unlock()
+        let hasSurge = FileManager.default.isExecutableFile(atPath: Self.surgeCLIPath)
+        return NetSnapshot(
+            surgeRunning: hasSurge && (info?.node?.isEmpty == false),
+            aiExitTZ: info,
+            checkedAt: ISO8601DateFormatter().string(from: Date())
+        )
+    }
+
     private func resolveEgressTZ(hasSurge: Bool, force: Bool) -> EgressTZInfo? {
         if UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
             return nil

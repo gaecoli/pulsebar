@@ -178,6 +178,8 @@ struct PopoverView: View {
             hw.refreshBluetoothBatteriesFast()
             if store.selectedTab.isMaintenance {
                 store.refreshMaintenance(force: false)
+            } else if store.selectedTab == .devices {
+                hw.refreshOnOpen()
             }
         }
         .onChange(of: store.selectedTab) { _, newTab in

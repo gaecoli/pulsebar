@@ -197,6 +197,10 @@ extension PopoverView {
                 .foregroundStyle(.secondary)
 
                 // Pure SwiftUI Bar + Trend Line + Daily Average Dashed Line (zero Charts.framework overhead)
+                if store.summary == nil && days.isEmpty {
+                    compactLoadingRow(L("正在加载趋势图表…", "Loading usage trend…"))
+                        .frame(height: 116)
+                } else {
                 HStack(alignment: .bottom, spacing: 6) {
                     // Left Y-axis labels
                     VStack(alignment: .trailing) {
@@ -338,6 +342,7 @@ extension PopoverView {
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -377,6 +382,14 @@ extension PopoverView {
                     }
                     .buttonStyle(.plain)
                     .help(L("导出 AI 用量 CSV", "Export AI usage CSV"))
+                }
+                if store.summary == nil && items.isEmpty {
+                    compactLoadingRow(L("正在加载模型用量明细…", "Loading model usage…"))
+                } else if items.isEmpty {
+                    Text(L("暂无用量记录", "No usage recorded yet"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
                 }
                 ForEach(items) { m in
                     VStack(alignment: .leading, spacing: 3.5) {
@@ -516,7 +529,15 @@ extension PopoverView {
         let idleQuotas = quotas.filter { idleQuotaIDs.contains($0.id) }
 
         return Group {
-            if !quotas.isEmpty {
+            if store.summary == nil {
+                LiquidGlassCard(padding: 11) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L("配额水位", "Quotas"))
+                            .font(DS.Typography.sectionTitle)
+                        compactLoadingRow(L("正在读取 AI 配额状态…", "Loading AI quotas…"))
+                    }
+                }
+            } else if !quotas.isEmpty {
                 LiquidGlassCard(padding: 11) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {

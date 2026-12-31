@@ -69,6 +69,8 @@ final class HardwareController {
     var lockedInputName: String? = UserDefaults.standard.string(forKey: "PulseBarLockedAudioInputName")
     var btBatteries: [BTPeripheralItem] = []
     var thermalState: ProcessInfo.ThermalState = .nominal
+    var isRefreshing = false
+    var hasLoadedOnce = false
 
     @ObservationIgnored private var audioInputListenerInstalled = false
 
@@ -155,6 +157,7 @@ final class HardwareController {
 
     // Called ONLY when popover opens or user taps refresh — never on a background timer.
     func refreshOnOpen(forceCapabilities: Bool = false) {
+        isRefreshing = true
         let thermal = ProcessInfo.processInfo.thermalState
         let screenNames = Self.collectScreenNamesOnMain()
         hwQueue.async { [weak self] in
@@ -172,6 +175,8 @@ final class HardwareController {
                 self.audioOutputs = audios
                 self.audioInputs = inputs
                 self.btBatteries = bts
+                self.isRefreshing = false
+                self.hasLoadedOnce = true
                 if self.lockedInputName != nil {
                     self.installAudioInputLockIfNeeded()
                 }

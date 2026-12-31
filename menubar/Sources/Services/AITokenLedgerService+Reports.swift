@@ -61,15 +61,20 @@ extension AITokenLedgerService {
         _ = PulseBarPolicy.writePrivateFileAtomic(data: data, to: quotasCachePath)
     }
 
-    func buildSnapshots(refreshQuotasAndGeo: Bool = false, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
+    func buildSnapshots(refreshQuotasAndGeo: Bool = false, allowExternalRefresh: Bool = true, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
         loadPersistedQuotasCacheIfNeeded()
-        lock.lock()
-        let quotaAge = Date().timeIntervalSince(lastQuotaFetch)
-        lock.unlock()
-        if refreshQuotasAndGeo || quotaAge >= PulseBarPolicy.quotaCacheTTLSec {
-            refreshQuotas()
+        let netSnap: NetSnapshot
+        if allowExternalRefresh {
+            lock.lock()
+            let quotaAge = Date().timeIntervalSince(lastQuotaFetch)
+            lock.unlock()
+            if refreshQuotasAndGeo || quotaAge >= PulseBarPolicy.quotaCacheTTLSec {
+                refreshQuotas()
+            }
+            netSnap = EgressGeoService.shared.collectSnapshot(force: refreshQuotasAndGeo)
+        } else {
+            netSnap = EgressGeoService.shared.cachedSnapshotOnly()
         }
-        let netSnap = EgressGeoService.shared.collectSnapshot(force: refreshQuotasAndGeo)
 
         lock.lock()
         let buckets = state.buckets

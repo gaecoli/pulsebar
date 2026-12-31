@@ -31,7 +31,9 @@ extension PopoverView {
                         .buttonStyle(.plain)
                     }
 
-                    if hw.displays.isEmpty {
+                    if hw.displays.isEmpty && !hw.hasLoadedOnce {
+                        compactLoadingRow(L("正在检测显示器与 DDC/CI 能力…", "Detecting displays & DDC/CI…"))
+                    } else if hw.displays.isEmpty {
                         Text(L("未检测到可控显示器", "No controllable displays detected"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -214,7 +216,9 @@ extension PopoverView {
                             .foregroundStyle(.secondary)
                     }
 
-                    if hw.audioOutputs.isEmpty {
+                    if hw.audioOutputs.isEmpty && !hw.hasLoadedOnce {
+                        compactLoadingRow(L("正在检测音频输出与输入设备…", "Detecting audio devices…"))
+                    } else if hw.audioOutputs.isEmpty {
                         Text(L("未检测到音频输出设备", "No audio output devices"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)

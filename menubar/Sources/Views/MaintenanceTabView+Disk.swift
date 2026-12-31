@@ -182,11 +182,9 @@ extension PopoverView {
                     }
                 }
 
-                if store.isScanningDisk && (rep?.entries.isEmpty ?? true) {
-                    Text(L("正在极速扫描目录占用…", "Scanning directory sizes…"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 10)
+                if (store.isScanningDisk || rep == nil) && (rep?.entries.isEmpty ?? true) {
+                    compactLoadingRow(L("正在极速扫描目录占用…", "Scanning directory sizes…"))
+                        .padding(.vertical, 4)
                 } else if let rep, !rep.entries.isEmpty {
                     let denom = max(Double(rep.totalBytes), 1.0)
                     let segPalette: [Color] = [

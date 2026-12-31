@@ -239,10 +239,7 @@ extension PopoverView {
                         }
                     }
                 } else {
-                    Text(L("正在扫描…", "Scanning…"))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
+                    compactLoadingRow(L("正在分析缓存与安装包…", "Analyzing caches & installers…"))
                 }
             }
         }
@@ -319,11 +316,8 @@ extension PopoverView {
                         .foregroundStyle(.secondary)
                 }
 
-                if store.isScanningPurge && items.isEmpty {
-                    Text(L("正在极速扫描项目构建产物…", "Scanning project build artifacts…"))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
+                if (store.isScanningPurge || !store.hasCompletedInitialMaintenance) && items.isEmpty {
+                    compactLoadingRow(L("正在极速扫描项目构建产物…", "Scanning project build artifacts…"))
                 } else if items.isEmpty {
                     maintenanceCheckRow(ok: true, label: L("代码目录很干净", "Projects are clean"), detail: L("未发现 ≥512KB 的可重建构建产物（可在 ~/.config/pulsebar/purge_paths 自定义扫描目录）", "No rebuildable artifacts ≥512 KB found (customize roots in ~/.config/pulsebar/purge_paths)"))
                 } else {

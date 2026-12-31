@@ -49,6 +49,7 @@ extension MonitorStore {
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
                 self.startupItems = startups
+                self.hasCompletedInitialMaintenance = true
             }
         }
     }

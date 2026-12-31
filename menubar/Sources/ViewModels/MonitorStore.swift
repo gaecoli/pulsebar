@@ -140,6 +140,7 @@ final class MonitorStore {
     var listeningPorts: [PulseBarSystemOps.ListeningPort] = []
     var isScanningPorts = false
     var isScanningDisk = false
+    var hasCompletedInitialMaintenance = false
     var isScanningApps = false
     var isScanningPurge = false
     var isMaintaining = false
@@ -265,6 +266,26 @@ final class MonitorStore {
         self.hostSpecText = Self.readHostSpecText()
         self.hostCPUCores = machService.cpuCores
         self.hostMemTotalGB = machService.memTotalGB
+        // Instant Frame-0 local metrics (<2ms, zero network, zero PID walk) so Overview never opens blank or flashes 0% / AC Power
+        _ = machService.sampleCPUPercent()
+        if let initMem = machService.sampleMemory() {
+            self.nativeMemUsedPct = initMem.usedPct
+            self.nativeMemUsedGB = initMem.usedGB
+        }
+        if let initDisk = machService.sampleFinderDisk() {
+            self.finderDiskUsedPct = initDisk.usedPct
+            self.finderDiskFreeGB = initDisk.freeGB
+        }
+        self.hostLoad1 = machService.sampleLoad1()
+        self.localNetInfo = machService.sampleLocalNetwork()
+        let initBat = machService.sampleBattery()
+        self.hostBatteryPct = initBat.pct
+        self.hostCharging = initBat.charging
+        self.hostOnAC = initBat.onAC
+        self.hostBatteryHealthPct = initBat.healthPct
+        self.hostBatteryCycles = initBat.cycles
+        self.hostBatteryWatts = initBat.watts
+        self.hostAdapterWatts = initBat.adapterWatts
         if WorkerIPC.isWorkerMode {
             syncKeepAwakeFromHost()
         }
@@ -290,6 +311,9 @@ final class MonitorStore {
 
         bgQueue.async { [weak self] in
             guard let self else { return }
+            // Phase 0 (~1ms): Immediately publish cached binary ledger + persisted quota/egress caches (zero subprocess/network wait!)
+            self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false, allowExternalRefresh: false)
+            // Phase 1: Incremental token log scan + refresh stale quotas/egress seamlessly in background
             _ = self.ledger.scanIncremental()
             let seenKey = "PulseBarLastSeenVersion"
             let lastSeen = UserDefaults.standard.string(forKey: seenKey)
@@ -303,7 +327,7 @@ final class MonitorStore {
                     self.showToast(L("升级自检：已清理 \(report.removedCount) 项旧缓存 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Upgrade cleanup: removed \(report.removedCount) stale cache items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
                 }
             }
-            self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
+            self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false, allowExternalRefresh: true)
             malloc_zone_pressure_relief(nil, 0)
         }
     }
@@ -399,8 +423,8 @@ final class MonitorStore {
             // Instant first frame (~0.04ms): skip heavy PID walks, plist scans, watchers & HTTP at t=0ms
             sampleHostMetricsAsync(includeProcesses: false)
 
-            // Staggered post-paint hydration (eliminates the ~120% CPU burst on panel open)
-            bgQueue.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            // Fast post-paint hydration (off Frame 0 to avoid hitch, while filling processes/AI/apps almost immediately)
+            bgQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 guard let self, self.visiblePanels > 0 else { return }
                 PrivacyMonitorService.shared.refreshNow()
                 self.ledger.startWatching()
@@ -408,13 +432,13 @@ final class MonitorStore {
             }
             let needInitialFull = (summary?.quotas == nil) || Date().timeIntervalSince(lastLedgerScan) >= PulseBarPolicy.ledgerRefreshThrottleSec
             if needInitialFull {
-                bgQueue.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+                bgQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self, self.visiblePanels > 0 else { return }
                     _ = self.ledger.scanIncremental()
                     self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
                 }
             }
-            bgQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            bgQueue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.visiblePanels > 0 else { return }
                 self.refreshInstalledAppsAsync()
             }
@@ -434,6 +458,7 @@ final class MonitorStore {
                 diskCache.removeAll(keepingCapacity: false)
                 diskLock.unlock()
                 isScanningDisk = false
+                hasCompletedInitialMaintenance = false
                 isScanningApps = false
                 isScanningPurge = false
                 isScanningLargeFiles = false
@@ -663,11 +688,14 @@ final class MonitorStore {
         }
     }
 
-    func publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: Bool) {
-        lastLedgerScan = Date()
+    func publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: Bool, allowExternalRefresh: Bool = true) {
+        if allowExternalRefresh {
+            lastLedgerScan = Date()
+        }
         let disk = machService.sampleFinderDisk()
         let (newLive, newSum) = ledger.buildSnapshots(
             refreshQuotasAndGeo: forceQuotasAndGeo,
+            allowExternalRefresh: allowExternalRefresh,
             diskUsedPct: disk?.usedPct ?? 0,
             diskFreeGB: disk?.freeGB ?? 0
         )

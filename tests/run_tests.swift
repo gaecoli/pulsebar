@@ -239,6 +239,8 @@ enum PulseBarTestRunner {
         let egressWaitOK = concurrentGroup.wait(timeout: .now() + 5.0) == .success
         let egressLoads = egressSvc.diskLoadAttemptsForTesting()
         expect(firstEntered && egressWaitOK && concurrentMatches == 8 && egressLoads == 1, "EgressGeoService barrier 8-thread .loading wait loads disk once and shares cached IP (entered=\(firstEntered), ok=\(egressWaitOK), matches=\(concurrentMatches)/8, loads=\(egressLoads))")
+        let cachedOnlySnap = egressSvc.cachedSnapshotOnly()
+        expect(cachedOnlySnap.aiExitTZ?.ip == "1.2.3.4", "EgressGeoService.cachedSnapshotOnly returns cached IP immediately without probing")
         UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
         let snapDisabled = egressSvc.collectSnapshot(force: true)
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
