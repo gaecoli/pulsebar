@@ -655,15 +655,16 @@ private struct LiveNetworkCard: View {
                     .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
                 }
                 if let egress = store.summary?.network?.aiExitTZ {
+                    let regionText = [egress.country, egress.city].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
                     let egressText = (egress.ip?.isEmpty == false)
                         ? "WAN \(egress.ip!)"
-                        : [egress.country, egress.city].compactMap { $0 }.joined(separator: " ")
+                        : regionText
                     if !egressText.isEmpty {
                         Button {
                             let val = (egress.ip?.isEmpty == false) ? egress.ip! : egressText
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(val, forType: .string)
-                            store.showToast(L("已复制出口信息 \(val)", "Copied egress \(val)"))
+                            store.showToast(L("已复制公网出口 \(val)", "Copied public egress \(val)"))
                         } label: {
                             Text(egressText)
                                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -674,7 +675,9 @@ private struct LiveNetworkCard: View {
                                 .lineLimit(1)
                         }
                         .buttonStyle(.plain)
-                        .help(L("点击复制出口 IP / 节点", "Click to copy egress IP / region"))
+                        .help(regionText.isEmpty
+                              ? L("点击复制公网出口 IP", "Click to copy public egress IP")
+                              : L("公网出口 (\(regionText)) · 点击复制", "Public egress (\(regionText)) · Click to copy"))
                     }
                 }
                 Spacer(minLength: 4)

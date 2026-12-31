@@ -115,7 +115,7 @@ extension AITokenLedgerService {
             return ProviderHealthItem(provider: name, status: ev.total > 0 ? "ok" : "idle", eventsToday: ev.today, eventsTotal: ev.total)
         }
 
-        let hash = "\(todayBucket.total):\(grand.total):\(quotas.count):\(netSnap.aiExitTZ?.tz ?? "")"
+        let hash = "\(todayBucket.total):\(grand.total):\(quotas.count):\(netSnap.aiExitTZ?.tz ?? ""):\(netSnap.aiExitTZ?.ip ?? "")"
         let iso = ISO8601DateFormatter().string(from: now)
 
         let live = LiveSnapshot(

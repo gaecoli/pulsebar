@@ -76,11 +76,16 @@ final class EgressGeoService {
         var resolved: EgressTZInfo?
         if hasSurge, let (policy, iata) = probeSurgePoP(), let pop = Self.iataPopTable[iata] {
             let loc = Self.countryLocaleTable[pop.country] ?? "en_US.UTF-8"
-            resolved = EgressTZInfo(node: policy, country: pop.country, city: pop.city, tz: pop.tz, locale: loc)
+            let pubIP = probePublicIP()
+            resolved = EgressTZInfo(node: policy, country: pop.country, city: pop.city, tz: pop.tz, locale: loc, ip: pubIP)
         }
 
         if resolved == nil {
             resolved = probeIPWhoIs()
+        }
+
+        if resolved == nil, let pubIP = probePublicIP() {
+            resolved = EgressTZInfo(node: nil, country: nil, city: nil, tz: nil, locale: nil, ip: pubIP)
         }
 
         if let r = resolved {
@@ -141,5 +146,20 @@ final class EgressGeoService {
         let cc = (dto.country_code ?? "US").uppercased()
         let loc = Self.countryLocaleTable[cc] ?? "en_US.UTF-8"
         return EgressTZInfo(node: nil, country: cc, city: dto.city, tz: tz, locale: loc, ip: dto.ip)
+    }
+
+    private func probePublicIP() -> String? {
+        for endpoint in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
+            let (code, out) = PulseBarSystemOps.runProcess(
+                path: "/usr/bin/curl",
+                args: ["-fsSL", "-4", "-m", "2", "-A", "PulseBar/2.0", endpoint],
+                mergeStderr: false
+            )
+            let ip = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == 0, !ip.isEmpty, ip.count <= 45, !ip.contains("<"), !ip.contains(" ") {
+                return ip
+            }
+        }
+        return nil
     }
 }
