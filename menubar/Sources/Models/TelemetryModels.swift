@@ -162,6 +162,7 @@ struct QuotaInfo: Codable, Identifiable {
     var burnRatePctHr: Double? = nil
     var estExhaustMins: Int? = nil
     var buckets: [String: Double]? = nil
+    var bucketResets: [String: Int64]? = nil
     var balanceCNY: Double? = nil
     var spentTodayCNY: Double? = nil
     var spent7dCNY: Double? = nil

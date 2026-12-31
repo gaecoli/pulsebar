@@ -208,6 +208,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private let updateStateLock = NSLock()
     private var lastUpdateFailureAt: TimeInterval = 0
     private var isTerminating = false
+    private let instanceLock = PulseBarPolicy.SingleInstanceLock()
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var displayAssertionID: IOPMAssertionID = 0
@@ -236,6 +237,22 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        let lockPath = (NSHomeDirectory() as NSString).appendingPathComponent(".cache/pulsebar/host.lock")
+        let waitSec: Double = args.contains("--relaunch") ? 3.0 : 0.0
+        guard instanceLock.acquire(at: lockPath, waitUpToSeconds: waitSec) else {
+            // Another PulseBar Host is already running: never create a duplicate menu bar icon.
+            if args.contains("--preview") {
+                HostIPC.post(HostIPC.togglePanel)
+            } else if args.contains("--quick-preview") {
+                HostIPC.post(HostIPC.toggleQuick)
+            } else if args.contains("--finder-preview") {
+                HostIPC.post(HostIPC.toggleFinder)
+            }
+            NSApp.terminate(nil)
+            return
+        }
+
         HostAppDelegate.shared = self
         applyDockPolicy()
         setupStatusItem()
@@ -251,7 +268,6 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             malloc_zone_pressure_relief(nil, 0)
         }
 
-        let args = CommandLine.arguments
         if args.contains("--preview") {
             launchOrSignalUI(flag: "--ui-panel", notify: HostIPC.togglePanel)
         } else if args.contains("--quick-preview") {
@@ -289,6 +305,19 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         if let proc = uiProcess, proc.isRunning {
             proc.terminate()
         }
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        if let item = hiddenBarToggleItem {
+            NSStatusBar.system.removeStatusItem(item)
+            hiddenBarToggleItem = nil
+        }
+        if let item = hiddenBarSpacerItem {
+            NSStatusBar.system.removeStatusItem(item)
+            hiddenBarSpacerItem = nil
+        }
+        instanceLock.release()
         CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
     }
 
@@ -1010,10 +1039,15 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async {
                 if let proc = me.uiProcess, proc.isRunning { proc.terminate() }
+                if let item = me.statusItem {
+                    NSStatusBar.system.removeStatusItem(item)
+                    me.statusItem = nil
+                }
+                me.instanceLock.release()
                 let appURL = Bundle.main.bundleURL
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                p.arguments = ["-n", "-g", appURL.path]
+                p.arguments = ["-n", "-g", appURL.path, "--args", "--relaunch"]
                 try? p.run()
                 NSApp.terminate(nil)
             }

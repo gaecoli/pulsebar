@@ -84,13 +84,13 @@ struct PopoverView: View {
                 .ignoresSafeArea()
 
             HStack(spacing: 0) {
-                sidebarRail
+                SidebarRailView(store: store, tabNS: tabNS)
                 Rectangle()
                     .fill(DS.Palette.hairline)
                     .frame(width: 1)
                     .ignoresSafeArea()
                 VStack(spacing: 8) {
-                    headerBar
+                    DashboardHeaderView(store: store, hw: hw, onClose: onClose)
                         .background(WindowDragArea())
                     if store.hasUpdate, let latest = store.latestVersion {
                         Button(action: { store.performSelfUpgrade() }) {
@@ -131,6 +131,7 @@ struct PopoverView: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        .background(ZeroScrollbarHelper())
                     }
                     .scrollIndicators(.hidden)
                     .frame(maxHeight: .infinity)
@@ -191,7 +192,10 @@ struct PopoverView: View {
                 }
             }
         }
-        .onDisappear { store.setPanelVisible(false) }
+        .onDisappear {
+            store.setPanelVisible(false)
+            ProcessIconCache.clear()
+        }
     }
 
     private var keyboardShortcutsLayer: some View {
@@ -220,267 +224,6 @@ struct PopoverView: View {
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
-    }
-
-    private var sidebarRail: some View {
-        let hs = store.healthScore
-        let hCol: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
-        let warns = store.doctorLines.filter { !$0.ok }.count
-
-        return VStack(alignment: .leading, spacing: 8) {
-            // Brand header (single compact row, drag handle area)
-            HStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(DS.Palette.accent)
-                Text("PulseBar")
-                    .font(.system(size: 14, weight: .bold))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 4)
-                Text(L("\(hs.score)分", "\(hs.score)"))
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(hCol)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(hCol.opacity(0.16), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help(L("系统健康分：\(hs.score)（\(hs.label)）", "Health score: \(hs.score) (\(hs.label))"))
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
-            .background(WindowDragArea())
-
-            Divider().opacity(0.18)
-
-            VStack(spacing: 3) {
-                ForEach(MonitorTab.allCases, id: \.self) { t in
-                    let isSelected = store.selectedTab == t
-                    let badgeText: String? = {
-                        switch t {
-                        case .startup:
-                            return warns > 0 ? "\(warns)!" : nil
-                        default:
-                            return nil
-                        }
-                    }()
-                    Button {
-                        store.selectedTab = t
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: t.icon)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 16)
-                                .foregroundStyle(isSelected ? DS.Palette.accent : .secondary)
-                            Text(t.title)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            Spacer(minLength: 2)
-                            if let b = badgeText {
-                                Text(b)
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background((b.hasSuffix("!") ? Color.orange : Color.white).opacity(0.16), in: Capsule())
-                                    .foregroundStyle(b.hasSuffix("!") ? .orange : .secondary)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.82))
-                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.6))
-                                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
-                                    .matchedGeometryEffect(id: "activeTab", in: tabNS)
-                            }
-                        }
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Spacer(minLength: 0)
-                .frame(maxWidth: .infinity)
-                .background(WindowDragArea())
-
-            Divider().opacity(0.18)
-
-            HStack(spacing: 6) {
-                Button(action: { store.checkForUpdates(manual: true) }) {
-                    HStack(spacing: 4) {
-                        Label(store.hasUpdate ? L("更新 v\(store.latestVersion ?? "")", "v\(store.latestVersion ?? "")") : L("检查更新", "Updates"), systemImage: "arrow.down.circle")
-                            .font(.system(size: 10.5, weight: store.hasUpdate ? .semibold : .medium))
-                            .lineLimit(1)
-                        if store.hasUpdate {
-                            Circle().fill(DS.Palette.accent).frame(width: 5, height: 5)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
-
-                Spacer(minLength: 0)
-
-                Button(action: {
-                    if let url = URL(string: "https://github.com/gaecoli/pulsebar") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary.opacity(0.85))
-                }
-                .buttonStyle(.plain)
-                .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
-
-                Button(L("退出", "Quit")) { AppDelegate.sharedDelegate?.quitEntireApp() }
-                    .font(.system(size: 10.5))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 4)
-        }
-        .padding(10)
-        .frame(width: DS.Size.sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .background(DS.Palette.sidebarFill)
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(presenceColor)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(store.hostDeviceLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                let specPrefix = store.hostSpecText.isEmpty ? presenceText : store.hostSpecText
-                Text(L("\(specPrefix) · 已运行 \(store.hostUptimeText)", "\(specPrefix) · Up \(store.hostUptimeText)"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if store.cameraInUse || store.micInUse {
-                HStack(spacing: 3.5) {
-                    if store.cameraInUse {
-                        Image(systemName: "video.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(DS.Palette.success)
-                    }
-                    if store.micInUse {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(DS.Palette.warning)
-                    }
-                    Text(store.cameraInUse && store.micInUse ? L("音画中", "Cam+Mic") : (store.cameraInUse ? L("摄像头", "Camera") : L("麦克风", "Mic")))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(store.cameraInUse ? DS.Palette.success : DS.Palette.warning)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
-                .help(store.cameraInUse && store.micInUse ? L("摄像头与麦克风使用中", "Camera and microphone in use") : (store.cameraInUse ? L("摄像头使用中", "Camera in use") : L("麦克风使用中", "Microphone in use")))
-            }
-            // Quick Menu Bar Icon Finder & Hidden Bar rescue (⌘K)
-            Button(action: {
-                AppDelegate.sharedDelegate?.toggleMenuBarFinder()
-            }) {
-                Image(systemName: "menubar.rectangle")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(L("查找菜单栏图标 & 收纳 (⌘K)", "Menu Bar Icon Finder & Hidden Bar (⌘K)"))
-
-            // Keep-awake coffee duration menu (single click picks duration or turns off)
-            Menu {
-                Button(L("常亮", "Indefinitely")) { store.startKeepAwake(seconds: nil, label: "常亮") }
-                Divider()
-                Button(L("30 分钟", "30 min")) { store.startKeepAwake(seconds: 1800, label: "30m") }
-                Button(L("1 小时", "1 hour")) { store.startKeepAwake(seconds: 3600, label: "1h") }
-                Button(L("2 小时", "2 hours")) { store.startKeepAwake(seconds: 7200, label: "2h") }
-                Button(L("4 小时", "4 hours")) { store.startKeepAwake(seconds: 14400, label: "4h") }
-                if store.keepAwake {
-                    Divider()
-                    Button(L("停止常亮", "Turn Off")) { store.stopKeepAwake() }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
-                        .font(.system(size: 11, weight: .semibold))
-                    if let badge = store.keepAwakeBadge {
-                        Text(badge == "常亮" ? L("常亮", "ON") : badge)
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    }
-                }
-                .foregroundStyle(store.keepAwake ? .orange : .primary)
-                .padding(.horizontal, store.keepAwake ? 7 : 0)
-                .frame(minWidth: 24, minHeight: 24)
-                .background(store.keepAwake ? Color.orange.opacity(0.22) : Color.white.opacity(0.12), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                .contentShape(Capsule())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(store.keepAwake ? L("常亮中 (\(store.keepAwakeBadge ?? "持续"))", "Keeping awake (\(store.keepAwakeBadge ?? "on"))") : L("保持常亮", "Keep awake"))
-
-            // Pin window toggle (keep open on outside click)
-            Button(action: {
-                store.pinWindow.toggle()
-                store.showToast(store.pinWindow ? L("窗口已固定（点外部不关闭）", "Window pinned") : L("已取消固定", "Window unpinned"))
-            }) {
-                Image(systemName: store.pinWindow ? "pin.fill" : "pin")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(store.pinWindow ? .orange : .secondary)
-                    .frame(width: 24, height: 24)
-                    .background(store.pinWindow ? Color.orange.opacity(0.20) : Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(store.pinWindow ? L("窗口已固定（点击取消）", "Unpin window") : L("固定窗口（点外部不关闭）", "Pin window"))
-
-            // Manual refresh
-            Button(action: {
-                if store.selectedTab.isMaintenance {
-                    store.refreshMaintenance(force: true)
-                } else {
-                    hw.refreshBluetoothBatteriesFast()
-                    store.triggerRefresh()
-                }
-            }) {
-                Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(L("刷新", "Refresh"))
-
-            if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Color.white.opacity(0.08), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(L("收起", "Close"))
-            }
-        }
     }
 
     // MARK: - Helpers
@@ -586,6 +329,286 @@ struct PopoverView: View {
         case 1_000_000...: return String(format: "%.2fM", Double(n) / 1e6)
         case 1_000...: return String(format: "%.1fK", Double(n) / 1e3)
         default: return "\(n)"
+        }
+    }
+}
+
+// Isolated Sidebar Rail: observes healthScore/doctorLines/hasUpdate independently so 3s ticks never re-render the ScrollView!
+private struct SidebarRailView: View {
+    let store: MonitorStore
+    let tabNS: Namespace.ID
+
+    var body: some View {
+        let hs = store.healthScore
+        let hCol: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
+        let warns = store.doctorLines.filter { !$0.ok }.count
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(DS.Palette.accent)
+                Text("PulseBar")
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                Text(L("\(hs.score)分", "\(hs.score)"))
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(hCol)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(hCol.opacity(0.16), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help(L("系统健康分：\(hs.score)（\(hs.label)）", "Health score: \(hs.score) (\(hs.label))"))
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+            .background(WindowDragArea())
+
+            Divider().opacity(0.18)
+
+            VStack(spacing: 3) {
+                ForEach(MonitorTab.allCases, id: \.self) { t in
+                    let isSelected = store.selectedTab == t
+                    let badgeText: String? = (t == .startup && warns > 0) ? "\(warns)!" : nil
+                    Button {
+                        store.selectedTab = t
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: t.icon)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(width: 16)
+                                .foregroundStyle(isSelected ? DS.Palette.accent : .secondary)
+                            Text(t.title)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            Spacer(minLength: 2)
+                            if let b = badgeText {
+                                Text(b)
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background((b.hasSuffix("!") ? Color.orange : Color.white).opacity(0.16), in: Capsule())
+                                    .foregroundStyle(b.hasSuffix("!") ? .orange : .secondary)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.82))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.6))
+                                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+                                    .matchedGeometryEffect(id: "activeTab", in: tabNS)
+                            }
+                        }
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity)
+                .background(WindowDragArea())
+
+            Divider().opacity(0.18)
+
+            HStack(spacing: 6) {
+                Button(action: { store.checkForUpdates(manual: true) }) {
+                    HStack(spacing: 4) {
+                        Label(store.hasUpdate ? L("更新 v\(store.latestVersion ?? "")", "v\(store.latestVersion ?? "")") : L("检查更新", "Updates"), systemImage: "arrow.down.circle")
+                            .font(.system(size: 10.5, weight: store.hasUpdate ? .semibold : .medium))
+                            .lineLimit(1)
+                        if store.hasUpdate {
+                            Circle().fill(DS.Palette.accent).frame(width: 5, height: 5)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
+
+                Spacer(minLength: 0)
+
+                Button(action: {
+                    if let url = URL(string: "https://github.com/gaecoli/pulsebar") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
+
+                Button(L("退出", "Quit")) { AppDelegate.sharedDelegate?.quitEntireApp() }
+                    .font(.system(size: 10.5))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+        }
+        .padding(10)
+        .frame(width: DS.Size.sidebarWidth)
+        .frame(maxHeight: .infinity)
+        .background(DS.Palette.sidebarFill)
+    }
+}
+
+// Isolated Dashboard Header: observes uptime/presence/privacy/keepAwake independently so 3s ticks never re-render the ScrollView!
+private struct DashboardHeaderView: View {
+    let store: MonitorStore
+    let hw: HardwareController
+    let onClose: (() -> Void)?
+
+    private var presenceColor: Color {
+        switch store.hostPresence {
+        case "active": return DS.Palette.success
+        case "working": return DS.Palette.accent
+        case "idle": return DS.Palette.warning
+        default: return .secondary
+        }
+    }
+
+    private var presenceText: String {
+        switch store.hostPresence {
+        case "active": return L("在线", "Active")
+        case "working": return L("后台运行", "Background")
+        case "idle": return L("闲置", "Idle")
+        default: return L("离开", "Away")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(presenceColor)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(store.hostDeviceLabel)
+                    .font(.system(size: 13, weight: .semibold))
+                let specPrefix = store.hostSpecText.isEmpty ? presenceText : store.hostSpecText
+                Text(L("\(specPrefix) · 已运行 \(store.hostUptimeText)", "\(specPrefix) · Up \(store.hostUptimeText)"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if store.cameraInUse || store.micInUse {
+                HStack(spacing: 3.5) {
+                    if store.cameraInUse {
+                        Image(systemName: "video.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DS.Palette.success)
+                    }
+                    if store.micInUse {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DS.Palette.warning)
+                    }
+                    Text(store.cameraInUse && store.micInUse ? L("音画中", "Cam+Mic") : (store.cameraInUse ? L("摄像头", "Camera") : L("麦克风", "Mic")))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(store.cameraInUse ? DS.Palette.success : DS.Palette.warning)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
+                .help(store.cameraInUse && store.micInUse ? L("摄像头与麦克风使用中", "Camera and microphone in use") : (store.cameraInUse ? L("摄像头使用中", "Camera in use") : L("麦克风使用中", "Microphone in use")))
+            }
+            Button(action: {
+                AppDelegate.sharedDelegate?.toggleMenuBarFinder()
+            }) {
+                Image(systemName: "menubar.rectangle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(L("查找菜单栏图标 & 收纳 (⌘K)", "Menu Bar Icon Finder & Hidden Bar (⌘K)"))
+
+            Menu {
+                Button(L("常亮", "Indefinitely")) { store.startKeepAwake(seconds: nil, label: "常亮") }
+                Divider()
+                Button(L("30 分钟", "30 min")) { store.startKeepAwake(seconds: 1800, label: "30m") }
+                Button(L("1 小时", "1 hour")) { store.startKeepAwake(seconds: 3600, label: "1h") }
+                Button(L("2 小时", "2 hours")) { store.startKeepAwake(seconds: 7200, label: "2h") }
+                Button(L("4 小时", "4 hours")) { store.startKeepAwake(seconds: 14400, label: "4h") }
+                if store.keepAwake {
+                    Divider()
+                    Button(L("停止常亮", "Turn Off")) { store.stopKeepAwake() }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
+                        .font(.system(size: 11, weight: .semibold))
+                    if let badge = store.keepAwakeBadge {
+                        Text(badge == "常亮" ? L("常亮", "ON") : badge)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    }
+                }
+                .foregroundStyle(store.keepAwake ? .orange : .primary)
+                .padding(.horizontal, store.keepAwake ? 7 : 0)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(store.keepAwake ? Color.orange.opacity(0.22) : Color.white.opacity(0.12), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                .contentShape(Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(store.keepAwake ? L("常亮中 (\(store.keepAwakeBadge ?? "持续"))", "Keeping awake (\(store.keepAwakeBadge ?? "on"))") : L("保持常亮", "Keep awake"))
+
+            Button(action: {
+                store.pinWindow.toggle()
+                store.showToast(store.pinWindow ? L("窗口已固定（点外部不关闭）", "Window pinned") : L("已取消固定", "Window unpinned"))
+            }) {
+                Image(systemName: store.pinWindow ? "pin.fill" : "pin")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(store.pinWindow ? .orange : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(store.pinWindow ? Color.orange.opacity(0.20) : Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(store.pinWindow ? L("窗口已固定（点击取消）", "Unpin window") : L("固定窗口（点外部不关闭）", "Pin window"))
+
+            Button(action: {
+                if store.selectedTab.isMaintenance {
+                    store.refreshMaintenance(force: true)
+                } else {
+                    hw.refreshBluetoothBatteriesFast()
+                    store.triggerRefresh()
+                }
+            }) {
+                Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(L("刷新", "Refresh"))
+
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L("收起", "Close"))
+            }
         }
     }
 }

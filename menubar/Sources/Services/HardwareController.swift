@@ -931,7 +931,7 @@ final class HardwareController {
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private func probeBluetoothBatteries() -> [BTPeripheralItem] {
+    func probeBluetoothBatteries() -> [BTPeripheralItem] {
         var batteryByName: [String: Int] = [:]
         var byKey: [String: BTPeripheralItem] = [:]
         var hidDevices: [(name: String, kind: String, pct: Int?)] = []

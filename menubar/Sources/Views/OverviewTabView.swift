@@ -506,13 +506,17 @@ struct CompactLoadingRow: View {
 
 // Lightweight bounded icon cache for Top Processes (resolves .app bundle icon ONCE per process name; 0 syscalls on subsequent ticks).
 @MainActor
-private enum ProcessIconCache {
+enum ProcessIconCache {
     private enum Entry {
         case image(NSImage)
         case symbol(String)
     }
 
     private static var cache: [String: Entry] = [:]
+
+    static func clear() {
+        cache.removeAll(keepingCapacity: false)
+    }
 
     static func iconOrSymbol(pid: Int32?, name: String) -> (image: NSImage?, symbol: String) {
         if let hit = cache[name] {

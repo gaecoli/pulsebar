@@ -216,13 +216,11 @@ extension PopoverView {
                     .lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.09))
-                        Capsule()
-                            .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
-                    }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DS.Palette.trackBg)
+                    Capsule()
+                        .fill(LinearGradient(colors: [DS.Palette.accentSoft, DS.Palette.accent], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(4, 64 * CGFloat(ratio)))
                 }
                 .frame(width: 64, height: 4.5)
 

@@ -108,7 +108,7 @@ enum HeadlessCLI {
         let powerMode = bat.charging ? "charging" : (bat.onAC ? "AC" : "battery")
         let batDesc = bat.pct >= 0 ? "\(bat.pct)% (\(powerMode)\(wattsStr), health=\(bat.healthPct)%)" : "AC Power"
         print(String(format: "Net/Power: ↓ %.1f KB/s  ↑ %.1f KB/s | %@", net.rxKBps, net.txKBps, batDesc))
-        let btAccs = HardwareController.shared.probeAccessoryPowerSources()
+        let btAccs = HardwareController.shared.probeBluetoothBatteries()
         if !btAccs.isEmpty {
             let btSummary = btAccs.map { bt -> String in
                 let chg = bt.isCharging ? "⚡" : ""

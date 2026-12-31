@@ -182,6 +182,7 @@ struct MenuBarFinderView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 20)
+                            .background(ZeroScrollbarHelper())
                     } else {
                         VStack(spacing: 4) {
                             ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
@@ -294,6 +295,7 @@ struct MenuBarFinderView: View {
                                 }
                             }
                         }
+                        .background(ZeroScrollbarHelper())
                     }
                 }
                 .scrollIndicators(.hidden)

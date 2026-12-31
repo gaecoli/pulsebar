@@ -14,6 +14,64 @@ struct WindowDragArea: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+// Hides macOS legacy mouse-connected NSScroller cleanly with zero per-frame/per-scroll work.
+struct ZeroScrollbarHelper: NSViewRepresentable {
+    private final class HelperView: NSView {
+        private var styleObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            hideEnclosingScrollers()
+            DispatchQueue.main.async { [weak self] in
+                self?.hideEnclosingScrollers()
+            }
+            if styleObserver == nil {
+                styleObserver = NotificationCenter.default.addObserver(
+                    forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.hideEnclosingScrollers()
+                }
+            }
+        }
+
+        deinit {
+            if let obs = styleObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        func hideEnclosingScrollers() {
+            var cur = superview
+            while let v = cur {
+                if let sv = v as? NSScrollView {
+                    sv.scrollerStyle = .overlay
+                    sv.autohidesScrollers = true
+                    if sv.hasVerticalScroller { sv.hasVerticalScroller = false }
+                    if sv.hasHorizontalScroller { sv.hasHorizontalScroller = false }
+                    sv.verticalScroller?.isHidden = true
+                    sv.verticalScroller?.alphaValue = 0
+                    sv.horizontalScroller?.isHidden = true
+                    sv.horizontalScroller?.alphaValue = 0
+                    break
+                }
+                cur = v.superview
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = HelperView(frame: .zero)
+        v.isHidden = true
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? HelperView)?.hideEnclosingScrollers()
+    }
+}
+
 struct VisualEffectBackdrop: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .popover
     var blending: NSVisualEffectView.BlendingMode = .behindWindow

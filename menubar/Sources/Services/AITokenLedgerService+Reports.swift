@@ -61,14 +61,32 @@ extension AITokenLedgerService {
         _ = PulseBarPolicy.writePrivateFileAtomic(data: data, to: quotasCachePath)
     }
 
+    // Returns true if any quota reset window was in the future when fetched and has now elapsed (>5s grace).
+    static func hasCrossedQuotaReset(quotas: [QuotaInfo], fetchedAt: Date, now: Date) -> Bool {
+        let fetchedMs = Int64(fetchedAt.timeIntervalSince1970 * 1000.0)
+        let nowGraceMs = Int64((now.timeIntervalSince1970 - 5.0) * 1000.0)
+        guard nowGraceMs > fetchedMs else { return false }
+        for q in quotas {
+            if let r = q.fiveHourReset, r > fetchedMs && r <= nowGraceMs { return true }
+            if let r = q.weeklyReset, r > fetchedMs && r <= nowGraceMs { return true }
+            if let br = q.bucketResets {
+                for r in br.values where r > fetchedMs && r <= nowGraceMs { return true }
+            }
+        }
+        return false
+    }
+
     func buildSnapshots(refreshQuotasAndGeo: Bool = false, allowExternalRefresh: Bool = true, diskUsedPct: Double = 0, diskFreeGB: Double = 0) -> (live: LiveSnapshot, summary: SummarySnapshot) {
         loadPersistedQuotasCacheIfNeeded()
         let netSnap: NetSnapshot
         if allowExternalRefresh {
+            let now = Date()
             lock.lock()
-            let quotaAge = Date().timeIntervalSince(lastQuotaFetch)
+            let fetchedAt = lastQuotaFetch
+            let quotaAge = now.timeIntervalSince(fetchedAt)
+            let resetCrossed = Self.hasCrossedQuotaReset(quotas: cachedQuotas, fetchedAt: fetchedAt, now: now)
             lock.unlock()
-            if refreshQuotasAndGeo || quotaAge >= PulseBarPolicy.quotaCacheTTLSec {
+            if refreshQuotasAndGeo || quotaAge >= PulseBarPolicy.quotaCacheTTLSec || (resetCrossed && quotaAge >= PulseBarPolicy.quotaFailureBackoffSec) {
                 refreshQuotas()
             }
             netSnap = EgressGeoService.shared.collectSnapshot(force: refreshQuotasAndGeo)
@@ -374,8 +392,12 @@ extension AITokenLedgerService {
             let accName = a.email ?? ""
             let st = (a.active == true ? "active:" : "") + (a.rateLimits?.status ?? "ok")
             var bm: [String: Double] = [:]
+            var br: [String: Int64] = [:]
             for b in a.rateLimits?.buckets ?? [] {
-                if let n = b.name, let u = b.usedPercent { bm[n] = u }
+                if let n = b.name, let u = b.usedPercent {
+                    bm[n] = u
+                    if let r = b.resetsAt, r > 0 { br[n] = r }
+                }
             }
             var q = QuotaInfo(
                 provider: "antigravity",
@@ -385,7 +407,8 @@ extension AITokenLedgerService {
                 fiveHourReset: a.rateLimits?.session?.resetsAt,
                 weeklyUsed: a.rateLimits?.weekly?.usedPercent,
                 weeklyReset: a.rateLimits?.weekly?.resetsAt,
-                buckets: bm.isEmpty ? nil : bm
+                buckets: bm.isEmpty ? nil : bm,
+                bucketResets: br.isEmpty ? nil : br
             )
             if let used = q.fiveHourUsed, used > 0 && used < 100 {
                 let key = "antigravity|\(q.account)"
@@ -441,9 +464,13 @@ extension AITokenLedgerService {
             let hasData = dto.session != nil || dto.weekly != nil || !(dto.buckets ?? []).isEmpty || dto.prepaidBalance != nil
             guard dto.status == "ok" || hasData else { continue }
             var bm: [String: Double] = [:]
+            var br: [String: Int64] = [:]
             var rst: Int64? = dto.weekly?.resetsAt
             for b in dto.buckets ?? [] {
-                if let n = b.name, let u = b.usedPercent { bm[n] = u }
+                if let n = b.name, let u = b.usedPercent {
+                    bm[n] = u
+                    if let r = b.resetsAt, r > 0 { br[n] = r }
+                }
                 if rst == nil, let r = b.resetsAt, r > 0 { rst = r }
             }
             let acc = dto.usageMetadata?.account?.email ?? dto.usageMetadata?.account?.id ?? ""
@@ -457,7 +484,8 @@ extension AITokenLedgerService {
                 fiveHourReset: dto.session?.resetsAt,
                 weeklyUsed: dto.weekly?.usedPercent,
                 weeklyReset: rst,
-                buckets: bm.isEmpty ? nil : bm
+                buckets: bm.isEmpty ? nil : bm,
+                bucketResets: br.isEmpty ? nil : br
             ))
         }
 

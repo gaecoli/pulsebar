@@ -747,8 +747,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) })
         } ?? NSScreen.main
         let sf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let idealW = max(DS.Size.panelMinWidth, min(DS.Size.panelWidth, floor(sf.width * 0.56)))
-        let idealH = max(DS.Size.panelMinHeight, min(DS.Size.panelHeight, floor(sf.height * 0.78)))
+        let idealW = max(DS.Size.panelMinWidth, min(DS.Size.panelWidth, floor(sf.width * 0.62)))
+        let idealH = max(DS.Size.panelMinHeight, min(DS.Size.panelHeight, floor(sf.height * 0.82)))
         let panelW: CGFloat = min(idealW, max(DS.Size.panelMinWidth, sf.width - 36))
         let panelH: CGFloat = min(idealH, max(DS.Size.panelMinHeight, sf.height - 48))
 
@@ -759,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         p.minSize = NSSize(width: DS.Size.panelMinWidth, height: DS.Size.panelMinHeight)
-        p.maxSize = NSSize(width: min(1120, sf.width - 24), height: min(920, sf.height - 32))
+        p.maxSize = NSSize(width: min(1240, sf.width - 24), height: min(980, sf.height - 32))
         p.onDismiss = { [weak self] in self?.hidePanel() }
         p.contentViewController = vc
         p.isOpaque = false

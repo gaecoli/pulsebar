@@ -138,4 +138,48 @@ enum PulseBarPolicy {
         }
         return data
     }
+
+    // Kernel-enforced single-instance exclusive flock for the PulseBar menu bar Host.
+    // Automatically released by XNU on exit or crash — zero stale lockfiles, zero duplicate menu bar icons.
+    final class SingleInstanceLock {
+        private var fd: Int32 = -1
+
+        func acquire(at path: String, waitUpToSeconds: Double = 0) -> Bool {
+            if fd >= 0 { return true }
+            let dir = (path as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            chmod(dir, 0o700)
+
+            let rawFD = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard rawFD >= 0 else { return true }
+
+            let deadline = Date().addingTimeInterval(max(0, waitUpToSeconds))
+            while true {
+                if flock(rawFD, LOCK_EX | LOCK_NB) == 0 {
+                    fchmod(rawFD, 0o600)
+                    _ = ftruncate(rawFD, 0)
+                    let pidStr = "\(getpid())\n"
+                    _ = pidStr.withCString { ptr in write(rawFD, ptr, strlen(ptr)) }
+                    fd = rawFD
+                    return true
+                }
+                if Date() >= deadline {
+                    close(rawFD)
+                    return false
+                }
+                usleep(50_000)
+            }
+        }
+
+        func release() {
+            guard fd >= 0 else { return }
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+            fd = -1
+        }
+
+        deinit {
+            release()
+        }
+    }
 }

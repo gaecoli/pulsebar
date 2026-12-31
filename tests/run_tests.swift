@@ -396,6 +396,40 @@ enum PulseBarTestRunner {
             expect(false, "posix_spawn(/usr/bin/true) succeeded for ZombieReaper test")
         }
 
+        // 20. Per-bucket reset accuracy & crossed-reset boundary detection
+        let baseSec = 1_800_000_000.0
+        let fetchedAt = Date(timeIntervalSince1970: baseSec)
+        let b5hResetMs = Int64((baseSec + 120.0) * 1000.0)
+        let bWkResetMs = Int64((baseSec + 86_400.0) * 1000.0)
+        let b3pResetMs = Int64((baseSec + 106_000.0) * 1000.0)
+        let sampleQ = QuotaInfo(
+            provider: "antigravity",
+            account: "test@example.com",
+            status: "active:ok",
+            fiveHourUsed: 85,
+            fiveHourReset: b5hResetMs,
+            weeklyUsed: 93,
+            weeklyReset: bWkResetMs,
+            buckets: ["Gemini · 5h": 85, "Gemini · Weekly": 93, "Claude/GPT": 100],
+            bucketResets: ["Gemini · 5h": b5hResetMs, "Gemini · Weekly": bWkResetMs, "Claude/GPT": b3pResetMs]
+        )
+        let encQ = try? JSONEncoder().encode(sampleQ)
+        let decQ = encQ.flatMap { try? JSONDecoder().decode(QuotaInfo.self, from: $0) }
+        expect(decQ?.bucketResets?["Claude/GPT"] == b3pResetMs && decQ?.bucketResets?["Gemini · Weekly"] == bWkResetMs, "QuotaInfo preserves exact distinct per-bucket reset timestamps")
+        expect(!AITokenLedgerService.hasCrossedQuotaReset(quotas: [sampleQ], fetchedAt: fetchedAt, now: Date(timeIntervalSince1970: baseSec + 60.0)), "hasCrossedQuotaReset is false before reset timestamp")
+        expect(!AITokenLedgerService.hasCrossedQuotaReset(quotas: [sampleQ], fetchedAt: fetchedAt, now: Date(timeIntervalSince1970: baseSec + 122.0)), "hasCrossedQuotaReset respects 5s grace window")
+        expect(AITokenLedgerService.hasCrossedQuotaReset(quotas: [sampleQ], fetchedAt: fetchedAt, now: Date(timeIntervalSince1970: baseSec + 130.0)), "hasCrossedQuotaReset turns true after reset window elapses")
+
+        // 21. Kernel flock SingleInstanceLock prevents duplicate menu bar Host processes
+        let lockPath = tmpDir.appendingPathComponent("host_single.lock").path
+        let lock1 = PulseBarPolicy.SingleInstanceLock()
+        let lock2 = PulseBarPolicy.SingleInstanceLock()
+        expect(lock1.acquire(at: lockPath), "First Host instance acquires exclusive flock")
+        expect(!lock2.acquire(at: lockPath), "Second concurrent Host instance is rejected immediately (no duplicate menu bar icon)")
+        lock1.release()
+        expect(lock2.acquire(at: lockPath), "After first Host releases lock, replacement Host acquires it cleanly")
+        lock2.release()
+
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

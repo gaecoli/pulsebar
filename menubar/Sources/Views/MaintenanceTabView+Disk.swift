@@ -139,7 +139,6 @@ extension PopoverView {
 private struct DiskLensCard: View {
     let store: MonitorStore
     let breadcrumbSegments: (String, String) -> [(label: String, path: String)]
-    @State private var hoveredDiskEntryID: String?
 
     var body: some View {
         let home = NSHomeDirectory()
@@ -321,50 +320,27 @@ private struct DiskLensCard: View {
                     ]
                     let sizedTop = Array(rep.entries.filter { $0.bytes > 0 }.prefix(6))
                     if !sizedTop.isEmpty && rep.totalBytes > 0 {
+                        let sumTop = sizedTop.reduce(0.0) { $0 + Double($1.bytes) }
+                        let rem = max(0.0, denom - sumTop)
+                        let hasRem = rem / denom > 0.005
+                        let rawWeights: [Double] = sizedTop.map { Double($0.bytes) / denom } + (hasRem ? [rem / denom] : [])
+                        let weightSum = max(rawWeights.reduce(0, +), 0.0001)
                         VStack(alignment: .leading, spacing: 6) {
-                            GeometryReader { geo in
-                                let totalW = max(1, geo.size.width)
-                                let sumTop = sizedTop.reduce(0.0) { $0 + Double($1.bytes) }
-                                let rem = max(0.0, denom - sumTop)
-                                let hasRem = rem / denom > 0.005
-                                let rawWeights: [Double] = sizedTop.map { Double($0.bytes) / denom } + (hasRem ? [rem / denom] : [])
-                                let weightSum = max(rawWeights.reduce(0, +), 0.0001)
-                                HStack(spacing: 0) {
-                                    ForEach(Array(sizedTop.enumerated()), id: \.element.id) { idx, item in
-                                        let normFrac = rawWeights[idx] / weightSum
-                                        let col = segPalette[idx % segPalette.count]
-                                        let isHov = hoveredDiskEntryID == item.id
-                                        let showSep = idx < sizedTop.count - 1 || hasRem
-                                        Rectangle()
-                                            .fill(col.opacity(hoveredDiskEntryID == nil || isHov ? 1.0 : 0.35))
-                                            .frame(width: max(2, totalW * CGFloat(normFrac)))
-                                            .overlay(alignment: .trailing) {
-                                                if showSep {
-                                                    Rectangle()
-                                                        .fill(Color.white.opacity(0.28))
-                                                        .frame(width: 0.75)
-                                                }
-                                            }
-                                            .onHover { inside in
-                                                hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
-                                            }
-                                            .onTapGesture {
-                                                if item.isDirectory {
-                                                    hoveredDiskEntryID = nil
-                                                    store.scanDiskSpace(path: item.path)
-                                                }
-                                            }
-                                            .help("\(item.name) · \(PulseBarHygiene.fmtBytes(item.bytes)) (\(Int(round((Double(item.bytes) / denom) * 100)))%)")
+                            Canvas { ctx, size in
+                                var x: CGFloat = 0
+                                for (idx, w) in rawWeights.enumerated() {
+                                    let segW = max(2, size.width * CGFloat(w / weightSum))
+                                    let col: Color = idx < sizedTop.count
+                                        ? segPalette[idx % segPalette.count]
+                                        : DS.Palette.trackBg
+                                    ctx.fill(Path(CGRect(x: x, y: 0, width: segW, height: size.height)), with: .color(col))
+                                    if idx < rawWeights.count - 1 {
+                                        ctx.fill(Path(CGRect(x: x + segW - 0.75, y: 0, width: 0.75, height: size.height)), with: .color(Color.white.opacity(0.28)))
                                     }
-                                    if hasRem {
-                                        Rectangle()
-                                            .fill(DS.Palette.trackBg)
-                                            .frame(maxWidth: .infinity)
-                                            .help(L("其余项目 · \(PulseBarHygiene.fmtBytes(Int64(rem)))", "Other · \(PulseBarHygiene.fmtBytes(Int64(rem)))"))
-                                    }
+                                    x += segW
                                 }
                             }
-                            .frame(height: 14)
+                            .frame(height: 12)
                             .background(DS.Palette.trackBg)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(
@@ -375,11 +351,9 @@ private struct DiskLensCard: View {
                             HStack(spacing: 10) {
                                 ForEach(Array(sizedTop.prefix(4).enumerated()), id: \.element.id) { idx, item in
                                     let col = segPalette[idx % segPalette.count]
-                                    let isHov = hoveredDiskEntryID == item.id
                                     let pctInt = Int(round((Double(item.bytes) / denom) * 100))
                                     Button {
                                         if item.isDirectory {
-                                            hoveredDiskEntryID = nil
                                             store.scanDiskSpace(path: item.path)
                                         }
                                     } label: {
@@ -388,8 +362,8 @@ private struct DiskLensCard: View {
                                                 .fill(col)
                                                 .frame(width: 7, height: 7)
                                             Text(item.name)
-                                                .font(.system(size: 10, weight: isHov ? .semibold : .medium))
-                                                .foregroundStyle(isHov ? .primary : .secondary)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                             Text("\(pctInt)%")
                                                 .font(.system(size: 9.5, design: .monospaced))
@@ -397,9 +371,6 @@ private struct DiskLensCard: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
-                                    .onHover { inside in
-                                        hoveredDiskEntryID = inside ? item.id : (hoveredDiskEntryID == item.id ? nil : hoveredDiskEntryID)
-                                    }
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -411,7 +382,6 @@ private struct DiskLensCard: View {
                         ForEach(rep.entries.prefix(12)) { item in
                             let ratio = min(1.0, max(0.04, Double(item.bytes) / Double(maxBytes)))
                             let sharePct = Double(item.bytes) * 100.0 / denom
-                            let isHov = hoveredDiskEntryID == item.id
                             HStack(spacing: 10) {
                                 Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
                                     .font(.system(size: 16))
@@ -452,7 +422,7 @@ private struct DiskLensCard: View {
                                 if item.isDirectory {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(isHov ? DS.Palette.accent : .secondary.opacity(0.65))
+                                        .foregroundStyle(.secondary.opacity(0.65))
                                         .frame(width: 12, height: 12)
                                 } else {
                                     Color.clear.frame(width: 12, height: 12)
@@ -492,24 +462,16 @@ private struct DiskLensCard: View {
                             .padding(.horizontal, 11)
                             .padding(.vertical, 8.5)
                             .background(
-                                (isHov && item.isDirectory ? DS.Palette.accent.opacity(0.08) : DS.Palette.surfaceSubtle),
+                                DS.Palette.surfaceSubtle,
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(isHov && item.isDirectory ? DS.Palette.accent.opacity(0.28) : DS.Palette.hairline, lineWidth: 0.6)
+                                    .strokeBorder(DS.Palette.hairline, lineWidth: 0.6)
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .onHover { inside in
-                                if inside {
-                                    hoveredDiskEntryID = item.id
-                                } else if hoveredDiskEntryID == item.id {
-                                    hoveredDiskEntryID = nil
-                                }
-                            }
                             .onTapGesture {
                                 if item.isDirectory {
-                                    hoveredDiskEntryID = nil
                                     store.scanDiskSpace(path: item.path)
                                 }
                             }

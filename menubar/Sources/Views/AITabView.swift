@@ -53,19 +53,62 @@ enum AIViewHelpers {
         return df
     }()
 
-    static func fmtResetCompact(_ ms: Int64?) -> (short: String, full: String)? {
+    static let quotaResetTimeFmt: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    static let quotaResetDateFmt: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "M/d"
+        return df
+    }()
+
+    struct ResetDisplay {
+        let short: String       // e.g. "14m后" / "1d17h后" / "即将重置"
+        let clock: String       // e.g. "23:40" or "1/2"
+        let full: String        // tooltip: "14m后重置 (12/31 23:40)"
+        let remainingSec: Int
+        let resetAtMs: Int64
+    }
+
+    static func fmtResetCompact(_ ms: Int64?) -> ResetDisplay? {
         guard let ms, ms > 0 else { return nil }
         let target = Date(timeIntervalSince1970: Double(ms) / 1000.0)
         let stamp = quotaResetFmt.string(from: target)
         let delta = Int(target.timeIntervalSinceNow)
-        if delta > 60 {
-            let d = delta / 86400
-            let h = (delta % 86400) / 3600
-            let m = (delta % 3600) / 60
-            let rel = d > 0 ? "\(d)d\(h)h" : (h > 0 ? "\(h)h\(m)m" : "\(m)m")
-            return (rel, L("\(rel)后重置 (\(stamp))", "Resets in \(rel) (\(stamp))"))
+        if delta <= 0 {
+            return ResetDisplay(
+                short: L("即将重置", "Resetting"),
+                clock: "",
+                full: L("配额即将刷新 (\(stamp))", "Quota refreshing soon (\(stamp))"),
+                remainingSec: 0,
+                resetAtMs: ms
+            )
         }
-        return (stamp, L("\(stamp) 重置", "Resets \(stamp)"))
+        if delta < 60 {
+            let hhmm = quotaResetTimeFmt.string(from: target)
+            return ResetDisplay(
+                short: L("<1m", "<1m"),
+                clock: hhmm,
+                full: L("不到 1 分钟后重置 (\(stamp))", "Resets in <1m (\(stamp))"),
+                remainingSec: delta,
+                resetAtMs: ms
+            )
+        }
+        let d = delta / 86400
+        let h = (delta % 86400) / 3600
+        let m = (delta % 3600) / 60
+        let rel = d > 0 ? "\(d)d\(h)h" : (h > 0 ? "\(h)h\(m)m" : "\(m)m")
+        let clock = delta < 86400 ? quotaResetTimeFmt.string(from: target) : quotaResetDateFmt.string(from: target)
+        return ResetDisplay(
+            short: rel,
+            clock: clock,
+            full: L("\(rel)后重置 (\(stamp))", "Resets in \(rel) (\(stamp))"),
+            remainingSec: delta,
+            resetAtMs: ms
+        )
     }
 
     static func shortAccountName(_ account: String, planType: String?) -> String {
@@ -522,8 +565,7 @@ private struct AIQuotasCard: View {
     private struct QuotaWindowMetric: Identifiable {
         let id: String
         let windowLabel: String
-        let resetShort: String?
-        let resetFull: String?
+        let reset: AIViewHelpers.ResetDisplay?
         let usedPct: Double
     }
 
@@ -554,23 +596,23 @@ private struct AIQuotasCard: View {
             if let buckets = q.buckets, !buckets.isEmpty {
                 for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
                     let is5h = k.lowercased().contains("five hour") || k.lowercased().contains("5h")
-                    let r = AIViewHelpers.fmtResetCompact(is5h ? q.fiveHourReset : q.weeklyReset)
+                    let exactMs = q.bucketResets?[k] ?? (is5h ? q.fiveHourReset : q.weeklyReset)
+                    let r = AIViewHelpers.fmtResetCompact(exactMs)
                     wins.append(QuotaWindowMetric(
                         id: "\(q.id)-\(k)",
                         windowLabel: AIViewHelpers.fmtBucketLabel(k),
-                        resetShort: r?.short,
-                        resetFull: r?.full,
+                        reset: r,
                         usedPct: v
                     ))
                 }
             } else {
                 if let fh = q.fiveHourUsed {
                     let r = AIViewHelpers.fmtResetCompact(q.fiveHourReset)
-                    wins.append(QuotaWindowMetric(id: "\(q.id)-5h", windowLabel: "5h", resetShort: r?.short, resetFull: r?.full, usedPct: fh))
+                    wins.append(QuotaWindowMetric(id: "\(q.id)-5h", windowLabel: "5h", reset: r, usedPct: fh))
                 }
                 if let wk = q.weeklyUsed {
                     let r = AIViewHelpers.fmtResetCompact(q.weeklyReset)
-                    wins.append(QuotaWindowMetric(id: "\(q.id)-7d", windowLabel: "7d", resetShort: r?.short, resetFull: r?.full, usedPct: wk))
+                    wins.append(QuotaWindowMetric(id: "\(q.id)-7d", windowLabel: "7d", reset: r, usedPct: wk))
                 }
             }
 
@@ -602,6 +644,19 @@ private struct AIQuotasCard: View {
 
         let criticalCount = accountCards.filter { $0.peakUsedPct >= 85 }.count
         let elevatedCount = accountCards.filter { $0.peakUsedPct >= 65 && $0.peakUsedPct < 85 }.count
+        // Soonest upcoming reset across all active/used windows for instant glanceability in the header
+        let soonestReset: (provider: String, window: String, reset: AIViewHelpers.ResetDisplay)? = {
+            var best: (provider: String, window: String, reset: AIViewHelpers.ResetDisplay)?
+            for card in accountCards {
+                for w in card.windows {
+                    guard let r = w.reset, w.usedPct > 0 else { continue }
+                    if best == nil || r.resetAtMs < best!.reset.resetAtMs {
+                        best = (card.displayProvider, w.windowLabel, r)
+                    }
+                }
+            }
+            return best
+        }()
         // Static 2-column paired rows (zero LazyVGrid scroll recycling jitter)
         let rowPairs: [(left: QuotaAccountCard, right: QuotaAccountCard?)] = stride(from: 0, to: accountCards.count, by: 2).map { idx in
             (accountCards[idx], idx + 1 < accountCards.count ? accountCards[idx + 1] : nil)
@@ -643,6 +698,24 @@ private struct AIQuotasCard: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
                                     .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                            }
+                            if let sr = soonestReset {
+                                let clockPart = sr.reset.clock.isEmpty ? "" : " (\(sr.reset.clock))"
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                    Text(sr.reset.remainingSec <= 0
+                                         ? L("下次重置：即将刷新", "Next reset: soon")
+                                         : L("下次重置 \(sr.reset.short)\(clockPart)", "Reset in \(sr.reset.short)\(clockPart)"))
+                                        .font(.system(size: 9, weight: .medium))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(DS.Palette.accent)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 1.5)
+                                .background(DS.Palette.accent.opacity(0.10), in: Capsule())
+                                .help("\(sr.provider) · \(sr.window) · \(sr.reset.full)")
                             }
                             Spacer()
                             if !accountCards.isEmpty {
@@ -763,17 +836,28 @@ private struct AIQuotasCard: View {
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 4) {
                             Text(w.windowLabel)
-                                .font(.system(size: 9.2, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.85))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.88))
                                 .lineLimit(1)
-                            if let rs = w.resetShort {
-                                Text(rs)
-                                    .font(.system(size: 8.5))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let r = w.reset {
+                                let resetText: String = {
+                                    if r.remainingSec <= 0 { return r.short }
+                                    return r.clock.isEmpty
+                                        ? L("重置 \(r.short)", "Reset \(r.short)")
+                                        : L("\(r.short)重置 · \(r.clock)", "Reset \(r.short) · \(r.clock)")
+                                }()
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 7.8, weight: .medium))
+                                    Text(resetText)
+                                        .font(.system(size: 8.6, weight: .medium))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
                             }
-                            Spacer(minLength: 2)
                             Text(valLabel)
                                 .font(.system(size: 9.5, weight: .bold))
                                 .monospacedDigit()
@@ -782,7 +866,7 @@ private struct AIQuotasCard: View {
                         }
                         ZeroGRBar(fraction: barFrac, color: col, height: 5)
                     }
-                    .help(w.resetFull ?? w.windowLabel)
+                    .help(w.reset?.full ?? w.windowLabel)
                 }
             }
         }
