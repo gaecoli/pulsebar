@@ -203,6 +203,7 @@ extension MonitorStore {
     func trashDiskEntry(_ entry: PulseBarDiskAnalyzer.Entry) {
         guard !isMaintaining else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         let curRoot = diskAnalysis?.rootPath ?? NSHomeDirectory()
         diskQueue.async { [weak self] in
             guard let self else { return }
@@ -213,12 +214,15 @@ extension MonitorStore {
             let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
             let analysis = PulseBarHygiene.analyze()
             self.diskLock.lock()
-            self.diskCache[curRoot] = (updated, Date())
+            if self.isPanelVisibleThreadSafe {
+                self.diskCache[curRoot] = (updated, Date())
+            }
             self.diskLock.unlock()
             DispatchQueue.main.async {
+                self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.diskAnalysis = updated
                 self.analyzeReport = analysis
-                self.isMaintaining = false
             }
             self.showToast(res.message)
         }
@@ -251,6 +255,7 @@ extension MonitorStore {
         let targets = apps.filter(\.isRemovable)
         guard !isMaintaining, !targets.isEmpty else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         let targetBIDs = Set(targets.map(\.bundleID))
         let running = NSWorkspace.shared.runningApplications.filter {
             guard let bid = $0.bundleIdentifier else { return false }
@@ -273,8 +278,9 @@ extension MonitorStore {
             let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
             let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
-                self.installedAppsForUninstall = updated
                 self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.installedAppsForUninstall = updated
             }
             self.showToast(batch.message)
         }
@@ -298,13 +304,15 @@ extension MonitorStore {
     func purgeArtifactsAction(_ items: [PulseBarPurge.Artifact]) {
         guard !isMaintaining, !items.isEmpty else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             guard let self else { return }
             let rep = PulseBarPurge.purge(artifacts: items, dryRun: false)
             let updated = PulseBarPurge.scan()
             DispatchQueue.main.async {
-                self.purgeArtifacts = updated
                 self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.purgeArtifacts = updated
             }
             self.showToast(rep.message)
         }
@@ -456,6 +464,7 @@ extension MonitorStore {
     func runSafeClean(includeInstallers: Bool) {
         guard !isMaintaining else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             guard let self else { return }
             let report = PulseBarHygiene.cleanup(
@@ -466,9 +475,10 @@ extension MonitorStore {
             let analysis = PulseBarHygiene.analyze()
             let parsed = self.ledger.runDiagnostics()
             DispatchQueue.main.async {
+                self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.analyzeReport = analysis
                 self.doctorLines = parsed
-                self.isMaintaining = false
             }
             if let err = report.whitelistError {
                 self.showToast(L("清理中止：\(err)", "Cleanup aborted: \(err)"))
@@ -491,15 +501,17 @@ extension MonitorStore {
     func runOptimize() {
         guard !isMaintaining else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             guard let self else { return }
             let report = PulseBarSystemOps.optimize(dryRun: false)
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
             DispatchQueue.main.async {
+                self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
-                self.isMaintaining = false
             }
             let failed = report.steps.filter { !$0.ok }.count
             self.showToast(failed == 0
@@ -511,13 +523,15 @@ extension MonitorStore {
     func toggleStartupItem(_ item: PulseBarSystemOps.StartupItem) {
         guard !isMaintaining else { return }
         isMaintaining = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             guard let self else { return }
             let res = PulseBarSystemOps.setStartupItemEnabled(item, enabled: !item.enabled)
             let list = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
             DispatchQueue.main.async {
-                self.startupItems = list
                 self.isMaintaining = false
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.startupItems = list
             }
             self.showToast(res.message)
         }

@@ -6,7 +6,7 @@ build: build-menubar
 
 test:
 	@mkdir -p menubar/build
-	swiftc -parse-as-library \
+	swiftc -parse-as-library -DPULSEBAR_TESTING \
 		-lsqlite3 \
 		-framework IOKit \
 		-framework CoreAudio \

@@ -23,11 +23,15 @@ extension AITokenLedgerService {
             return
         }
         quotaDiskLoadState = .loading
-        quotaDiskLoadAttempts += 1
-        let hook = quotaDiskLoadHook
+        #if PULSEBAR_TESTING
+        _quotaDiskLoadAttempts += 1
+        let hook = _quotaDiskLoadHook
+        #endif
         quotaCond.unlock()
 
+        #if PULSEBAR_TESTING
         hook?()
+        #endif
         let loadedEntry: QuotaDiskCache? = {
             guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: quotasCachePath, maxBytes: 256 * 1024) else { return nil }
             return try? JSONDecoder().decode(QuotaDiskCache.self, from: data)
@@ -35,9 +39,13 @@ extension AITokenLedgerService {
 
         if let entry = loadedEntry {
             lock.lock()
-            if cachedQuotas.isEmpty && lastQuotaFetch == .distantPast {
+            // Preserve valid disk cache even if a 2s timeout caused a concurrent failed/missing-orca refresh to bump lastQuotaFetch
+            if !hasLiveQuotaSuccess && cachedQuotas.isEmpty {
                 cachedQuotas = entry.quotas
-                lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+                let diskDate = Date(timeIntervalSince1970: entry.savedAt)
+                if lastQuotaFetch == .distantPast || diskDate > lastQuotaFetch {
+                    lastQuotaFetch = diskDate
+                }
             }
             lock.unlock()
         }
@@ -240,11 +248,18 @@ extension AITokenLedgerService {
         }
 
         let attemptAt = Date()
-        let orcaCandidates = orcaCandidatesOverride ?? [
+        let defaultOrcaCandidates = [
             "/Applications/Orca.app/Contents/Resources/bin/orca",
             "/opt/homebrew/bin/orca",
             "/usr/local/bin/orca"
         ]
+        #if PULSEBAR_TESTING
+        quotaCond.lock()
+        let orcaCandidates = _orcaCandidatesOverride ?? defaultOrcaCandidates
+        quotaCond.unlock()
+        #else
+        let orcaCandidates = defaultOrcaCandidates
+        #endif
         guard let orcaBin = orcaCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             // Consistent 60s backoff across all non-success paths (so newly installed orca is picked up quickly)
             lock.lock()
@@ -460,6 +475,7 @@ extension AITokenLedgerService {
         }
         cachedQuotas = list
         lastQuotaFetch = now
+        hasLiveQuotaSuccess = true
         lock.unlock()
         // Persist outside lock so disk I/O never blocks ledger lock holders
         savePersistedQuotasCache(list, at: now)

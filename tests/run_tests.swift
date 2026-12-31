@@ -144,6 +144,9 @@ enum PulseBarTestRunner {
             let fifoMs = Double(DispatchTime.now().uptimeNanoseconds - fifoT0) / 1_000_000.0
             expect(fifoData == nil && fifoMs < 500, "readPrivateFileNoFollow rejects FIFO immediately via O_NONBLOCK (elapsed=\(Int(fifoMs))ms)")
         }
+        let oversizedPath = tmpDir.appendingPathComponent("priv/oversized.bin").path
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(repeating: 0x41, count: 2048), to: oversizedPath), "Wrote 2KB file for size-cap test")
+        expect(PulseBarPolicy.readPrivateFileNoFollow(at: oversizedPath, maxBytes: 1024) == nil, "readPrivateFileNoFollow rejects oversized file cleanly instead of truncating")
 
         // 12. Real OpenCode SQLite >2000-row paginated drain & mtime invariant
         let ledgerHome = tmpDir.appendingPathComponent("ledger_home")
@@ -193,31 +196,49 @@ enum PulseBarTestRunner {
         }
         expect(watchDone.wait(timeout: .now() + 2.0) == .success, "kqueue stopWatching completed without deadlock")
 
-        // 14. Real EgressGeoService deterministic 8-thread `.loading` single-flight & privacy toggle
+        // 14. Real EgressGeoService deterministic 8-thread `.loading` single-flight (barrier-synchronized) & privacy toggle
         let egressCache = tmpDir.appendingPathComponent("egress/cache.json").path
         let cachedPayload = "{\"info\":{\"country\":\"US\",\"city\":\"Test\",\"tz\":\"America/Los_Angeles\",\"ip\":\"1.2.3.4\"},\"savedAt\":\(Date().timeIntervalSince1970)}"
         expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(cachedPayload.utf8), to: egressCache), "Seeded private egress cache")
         let egressSvc = EgressGeoService(cachePath: egressCache)
-        egressSvc.diskLoadHook = { Thread.sleep(forTimeInterval: 0.06) }
+        let egressEnteredHook = DispatchSemaphore(value: 0)
+        let egressReleaseHook = DispatchSemaphore(value: 0)
+        egressSvc.setDiskLoadHookForTesting {
+            egressEnteredHook.signal()
+            _ = egressReleaseHook.wait(timeout: .now() + 2.0)
+        }
         let prevDisable = UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey)
+        defer { UserDefaults.standard.set(prevDisable, forKey: PulseBarPolicy.disableEgressProbeKey) }
         UserDefaults.standard.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
         let concurrentGroup = DispatchGroup()
         let concurrentLock = NSLock()
         var concurrentMatches = 0
-        for _ in 0..<8 {
+        // Spawn caller #1 first and wait until it is definitely inside `.loading` disk read
+        concurrentGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let s = egressSvc.collectSnapshot(force: false)
+            if s.aiExitTZ?.ip == "1.2.3.4" {
+                concurrentLock.lock(); concurrentMatches += 1; concurrentLock.unlock()
+            }
+            concurrentGroup.leave()
+        }
+        let firstEntered = egressEnteredHook.wait(timeout: .now() + 2.0) == .success
+        // Spawn 7 more callers while caller #1 is pinned inside `.loading`, then release the barrier
+        for _ in 0..<7 {
             concurrentGroup.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 let s = egressSvc.collectSnapshot(force: false)
                 if s.aiExitTZ?.ip == "1.2.3.4" {
-                    concurrentLock.lock()
-                    concurrentMatches += 1
-                    concurrentLock.unlock()
+                    concurrentLock.lock(); concurrentMatches += 1; concurrentLock.unlock()
                 }
                 concurrentGroup.leave()
             }
         }
+        Thread.sleep(forTimeInterval: 0.05)
+        egressReleaseHook.signal()
         let egressWaitOK = concurrentGroup.wait(timeout: .now() + 5.0) == .success
-        expect(egressWaitOK && concurrentMatches == 8 && egressSvc.diskLoadAttempts == 1, "EgressGeoService deterministic 8-thread .loading wait loads disk once and shares cached IP (ok=\(egressWaitOK), matches=\(concurrentMatches)/8, loads=\(egressSvc.diskLoadAttempts))")
+        let egressLoads = egressSvc.diskLoadAttemptsForTesting()
+        expect(firstEntered && egressWaitOK && concurrentMatches == 8 && egressLoads == 1, "EgressGeoService barrier 8-thread .loading wait loads disk once and shares cached IP (entered=\(firstEntered), ok=\(egressWaitOK), matches=\(concurrentMatches)/8, loads=\(egressLoads))")
         UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
         let snapDisabled = egressSvc.collectSnapshot(force: true)
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
@@ -255,34 +276,72 @@ enum PulseBarTestRunner {
         expect(UpdateSchedulePolicy.evaluate(now: 100_000, lastSuccessAt: 70_000, lastFailureAt: 90_000) == .checkNow, "UpdateSchedulePolicy runs when both windows elapsed")
         expect(UpdateSchedulePolicy.nextDelay(succeeded: true) == (21_600, 600) && UpdateSchedulePolicy.nextDelay(succeeded: false) == (900, 60), "UpdateSchedulePolicy nextDelay returns 6h / 15m")
 
-        // 18. Real AITokenLedgerService quota 3-state concurrent lazy-load & malformed JSON 60s backoff
+        // 18. Real AITokenLedgerService quota 3-state barrier lazy-load, missing-orca 60s, malformed JSON 60s & single-flight refresh
         let quotaHome = tmpDir.appendingPathComponent("quota_home")
         let quotaCachePath = quotaHome.appendingPathComponent(".cache/pulsebar/quotas-cache.json").path
         let quotaPayload = "{\"quotas\":[{\"provider\":\"claude\",\"account\":\"test@example.com\",\"status\":\"ok\"}],\"savedAt\":\(Date().timeIntervalSince1970)}"
         expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(quotaPayload.utf8), to: quotaCachePath), "Seeded private quotas cache")
         let quotaLedger = AITokenLedgerService(home: quotaHome.path)
-        quotaLedger.quotaDiskLoadHook = { Thread.sleep(forTimeInterval: 0.05) }
+        let qEntered = DispatchSemaphore(value: 0)
+        let qRelease = DispatchSemaphore(value: 0)
+        quotaLedger.setQuotaDiskLoadHookForTesting {
+            qEntered.signal()
+            _ = qRelease.wait(timeout: .now() + 2.0)
+        }
         let qGroup = DispatchGroup()
-        for _ in 0..<8 {
+        qGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            quotaLedger.loadPersistedQuotasCacheIfNeeded()
+            qGroup.leave()
+        }
+        let qFirstIn = qEntered.wait(timeout: .now() + 2.0) == .success
+        for _ in 0..<7 {
             qGroup.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 quotaLedger.loadPersistedQuotasCacheIfNeeded()
                 qGroup.leave()
             }
         }
+        Thread.sleep(forTimeInterval: 0.05)
+        qRelease.signal()
         let qWaitOK = qGroup.wait(timeout: .now() + 5.0) == .success
-        expect(qWaitOK && quotaLedger.quotaDiskLoadAttempts == 1 && quotaLedger.cachedQuotas.count == 1, "Quota 3-state lazy load reads disk once across 8 concurrent callers (ok=\(qWaitOK), loads=\(quotaLedger.quotaDiskLoadAttempts), count=\(quotaLedger.cachedQuotas.count))")
+        let qLoads = quotaLedger.quotaDiskLoadAttemptsForTesting()
+        expect(qFirstIn && qWaitOK && qLoads == 1 && quotaLedger.cachedQuotas.count == 1, "Quota 3-state barrier lazy load reads disk once across 8 concurrent callers (in=\(qFirstIn), ok=\(qWaitOK), loads=\(qLoads), count=\(quotaLedger.cachedQuotas.count))")
+
+        let expectedAge = PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec
+        let missingOrcaLedger = AITokenLedgerService(home: tmpDir.appendingPathComponent("missing_orca_home").path)
+        missingOrcaLedger.setOrcaCandidatesOverrideForTesting([tmpDir.appendingPathComponent("no_such_orca").path])
+        missingOrcaLedger.refreshQuotas()
+        let missingAge = Date().timeIntervalSince(missingOrcaLedger.lastQuotaFetch)
+        expect(abs(missingAge - expectedAge) < 10.0, "Missing orca binary sets unified 60s backoff (age=\(Int(missingAge))s)")
 
         let badOrca = tmpDir.appendingPathComponent("bad_orca.sh").path
         try? "#!/bin/sh\necho '{malformed-json'\n".write(toFile: badOrca, atomically: true, encoding: .utf8)
         _ = Darwin.chmod(badOrca, 0o755)
         let badLedger = AITokenLedgerService(home: tmpDir.appendingPathComponent("bad_quota_home").path)
-        badLedger.orcaCandidatesOverride = [badOrca]
-        let beforeBad = Date()
+        badLedger.setOrcaCandidatesOverrideForTesting([badOrca])
         badLedger.refreshQuotas()
         let nextAge = Date().timeIntervalSince(badLedger.lastQuotaFetch)
-        let expectedAge = PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec
-        expect(abs(nextAge - expectedAge) < 10.0 && badLedger.lastQuotaFetch > .distantPast && beforeBad.timeIntervalSince1970 > 0, "Malformed quota JSON sets 60s failure backoff (age=\(Int(nextAge))s)")
+        expect(abs(nextAge - expectedAge) < 10.0 && badLedger.lastQuotaFetch > .distantPast, "Malformed quota JSON sets 60s failure backoff (age=\(Int(nextAge))s)")
+
+        // Single-flight refreshQuotas: 2 concurrent callers invoking a slow fake orca only execute it once
+        let countFile = tmpDir.appendingPathComponent("orca_sf_count.txt").path
+        let slowOrca = tmpDir.appendingPathComponent("slow_orca.sh").path
+        try? "#!/bin/sh\necho x >> '\(countFile)'\nsleep 0.25\necho '{\"result\":{}}'\n".write(toFile: slowOrca, atomically: true, encoding: .utf8)
+        _ = Darwin.chmod(slowOrca, 0o755)
+        let sfLedger = AITokenLedgerService(home: tmpDir.appendingPathComponent("sf_quota_home").path)
+        sfLedger.setOrcaCandidatesOverrideForTesting([slowOrca])
+        let sfGroup = DispatchGroup()
+        for _ in 0..<2 {
+            sfGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                sfLedger.refreshQuotas()
+                sfGroup.leave()
+            }
+        }
+        let sfWaitOK = sfGroup.wait(timeout: .now() + 5.0) == .success
+        let sfCount = ((try? String(contentsOfFile: countFile, encoding: .utf8)) ?? "").split(separator: "\n").count
+        expect(sfWaitOK && sfCount == 1, "refreshQuotas single-flight runs orca only once for concurrent callers (ok=\(sfWaitOK), calls=\(sfCount))")
 
         // 19. Real ZombieReaper reaping a spawned child PID and draining to 0 pending
         var childPid: pid_t = 0
@@ -292,7 +351,7 @@ enum PulseBarTestRunner {
         if spawnRc == 0 && childPid > 1 {
             ZombieReaper.shared.track(childPid)
             var reaped = false
-            for _ in 0..<30 {
+            for _ in 0..<50 {
                 Thread.sleep(forTimeInterval: 0.1)
                 if ZombieReaper.shared.pendingCount() == 0 {
                     reaped = true

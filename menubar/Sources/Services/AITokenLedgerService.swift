@@ -511,12 +511,31 @@ final class AITokenLedgerService {
     var openCodeLastMtimeNS: Int64 = 0
     var cachedQuotas: [QuotaInfo] = []
     var lastQuotaFetch: Date = .distantPast
+    var hasLiveQuotaSuccess = false
     let quotaCond = NSCondition()
     var quotaDiskLoadState: QuotaDiskLoadState = .idle
     var isRefreshingQuotas = false
-    var quotaDiskLoadAttempts = 0
-    var quotaDiskLoadHook: (() -> Void)?
-    var orcaCandidatesOverride: [String]?
+    #if PULSEBAR_TESTING
+    var _quotaDiskLoadAttempts = 0
+    var _quotaDiskLoadHook: (() -> Void)?
+    var _orcaCandidatesOverride: [String]?
+    func setQuotaDiskLoadHookForTesting(_ hook: (() -> Void)?) {
+        quotaCond.lock()
+        _quotaDiskLoadHook = hook
+        quotaCond.unlock()
+    }
+    func quotaDiskLoadAttemptsForTesting() -> Int {
+        quotaCond.lock()
+        let v = _quotaDiskLoadAttempts
+        quotaCond.unlock()
+        return v
+    }
+    func setOrcaCandidatesOverrideForTesting(_ paths: [String]?) {
+        quotaCond.lock()
+        _orcaCandidatesOverride = paths
+        quotaCond.unlock()
+    }
+    #endif
     var quotaHistory: [String: [(at: Date, used: Double)]] = [:]
     var tokenSpikeHistory: [(at: Date, tokens: Int64, events: Int64)] = []
     var ledgerTimeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current

@@ -277,6 +277,7 @@ extension MonitorStore {
             return
         }
         lastAppsScan = Date()
+        let sessionGen = panelSessionGen
         let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         let guarded = autoGuardedBundleIDs
         let selfBID = Bundle.main.bundleIdentifier ?? "dev.gaecoli.pulsebar"
@@ -313,7 +314,8 @@ extension MonitorStore {
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
             DispatchQueue.main.async {
-                self?.availableAIApps = found
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.availableAIApps = found
             }
         }
     }

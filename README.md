@@ -94,11 +94,11 @@ Measured on Apple Silicon (macOS 14+, Release build; run `make test` for unit re
 
 | Metric | PulseBar |
 |---|---|
-| Idle CPU (quiet background) | **`0.0%`** (panel open/cycle overhead < 1%) |
-| Idle physical memory (`phys_footprint`) | **`~10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
-| Local host soak harness | `make soak` (`scripts/soak.sh` — checks host footprint, RSS/FD drift, worker auto-exit, keep-awake assertion roundtrip & `leaks`) |
-| App bundle (`arm64` / `universal`) | **`3.9 MB`** / **`6.4 MB`** |
-| Background / monitoring shell calls | **`0`** (core monitoring, scanning & diagnostics use direct-argv `posix_spawn` with poll deadline, process-group kill & output cap; only user-triggered isolated Terminal launch `.command` and root-owned app uninstall admin prompt via `osascript` use OS shell/AppleScript; repo `scripts/*.sh` are install/release/test helpers) |
+| Idle CPU (quiet background) | **`~0.0–0.4%`** (quiet background; panel open/cycle overhead < 1%) |
+| Idle physical memory (`phys_footprint`) | **`~9–10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
+| Local host soak harness | `make soak` (`scripts/soak.sh` — checks host footprint, RSS/FD drift, worker auto-exit, KeepAwake roundtrip when idle & `leaks`) |
+| App bundle (`arm64` / `universal`) | **`4.0 MB`** / **`6.4 MB`** |
+| Background / monitoring shell calls | **`0`** (core monitoring, scanning & diagnostics use direct-argv `posix_spawn` / `Process` with bounded timeout, process-group kill & output cap; OS-mediated exceptions are user-triggered isolated Terminal `.command`, root-owned app uninstall admin prompt via `osascript`, and desktop `osascript` notifications; repo `scripts/*.sh` are install/release/test helpers) |
 
 | CLI Benchmark *(includes ~5 ms macOS process spawn)* | Time |
 |---|---|
@@ -123,7 +123,7 @@ MIT © [gaecoli](https://github.com/gaecoli)
 
 - **极致轻量与省电**：纯 Swift 单二进制，零 LaunchAgent 后台守护进程，静默闲置 **`~10 MB`** 物理内存（`phys_footprint`）、**`0.0%`** CPU、**`0`** 遥测（可用 `make test` 跑回归单测，`make soak` 跑 Host 内存/FD/泄漏与保活断言验证）。
 - **双架构发布**：每次发版同时提供 **M 系轻量 `arm64` 包（`2.7 MB DMG`）** 与 **Intel + M 通用 `universal` 包（`3.8 MB DMG`）**。
-- **安全第一**：全部监控/扫描/清理/诊断路径 **0 处后台 shell 调用**（纯直接 argv `posix_spawn` + 超时强杀进程组 + 输出上限；仅用户手动触发的「隔离终端 `.command` 启动」与「root 归属应用卸载管理员提权 `osascript`」由系统外壳介导，仓库 `scripts/*.sh` 为安装/发版/测试脚本），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
+- **安全第一**：全部监控/扫描/清理/诊断路径 **0 处后台 shell 调用**（纯直接 argv `posix_spawn` / `Process` + 超时强杀进程组 + 输出上限；系统介导例外仅限用户手动触发的「隔离终端 `.command`」、「root 归属应用卸载管理员提权 `osascript`」及系统桌面通知 `osascript`，仓库 `scripts/*.sh` 为安装/发版/测试脚本），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
 - **一键安装**：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash

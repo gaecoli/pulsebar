@@ -109,24 +109,31 @@ enum PulseBarPolicy {
         return true
     }
 
-    /// Reads a local private file without following symlinks (`O_NOFOLLOW`) or blocking on FIFOs (`O_NONBLOCK`), bounded to `maxBytes`.
+    /// Reads a local private file without following symlinks (`O_NOFOLLOW`) or blocking on FIFOs (`O_NONBLOCK`).
+    /// Fails closed (returns `nil`) on non-regular files, files larger than `maxBytes`, or any I/O error.
     static func readPrivateFileNoFollow(at path: String, maxBytes: Int = 512 * 1024) -> Data? {
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= off_t(maxBytes) else { return nil }
         var data = Data()
+        data.reserveCapacity(Int(st.st_size))
         var buf = [UInt8](repeating: 0, count: 4096)
-        while data.count < maxBytes {
-            let toRead = min(buf.count, maxBytes - data.count)
-            let n = Darwin.read(fd, &buf, toRead)
+        while true {
+            let n = Darwin.read(fd, &buf, buf.count)
             if n > 0 {
+                if data.count + n > maxBytes { return nil }
                 data.append(buf, count: n)
-            } else if n < 0 && errno == EINTR {
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
                 continue
             } else {
-                break
+                return nil
             }
         }
         return data

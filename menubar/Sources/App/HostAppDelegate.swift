@@ -544,21 +544,24 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleNextUpdateCheck(afterSeconds: Int, leewaySeconds: Int) {
+        updateStateLock.lock()
+        guard !isTerminating else {
+            updateStateLock.unlock()
+            return
+        }
+        // Create, configure, and resume inside updateStateLock so:
+        // 1) a terminating Host never creates & drops a suspended DispatchSourceTimer (avoids libdispatch crash), and
+        // 2) updateCheckTimer never holds an unresumed timer that applicationWillTerminate could cancel before resume.
         let t = DispatchSource.makeTimerSource(queue: updateQueue)
         t.schedule(deadline: .now() + .seconds(max(60, afterSeconds)), repeating: .never, leeway: .seconds(max(10, leewaySeconds)))
         t.setEventHandler { [weak self] in
             self?.checkForUpdatesLightweightOnQueue()
         }
-        updateStateLock.lock()
-        if isTerminating {
-            updateStateLock.unlock()
-            return
-        }
+        t.resume()
         let oldTimer = updateCheckTimer
         updateCheckTimer = t
         updateStateLock.unlock()
         oldTimer?.cancel()
-        t.resume()
     }
 
     private func isHostTerminating() -> Bool {

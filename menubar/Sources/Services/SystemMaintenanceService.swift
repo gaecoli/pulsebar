@@ -482,9 +482,11 @@ final class ZombieReaper {
         }
     }
 
+    #if PULSEBAR_TESTING
     func pendingCount() -> Int {
         queue.sync { pendingPIDs.count }
     }
+    #endif
 
     private func ensureTimerRunning() {
         guard timer == nil else { return }

@@ -67,8 +67,21 @@ final class EgressGeoService {
     private var isProbing = false
     private var diskLoadState: DiskLoadState = .idle
     private let cachePath: String
-    var diskLoadHook: (() -> Void)?
-    private(set) var diskLoadAttempts = 0
+    #if PULSEBAR_TESTING
+    private var _diskLoadHook: (() -> Void)?
+    private var _diskLoadAttempts = 0
+    func setDiskLoadHookForTesting(_ hook: (() -> Void)?) {
+        cond.lock()
+        _diskLoadHook = hook
+        cond.unlock()
+    }
+    func diskLoadAttemptsForTesting() -> Int {
+        cond.lock()
+        let v = _diskLoadAttempts
+        cond.unlock()
+        return v
+    }
+    #endif
 
     init(cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json") {
         self.cachePath = cachePath
@@ -85,12 +98,16 @@ final class EgressGeoService {
             return
         }
         diskLoadState = .loading
-        diskLoadAttempts += 1
-        let hook = diskLoadHook
+        #if PULSEBAR_TESTING
+        _diskLoadAttempts += 1
+        let hook = _diskLoadHook
+        #endif
         cond.unlock()
 
         // Perform bounded non-blocking disk read outside `cond` lock while concurrent callers wait (bounded 2s)
+        #if PULSEBAR_TESTING
         hook?()
+        #endif
         let loadedEntry: DiskCache? = {
             guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024) else { return nil }
             return try? JSONDecoder().decode(DiskCache.self, from: data)
