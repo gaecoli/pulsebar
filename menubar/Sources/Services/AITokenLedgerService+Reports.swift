@@ -239,6 +239,9 @@ extension AITokenLedgerService {
             return
         }
         isRefreshingQuotas = true
+        #if PULSEBAR_TESTING
+        let refreshHook = _quotaRefreshHook
+        #endif
         quotaCond.unlock()
         defer {
             quotaCond.lock()
@@ -246,6 +249,9 @@ extension AITokenLedgerService {
             quotaCond.broadcast()
             quotaCond.unlock()
         }
+        #if PULSEBAR_TESTING
+        refreshHook?()
+        #endif
 
         let attemptAt = Date()
         let defaultOrcaCandidates = [

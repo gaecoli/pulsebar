@@ -4,7 +4,7 @@
 
 **A native, single-binary macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
 
-Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint** · **`0.0%` CPU** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
+Pure Swift · Zero background LaunchAgent daemons · **`~9–10 MB` idle Footprint** · **`<0.5%` quiet CPU** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
 
 [Screenshots](#screenshots) · [Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
 
@@ -40,7 +40,7 @@ Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint**
 - **System Health & Ports** — Reversible `LaunchAgents` toggles, on-demand **listening TCP ports** inspector (safe `SIGTERM`), and a 9-point local system doctor running in **`~9 ms`**.
 - **Hardware Control** — External display physical port detection (`HDMI`, `USB-C`, `DP`), DDC/CI input switching & brightness, dead-pixel test overlay, clean-screen keyboard lock, CoreAudio output switching, and mic lock.
 - **Menu Bar Customization & Alerts** — Toggle CPU / Memory / Disk / Network / Battery / **`AI$`** with presets (`Min / Dev / Bat`), **custom global hotkey** (`⌘⇧M` / `⌥Space` / `⌃⌥M` / `Off`), **Appearance** (`Auto / Light / Dark`), **threshold alerts** (6h cooldown), remembers last tab & disk path, and instant **English / 简体中文** switching.
-- **100% Local & Private** — Zero telemetry, zero analytics, zero cloud reporting, direct-argv `posix_spawn` across all monitoring/scanning/diagnostics (no background shell pipelines), `CryptoKit.SHA256`-verified self-upgrade.
+- **100% Local & Private** — Zero telemetry, zero analytics, zero cloud reporting, direct-argv `posix_spawn` / `Process` across all background monitoring, scanning & diagnostics (only user-triggered isolated Terminal `.command`, root-owned app uninstall admin prompt via `osascript`, and desktop notifications use OS shell/AppleScript), `CryptoKit.SHA256`-verified self-upgrade.
 
 ## Install
 
@@ -94,7 +94,7 @@ Measured on Apple Silicon (macOS 14+, Release build; run `make test` for unit re
 
 | Metric | PulseBar |
 |---|---|
-| Idle CPU (quiet background) | **`~0.0–0.4%`** (quiet background; panel open/cycle overhead < 1%) |
+| Idle CPU (quiet background) | **`~0.0–0.5%`** (10m soak idle avg `0.21%`, max `0.47%`; brief spike on panel open/worker spawn) |
 | Idle physical memory (`phys_footprint`) | **`~9–10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
 | Local host soak harness | `make soak` (`scripts/soak.sh` — checks host footprint, RSS/FD drift, worker auto-exit, KeepAwake roundtrip when idle & `leaks`) |
 | App bundle (`arm64` / `universal`) | **`4.0 MB`** / **`6.4 MB`** |
@@ -121,7 +121,7 @@ MIT © [gaecoli](https://github.com/gaecoli)
 
 **PulseBar** 是一款原生、单二进制的 macOS 菜单栏控制台，采用「纯 AppKit 微宿主机 + 按需 SwiftUI 面板（关面板 15 秒后自动退出回收内存）」架构，集 **系统监控、AI 用量与配额、POSIX 磁盘透视、重复大文件、空间清理、应用卸载、监听端口、显示器/音频/蓝牙控制** 于一体。
 
-- **极致轻量与省电**：纯 Swift 单二进制，零 LaunchAgent 后台守护进程，静默闲置 **`~10 MB`** 物理内存（`phys_footprint`）、**`0.0%`** CPU、**`0`** 遥测（可用 `make test` 跑回归单测，`make soak` 跑 Host 内存/FD/泄漏与保活断言验证）。
+- **极致轻量与省电**：纯 Swift 单二进制，零 LaunchAgent 后台守护进程，静默闲置 **`~9–10 MB`** 物理内存（`phys_footprint`）、**`<0.5%`** 静默 CPU（10 分钟 soak 闲置均值 `0.21%`）、**`0`** 遥测（可用 `make test` 跑回归单测，`make soak` 跑 Host 内存/FD/泄漏与保活断言验证）。
 - **双架构发布**：每次发版同时提供 **M 系轻量 `arm64` 包（`2.7 MB DMG`）** 与 **Intel + M 通用 `universal` 包（`3.8 MB DMG`）**。
 - **安全第一**：全部监控/扫描/清理/诊断路径 **0 处后台 shell 调用**（纯直接 argv `posix_spawn` / `Process` + 超时强杀进程组 + 输出上限；系统介导例外仅限用户手动触发的「隔离终端 `.command`」、「root 归属应用卸载管理员提权 `osascript`」及系统桌面通知 `osascript`，仓库 `scripts/*.sh` 为安装/发版/测试脚本），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
 - **一键安装**：

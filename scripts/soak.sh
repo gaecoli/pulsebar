@@ -234,10 +234,13 @@ done
 echo "==> Post-soak settle (waiting 18s for worker auto-exit)..."
 sleep 18
 
-SKIPPED_KA_ROUNDTRIP=0
+PRESERVE_EXISTING_KA=0
+if [ "${PRE_SOAK_AWAKE:-0}" -gt 0 ] || [ "${PRE_SOAK_KA_ACTIVE:-0}" = "1" ]; then
+  PRESERVE_EXISTING_KA=1
+fi
+
 if [ "$SOAK_PROFILE" = "cycle" ]; then
-  if [ "${PRE_SOAK_AWAKE:-0}" -gt 0 ] || [ "${PRE_SOAK_KA_ACTIVE:-0}" = "1" ]; then
-    SKIPPED_KA_ROUNDTRIP=1
+  if [ "$PRESERVE_EXISTING_KA" -eq 1 ]; then
     echo "==> Skipping KeepAwake roundtrip to preserve user's existing active KeepAwake session (pre_awake=${PRE_SOAK_AWAKE:-0})"
   else
     echo "==> Exercising KeepAwake assertion create -> release roundtrip..."
@@ -284,9 +287,9 @@ echo "Summary: host_pid=$HOST_PID final_workers=$FINAL_WORKERS fp=${FINAL_FP_MB:
 if [ "$FINAL_AWAKE" -lt 0 ]; then
   echo "FAIL: Final pmset assertions probe failed (fail-closed)" >&2
   FAILURES=$((FAILURES + 1))
-elif [ "$SKIPPED_KA_ROUNDTRIP" -eq 1 ]; then
+elif [ "$PRESERVE_EXISTING_KA" -eq 1 ]; then
   if [ "$FINAL_AWAKE" -gt "${PRE_SOAK_AWAKE:-0}" ]; then
-    echo "FAIL: KeepAwake assertions increased from ${PRE_SOAK_AWAKE:-0} to $FINAL_AWAKE while roundtrip was skipped" >&2
+    echo "FAIL: KeepAwake assertions increased from ${PRE_SOAK_AWAKE:-0} to $FINAL_AWAKE while preserving user session" >&2
     FAILURES=$((FAILURES + 1))
   fi
 elif [ "$FINAL_AWAKE" -ne 0 ]; then

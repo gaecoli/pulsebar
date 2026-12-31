@@ -172,7 +172,20 @@ final class MonitorStore {
     @ObservationIgnored let ledger = AITokenLedgerService.shared
     @ObservationIgnored var autoKeepAwakeMachine = AutoKeepAwakeMachine()
     @ObservationIgnored var keepAwakeOwnedByAuto: Bool { autoKeepAwakeMachine.ownedByAuto }
-    @ObservationIgnored var panelSessionGen: UInt64 = 0
+    @ObservationIgnored private var _panelSessionGen: UInt64 = 0
+    @ObservationIgnored var panelSessionGen: UInt64 {
+        get {
+            visibilityLock.lock()
+            let g = _panelSessionGen
+            visibilityLock.unlock()
+            return g
+        }
+        set {
+            visibilityLock.lock()
+            _panelSessionGen = newValue
+            visibilityLock.unlock()
+        }
+    }
     @ObservationIgnored var isPrewarmingDisk = false
     @ObservationIgnored var stoppingPortIDs = Set<String>()
     @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0

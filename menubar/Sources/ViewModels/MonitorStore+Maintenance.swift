@@ -208,13 +208,16 @@ extension MonitorStore {
         diskQueue.async { [weak self] in
             guard let self else { return }
             let res = PulseBarDiskAnalyzer.trashEntry(entry)
-            self.diskLock.lock()
-            self.diskCache.removeAll()
-            self.diskLock.unlock()
+            let stillSameSession = (self.panelSessionGen == sessionGen)
+            if stillSameSession {
+                self.diskLock.lock()
+                self.diskCache.removeAll()
+                self.diskLock.unlock()
+            }
             let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
             let analysis = PulseBarHygiene.analyze()
             self.diskLock.lock()
-            if self.isPanelVisibleThreadSafe {
+            if self.isPanelVisibleThreadSafe && self.panelSessionGen == sessionGen {
                 self.diskCache[curRoot] = (updated, Date())
             }
             self.diskLock.unlock()
@@ -223,8 +226,8 @@ extension MonitorStore {
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.diskAnalysis = updated
                 self.analyzeReport = analysis
+                self.showToast(res.message)
             }
-            self.showToast(res.message)
         }
     }
 
@@ -240,9 +243,10 @@ extension MonitorStore {
         bgQueue.async { [weak self] in
             let list = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
-                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                guard let self else { return }
+                if self.panelSessionGen == sessionGen { self.isScanningApps = false }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.installedAppsForUninstall = list
-                self.isScanningApps = false
             }
         }
     }
@@ -281,8 +285,8 @@ extension MonitorStore {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.installedAppsForUninstall = updated
+                self.showToast(batch.message)
             }
-            self.showToast(batch.message)
         }
     }
 
@@ -294,9 +298,10 @@ extension MonitorStore {
         bgQueue.async { [weak self] in
             let list = PulseBarPurge.scan()
             DispatchQueue.main.async {
-                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                guard let self else { return }
+                if self.panelSessionGen == sessionGen { self.isScanningPurge = false }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.purgeArtifacts = list
-                self.isScanningPurge = false
             }
         }
     }
@@ -313,8 +318,8 @@ extension MonitorStore {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.purgeArtifacts = updated
+                self.showToast(rep.message)
             }
-            self.showToast(rep.message)
         }
     }
 
@@ -375,9 +380,10 @@ extension MonitorStore {
         diskQueue.async { [weak self] in
             let groups = PulseBarDiskAnalyzer.scanDuplicateFiles(root: root)
             DispatchQueue.main.async {
-                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                guard let self else { return }
+                if self.panelSessionGen == sessionGen { self.isScanningDuplicates = false }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.duplicateGroups = groups
-                self.isScanningDuplicates = false
             }
         }
     }
@@ -390,9 +396,10 @@ extension MonitorStore {
         diskQueue.async { [weak self] in
             let files = PulseBarDiskAnalyzer.scanTopLargeFiles(root: root)
             DispatchQueue.main.async {
-                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                guard let self else { return }
+                if self.panelSessionGen == sessionGen { self.isScanningLargeFiles = false }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.largeFiles = files
-                self.isScanningLargeFiles = false
             }
         }
     }
@@ -404,8 +411,9 @@ extension MonitorStore {
         bgQueue.async { [weak self] in
             let ports = PulseBarSystemOps.listListeningPorts()
             DispatchQueue.main.async {
-                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
-                self.isScanningPorts = false
+                guard let self else { return }
+                if self.panelSessionGen == sessionGen { self.isScanningPorts = false }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.listeningPorts = ports
             }
         }
@@ -479,21 +487,21 @@ extension MonitorStore {
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.analyzeReport = analysis
                 self.doctorLines = parsed
-            }
-            if let err = report.whitelistError {
-                self.showToast(L("清理中止：\(err)", "Cleanup aborted: \(err)"))
-            } else if report.removedCount == 0 {
-                if report.skippedMounted.isEmpty {
-                    self.showToast(L("已经很干净了", "Already clean"))
+                if let err = report.whitelistError {
+                    self.showToast(L("清理中止：\(err)", "Cleanup aborted: \(err)"))
+                } else if report.removedCount == 0 {
+                    if report.skippedMounted.isEmpty {
+                        self.showToast(L("已经很干净了", "Already clean"))
+                    } else {
+                        let names = report.skippedMounted.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                        self.showToast(L("镜像正在使用无法推出：\(names)", "Disk image in use, cannot eject: \(names)"))
+                    }
+                } else if report.ejectedCount > 0 {
+                    self.showToast(L("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Ejected \(report.ejectedCount) images and cleaned \(report.removedCount) items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
                 } else {
-                    let names = report.skippedMounted.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.showToast(L("镜像正在使用无法推出：\(names)", "Disk image in use, cannot eject: \(names)"))
+                    let verb = report.trashedCount > 0 ? L("已清理/移入废纸篓", "Cleaned / trashed") : L("已清理", "Cleaned")
+                    self.showToast("\(verb) \(report.removedCount) \(L("项", "items")) (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
                 }
-            } else if report.ejectedCount > 0 {
-                self.showToast(L("已自动推出 \(report.ejectedCount) 个镜像并清理 \(report.removedCount) 项 (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))", "Ejected \(report.ejectedCount) images and cleaned \(report.removedCount) items (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))"))
-            } else {
-                let verb = report.trashedCount > 0 ? L("已清理/移入废纸篓", "Cleaned / trashed") : L("已清理", "Cleaned")
-                self.showToast("\(verb) \(report.removedCount) \(L("项", "items")) (\(PulseBarHygiene.fmtBytes(report.reclaimedBytes)))")
             }
         }
     }
@@ -507,16 +515,16 @@ extension MonitorStore {
             let report = PulseBarSystemOps.optimize(dryRun: false)
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
+            let failed = report.steps.filter { !$0.ok }.count
             DispatchQueue.main.async {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
+                self.showToast(failed == 0
+                    ? L("系统优化完成 (\(report.steps.count) 项)", "Optimization complete (\(report.steps.count) steps)")
+                    : L("优化完成，\(failed) 项跳过", "Optimization complete, \(failed) skipped"))
             }
-            let failed = report.steps.filter { !$0.ok }.count
-            self.showToast(failed == 0
-                ? L("系统优化完成 (\(report.steps.count) 项)", "Optimization complete (\(report.steps.count) steps)")
-                : L("优化完成，\(failed) 项跳过", "Optimization complete, \(failed) skipped"))
         }
     }
 
@@ -532,8 +540,8 @@ extension MonitorStore {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.startupItems = list
+                self.showToast(res.message)
             }
-            self.showToast(res.message)
         }
     }
 

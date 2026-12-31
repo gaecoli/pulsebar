@@ -324,24 +324,55 @@ enum PulseBarTestRunner {
         let nextAge = Date().timeIntervalSince(badLedger.lastQuotaFetch)
         expect(abs(nextAge - expectedAge) < 10.0 && badLedger.lastQuotaFetch > .distantPast, "Malformed quota JSON sets 60s failure backoff (age=\(Int(nextAge))s)")
 
-        // Single-flight refreshQuotas: 2 concurrent callers invoking a slow fake orca only execute it once
+        // Single-flight refreshQuotas: barrier-synchronized 2 concurrent callers only execute fake orca once
         let countFile = tmpDir.appendingPathComponent("orca_sf_count.txt").path
         let slowOrca = tmpDir.appendingPathComponent("slow_orca.sh").path
-        try? "#!/bin/sh\necho x >> '\(countFile)'\nsleep 0.25\necho '{\"result\":{}}'\n".write(toFile: slowOrca, atomically: true, encoding: .utf8)
+        try? "#!/bin/sh\necho x >> '\(countFile)'\necho '{\"result\":{}}'\n".write(toFile: slowOrca, atomically: true, encoding: .utf8)
         _ = Darwin.chmod(slowOrca, 0o755)
         let sfLedger = AITokenLedgerService(home: tmpDir.appendingPathComponent("sf_quota_home").path)
         sfLedger.setOrcaCandidatesOverrideForTesting([slowOrca])
-        let sfGroup = DispatchGroup()
-        for _ in 0..<2 {
-            sfGroup.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                sfLedger.refreshQuotas()
-                sfGroup.leave()
-            }
+        let sfEntered = DispatchSemaphore(value: 0)
+        let sfRelease = DispatchSemaphore(value: 0)
+        sfLedger.setQuotaRefreshHookForTesting {
+            sfEntered.signal()
+            _ = sfRelease.wait(timeout: .now() + 2.0)
         }
+        let sfGroup = DispatchGroup()
+        sfGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            sfLedger.refreshQuotas()
+            sfGroup.leave()
+        }
+        let sfFirstIn = sfEntered.wait(timeout: .now() + 2.0) == .success
+        sfGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            sfLedger.refreshQuotas()
+            sfGroup.leave()
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        sfRelease.signal()
         let sfWaitOK = sfGroup.wait(timeout: .now() + 5.0) == .success
         let sfCount = ((try? String(contentsOfFile: countFile, encoding: .utf8)) ?? "").split(separator: "\n").count
-        expect(sfWaitOK && sfCount == 1, "refreshQuotas single-flight runs orca only once for concurrent callers (ok=\(sfWaitOK), calls=\(sfCount))")
+        expect(sfFirstIn && sfWaitOK && sfCount == 1, "refreshQuotas barrier single-flight runs orca only once (in=\(sfFirstIn), ok=\(sfWaitOK), calls=\(sfCount))")
+
+        // hasLiveQuotaSuccess: failed refresh preserves valid disk cache; live success blocks stale disk overwrite
+        let raceHome = tmpDir.appendingPathComponent("quota_race_home")
+        let raceCachePath = raceHome.appendingPathComponent(".cache/pulsebar/quotas-cache.json").path
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(quotaPayload.utf8), to: raceCachePath), "Seeded race quotas cache")
+        let raceLedger = AITokenLedgerService(home: raceHome.path)
+        raceLedger.setOrcaCandidatesOverrideForTesting([badOrca])
+        raceLedger.refreshQuotas() // failed refresh bumps lastQuotaFetch but keeps hasLiveQuotaSuccess=false
+        raceLedger.loadPersistedQuotasCacheIfNeeded()
+        expect(raceLedger.cachedQuotas.count == 1 && !raceLedger.hasLiveQuotaSuccess, "Failed refresh does not prevent valid disk quota cache from loading")
+
+        let liveHome = tmpDir.appendingPathComponent("quota_live_home")
+        let liveCachePath = liveHome.appendingPathComponent(".cache/pulsebar/quotas-cache.json").path
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(quotaPayload.utf8), to: liveCachePath), "Seeded live-overwrite quotas cache")
+        let liveLedger = AITokenLedgerService(home: liveHome.path)
+        liveLedger.setOrcaCandidatesOverrideForTesting([slowOrca])
+        liveLedger.refreshQuotas() // succeeds with empty list and sets hasLiveQuotaSuccess=true
+        liveLedger.loadPersistedQuotasCacheIfNeeded()
+        expect(liveLedger.hasLiveQuotaSuccess && liveLedger.cachedQuotas.isEmpty, "Live quota success prevents stale disk cache from overwriting fresher live state")
 
         // 19. Real ZombieReaper reaping a spawned child PID and draining to 0 pending
         var childPid: pid_t = 0

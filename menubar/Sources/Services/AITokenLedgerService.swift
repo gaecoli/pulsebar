@@ -518,10 +518,16 @@ final class AITokenLedgerService {
     #if PULSEBAR_TESTING
     var _quotaDiskLoadAttempts = 0
     var _quotaDiskLoadHook: (() -> Void)?
+    var _quotaRefreshHook: (() -> Void)?
     var _orcaCandidatesOverride: [String]?
     func setQuotaDiskLoadHookForTesting(_ hook: (() -> Void)?) {
         quotaCond.lock()
         _quotaDiskLoadHook = hook
+        quotaCond.unlock()
+    }
+    func setQuotaRefreshHookForTesting(_ hook: (() -> Void)?) {
+        quotaCond.lock()
+        _quotaRefreshHook = hook
         quotaCond.unlock()
     }
     func quotaDiskLoadAttemptsForTesting() -> Int {
