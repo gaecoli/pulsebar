@@ -15,6 +15,7 @@ struct MenuBarItemInfo: Identifiable, Hashable {
     let x: CGFloat
     let width: CGFloat
     let isBehindNotch: Bool
+    let isHiddenByBar: Bool
 }
 
 enum MenuBarFinderService {
@@ -50,14 +51,14 @@ enum MenuBarFinderService {
                   rect.width >= 8 && rect.width <= 320 else { continue }
 
             let owner = (info[kCGWindowOwnerName as String] as? String) ?? "App \(pid)"
-            if owner == "Window Server" || owner == "ControlCenter" || owner == "SystemUIServer" || owner == "TextInputMenuAgent" || owner == "Spotlight" {
+            if owner == "PulseBar" || owner == "Window Server" || owner == "ControlCenter" || owner == "SystemUIServer" || owner == "TextInputMenuAgent" || owner == "Spotlight" {
                 continue
             }
             let title = (info[kCGWindowName as String] as? String) ?? ""
+            let hiddenByBar = rect.maxX <= screenMinX + 2
             let behind: Bool = {
-                if rect.maxX <= screenMinX || rect.minX >= screenMaxX { return false }
+                if hiddenByBar || rect.minX >= screenMaxX { return false }
                 if let nMin = notchMinX, let nMax = notchMaxX {
-                    // Any icon overlapping the notch or pushed left of it is occluded/crowded
                     if rect.maxX > nMin && rect.minX < nMax { return true }
                     if rect.minX < nMin { return true }
                 }
@@ -73,13 +74,16 @@ enum MenuBarFinderService {
                 windowTitle: title,
                 x: rect.minX,
                 width: rect.width,
-                isBehindNotch: behind
+                isBehindNotch: behind,
+                isHiddenByBar: hiddenByBar
             ))
         }
 
-        // Pin notch-occluded items first, then left-to-right
+        // Pin Hidden-Bar & notch-occluded items first, then alphabetical
         return items.sorted {
-            if $0.isBehindNotch != $1.isBehindNotch { return $0.isBehindNotch && !$1.isBehindNotch }
+            let aHidden = $0.isHiddenByBar || $0.isBehindNotch
+            let bHidden = $1.isHiddenByBar || $1.isBehindNotch
+            if aHidden != bHidden { return aHidden && !bHidden }
             if $0.appName != $1.appName { return $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
             return $0.x < $1.x
         }
@@ -88,6 +92,12 @@ enum MenuBarFinderService {
     static func activateApp(pid: Int32) {
         if let app = NSRunningApplication(processIdentifier: pid) {
             app.activate(options: [.activateAllWindows])
+        }
+    }
+
+    static func revealApp(pid: Int32) {
+        if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 }

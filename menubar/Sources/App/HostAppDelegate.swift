@@ -21,6 +21,8 @@ private enum HostIPC {
     static let keepAwakeCmd = "dev.gaecoli.pulsebar.keepAwakeCmd"
     static let keepAwakeState = "dev.gaecoli.pulsebar.keepAwakeState"
     static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
+    static let hiddenBarToggle = "dev.gaecoli.pulsebar.hiddenBarToggle"
+    static let hiddenBarState = "dev.gaecoli.pulsebar.hiddenBarState"
     static let quitAll = "dev.gaecoli.pulsebar.quit"
 
     static func post(_ name: String) {
@@ -189,6 +191,10 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: HostAppDelegate?
 
     private var statusItem: NSStatusItem?
+    private var hiddenBarToggleItem: NSStatusItem?
+    private var hiddenBarSpacerItem: NSStatusItem?
+    private var hiddenBarCollapsed = false
+    private var hiddenBarAutoHideWork: DispatchWorkItem?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var uiProcess: Process?
@@ -232,6 +238,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         HostAppDelegate.shared = self
         applyDockPolicy()
         setupStatusItem()
+        applyHiddenBarPolicy()
         registerGlobalHotKey()
         registerIPC()
         registerAIAppLaunchGuardian()
@@ -266,6 +273,8 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         updateCheckTimer = nil
         updateStateLock.unlock()
         pendingTimer?.cancel()
+        hiddenBarAutoHideWork?.cancel()
+        hiddenBarAutoHideWork = nil
         stopKeepAwake(broadcast: false)
         stopBarTimer()
         if let hk = hotKeyRef {
@@ -338,6 +347,107 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
+    }
+
+    // MARK: - Native Hidden Bar (Zero-CPU Menu Bar Collapse / Expand Separator)
+
+    private func applyHiddenBarPolicy() {
+        let d = UserDefaults.standard
+        let enabled = d.bool(forKey: "PulseBarHiddenBarEnabled")
+        if !enabled {
+            hiddenBarAutoHideWork?.cancel()
+            hiddenBarAutoHideWork = nil
+            if let sp = hiddenBarSpacerItem {
+                NSStatusBar.system.removeStatusItem(sp)
+                hiddenBarSpacerItem = nil
+            }
+            if let tg = hiddenBarToggleItem {
+                NSStatusBar.system.removeStatusItem(tg)
+                hiddenBarToggleItem = nil
+            }
+            hiddenBarCollapsed = false
+            return
+        }
+
+        hiddenBarCollapsed = d.bool(forKey: "PulseBarHiddenBarCollapsed")
+
+        // Create toggle chevron first, then separator spacer second so macOS places `|` to the left of `<`
+        if hiddenBarToggleItem == nil {
+            let tg = NSStatusBar.system.statusItem(withLength: 18)
+            tg.autosaveName = "dev.gaecoli.pulsebar.hiddenbar.toggle"
+            if let btn = tg.button {
+                btn.target = self
+                btn.action = #selector(handleHiddenBarToggleClick(_:))
+                btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            }
+            hiddenBarToggleItem = tg
+        }
+        if hiddenBarSpacerItem == nil {
+            let sp = NSStatusBar.system.statusItem(withLength: 12)
+            sp.autosaveName = "dev.gaecoli.pulsebar.hiddenbar.spacer"
+            if let btn = sp.button {
+                let sepImg = NSImage(size: NSSize(width: 6, height: 14), flipped: false) { _ in
+                    NSColor.labelColor.withAlphaComponent(0.45).setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 2.5, y: 1, width: 1.2, height: 12), xRadius: 0.6, yRadius: 0.6).fill()
+                    return true
+                }
+                sepImg.isTemplate = true
+                btn.image = sepImg
+                btn.toolTip = HL("菜单栏收纳分隔线 · 按住 ⌘ 将图标拖到此线左侧即可隐藏", "Hidden Bar separator · ⌘-drag icons to the left of this line to hide")
+            }
+            hiddenBarSpacerItem = sp
+        }
+        updateHiddenBarVisuals(scheduleAutoHide: false)
+    }
+
+    @objc private func handleHiddenBarToggleClick(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            launchOrSignalUI(flag: "--ui-finder", notify: HostIPC.toggleFinder)
+            return
+        }
+        toggleHiddenBar()
+    }
+
+    private func toggleHiddenBar(collapsed: Bool? = nil) {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: "PulseBarHiddenBarEnabled") else { return }
+        hiddenBarCollapsed = collapsed ?? !hiddenBarCollapsed
+        d.set(hiddenBarCollapsed, forKey: "PulseBarHiddenBarCollapsed")
+        HostIPC.syncDefaults()
+        updateHiddenBarVisuals(scheduleAutoHide: true)
+        HostIPC.post(HostIPC.hiddenBarState)
+    }
+
+    private func updateHiddenBarVisuals(scheduleAutoHide: Bool) {
+        hiddenBarAutoHideWork?.cancel()
+        hiddenBarAutoHideWork = nil
+
+        if let tgBtn = hiddenBarToggleItem?.button {
+            let symName = hiddenBarCollapsed ? "chevron.left" : "chevron.right"
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            let img = NSImage(systemSymbolName: symName, accessibilityDescription: "Hidden Bar")?.withSymbolConfiguration(cfg)
+            img?.isTemplate = true
+            tgBtn.image = img
+            tgBtn.toolTip = hiddenBarCollapsed
+                ? HL("菜单栏已收纳 · 左键展开 · 右键查找图标", "Menu bar collapsed · Left: Expand · Right: Icon Finder")
+                : HL("菜单栏已展开 · 左键收纳 · 右键查找图标", "Menu bar expanded · Left: Collapse · Right: Icon Finder")
+        }
+        if let sp = hiddenBarSpacerItem {
+            sp.length = hiddenBarCollapsed ? 10_000 : 12
+            sp.button?.isHidden = hiddenBarCollapsed
+        }
+
+        let d = UserDefaults.standard
+        let autoHide = d.object(forKey: "PulseBarHiddenBarAutoHide") == nil ? true : d.bool(forKey: "PulseBarHiddenBarAutoHide")
+        if scheduleAutoHide && !hiddenBarCollapsed && autoHide {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.hiddenBarCollapsed else { return }
+                self.toggleHiddenBar(collapsed: true)
+            }
+            hiddenBarAutoHideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: work)
+        }
     }
 
     private func saveAnchorRect() {
@@ -863,6 +973,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 HostIPC.syncDefaults()
                 me.applyDockPolicy()
+                me.applyHiddenBarPolicy()
                 me.reregisterGlobalHotKey()
                 me.updateBarTimerLifecycle()
                 me.refreshStatusItemBadge()
@@ -872,6 +983,14 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             guard let observer else { return }
             let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async { me.handleKeepAwakeCmd() }
+        }
+        HostIPC.observe(HostIPC.hiddenBarToggle, observer: ptr) { _, observer, _, _, _ in
+            guard let observer else { return }
+            let me = Unmanaged<HostAppDelegate>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async {
+                HostIPC.syncDefaults()
+                me.toggleHiddenBar()
+            }
         }
         HostIPC.observe(HostIPC.launchAtLoginCmd, observer: ptr) { _, _, _, _, _ in
             DispatchQueue.main.async {

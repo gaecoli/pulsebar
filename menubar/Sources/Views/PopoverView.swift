@@ -210,6 +210,9 @@ struct PopoverView: View {
                 }
             }.keyboardShortcut("r", modifiers: .command)
             Button("") {
+                AppDelegate.sharedDelegate?.toggleMenuBarFinder()
+            }.keyboardShortcut("k", modifiers: .command)
+            Button("") {
                 onClose?()
             }.keyboardShortcut(.escape, modifiers: [])
         }
@@ -382,6 +385,21 @@ struct PopoverView: View {
                 .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
                 .help(store.cameraInUse && store.micInUse ? L("摄像头与麦克风使用中", "Camera and microphone in use") : (store.cameraInUse ? L("摄像头使用中", "Camera in use") : L("麦克风使用中", "Microphone in use")))
             }
+            // Quick Menu Bar Icon Finder & Hidden Bar rescue (⌘K)
+            Button(action: {
+                AppDelegate.sharedDelegate?.toggleMenuBarFinder()
+            }) {
+                Image(systemName: "menubar.rectangle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(L("查找菜单栏图标 & 收纳 (⌘K)", "Menu Bar Icon Finder & Hidden Bar (⌘K)"))
+
             // Keep-awake coffee duration menu (single click picks duration or turns off)
             Menu {
                 Button(L("常亮", "Indefinitely")) { store.startKeepAwake(seconds: nil, label: "常亮") }

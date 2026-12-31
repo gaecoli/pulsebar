@@ -57,6 +57,8 @@ enum WorkerIPC {
     static let keepAwakeCmd = "dev.gaecoli.pulsebar.keepAwakeCmd"
     static let keepAwakeState = "dev.gaecoli.pulsebar.keepAwakeState"
     static let launchAtLoginCmd = "dev.gaecoli.pulsebar.launchAtLoginCmd"
+    static let hiddenBarToggle = "dev.gaecoli.pulsebar.hiddenBarToggle"
+    static let hiddenBarState = "dev.gaecoli.pulsebar.hiddenBarState"
     static let quitAll = "dev.gaecoli.pulsebar.quit"
 
     static let isWorkerMode: Bool = {
@@ -104,6 +106,9 @@ final class MenuBarPreferences {
     private static let diskFreeAlertKey = "PulseBarDiskFreeAlertGB"
     private static let batteryAlertKey = "PulseBarBatteryAlertPct"
     private static let aiBudgetKey = "PulseBarAIDailyBudgetUSD"
+    private static let hiddenBarEnabledKey = "PulseBarHiddenBarEnabled"
+    private static let hiddenBarCollapsedKey = "PulseBarHiddenBarCollapsed"
+    private static let hiddenBarAutoHideKey = "PulseBarHiddenBarAutoHide"
 
     var language: AppLanguage = Lang.current {
         didSet {
@@ -178,6 +183,44 @@ final class MenuBarPreferences {
         didSet {
             UserDefaults.standard.set(autoGuardAITZ, forKey: Self.autoGuardAIKey)
         }
+    }
+
+    var hiddenBarEnabled: Bool = UserDefaults.standard.bool(forKey: hiddenBarEnabledKey) {
+        didSet {
+            UserDefaults.standard.set(hiddenBarEnabled, forKey: Self.hiddenBarEnabledKey)
+            if !hiddenBarEnabled {
+                hiddenBarCollapsed = false
+                UserDefaults.standard.set(false, forKey: Self.hiddenBarCollapsedKey)
+            }
+            if WorkerIPC.isWorkerMode { WorkerIPC.post(WorkerIPC.prefsChanged) }
+        }
+    }
+
+    var hiddenBarAutoHide: Bool = {
+        if UserDefaults.standard.object(forKey: hiddenBarAutoHideKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: hiddenBarAutoHideKey)
+    }() {
+        didSet {
+            UserDefaults.standard.set(hiddenBarAutoHide, forKey: Self.hiddenBarAutoHideKey)
+            if WorkerIPC.isWorkerMode { WorkerIPC.post(WorkerIPC.prefsChanged) }
+        }
+    }
+
+    var hiddenBarCollapsed: Bool = UserDefaults.standard.bool(forKey: hiddenBarCollapsedKey)
+
+    func toggleHiddenBar() {
+        guard hiddenBarEnabled else { return }
+        hiddenBarCollapsed.toggle()
+        if WorkerIPC.isWorkerMode {
+            WorkerIPC.post(WorkerIPC.hiddenBarToggle)
+        }
+    }
+
+    func syncHiddenBarFromHost() {
+        let en = UserDefaults.standard.bool(forKey: Self.hiddenBarEnabledKey)
+        let col = UserDefaults.standard.bool(forKey: Self.hiddenBarCollapsedKey)
+        if hiddenBarEnabled != en { hiddenBarEnabled = en }
+        if hiddenBarCollapsed != col { hiddenBarCollapsed = col }
     }
 
     var showBarCPU: Bool = UserDefaults.standard.bool(forKey: mbCPUKey) {
@@ -402,6 +445,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        WorkerIPC.observe(WorkerIPC.hiddenBarState, observer: ptr) { _, _, _, _, _ in
+            DispatchQueue.main.async {
+                WorkerIPC.syncDefaults()
+                MenuBarPreferences.shared.syncHiddenBarFromHost()
+            }
+        }
         WorkerIPC.observe(WorkerIPC.quitAll, observer: ptr) { _, _, _, _, _ in
             DispatchQueue.main.async {
                 NSApp.terminate(nil)
@@ -561,8 +610,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSViewController()
         vc.view = hosting
 
-        let w: CGFloat = 320
-        let h: CGFloat = 420
+        let w: CGFloat = 336
+        let h: CGFloat = 440
         let fp = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: w, height: h),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
@@ -605,6 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelIdleExit()
         hidePanel()
         prefs.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        prefs.syncHiddenBarFromHost()
 
         let view = QuickMenuView(
             store: MonitorStore.shared,
