@@ -359,20 +359,20 @@ final class MonitorStore {
         timer?.cancel()
         let isOpen = visiblePanels > 0
         let fastNet = isOpen || MenuBarPreferences.shared.showBarNet
-        // 1s live 1Hz sampling when panel is open or menu-bar net speed is enabled (~0.04ms per tick);
+        // Mole-aligned calm cadence: 2s when panel is open (or menu-bar net speed is enabled),
         // 3s when only CPU/Mem/Disk menu-bar metrics are shown; 0 timers when completely idle.
-        let intervalSec = fastNet ? 1 : 3
-        let leewayMs = fastNet ? 120 : 500
+        let intervalSec = fastNet ? 2 : 3
+        let leewayMs = fastNet ? 300 : 500
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + .seconds(intervalSec), repeating: .seconds(intervalSec), leeway: .milliseconds(leewayMs))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let open = self.visiblePanels > 0
             self.tickCount += 1
-            // Heavy process/SMC sampling stays at every 3s while net/CPU/Mem tick smoothly at 1Hz!
-            let heavyTick = open && (self.tickCount % 3 == 0)
+            // Heavy process/SMC sampling runs every 4s (every 2nd tick) when panel is open
+            let heavyTick = open && (self.tickCount % 2 == 0)
             self.sampleHostMetricsOnQueue(includeProcesses: heavyTick)
-            if open && self.tickCount % 15 == 0 {
+            if open && self.tickCount % 8 == 0 {
                 if self.ledger.scanIncremental() {
                     self.publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: false)
                 }
