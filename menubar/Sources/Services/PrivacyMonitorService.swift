@@ -50,7 +50,9 @@ final class PrivacyMonitorService {
     }
 
     private func attachMicRunningListeners() {
-        for devID in Self.allInputAudioDeviceIDs() where watchedAudioIDs.insert(devID).inserted {
+        let current = Self.allInputAudioDeviceIDs()
+        watchedAudioIDs.formIntersection(current)
+        for devID in current where watchedAudioIDs.insert(devID).inserted {
             var runAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
                 mScope: kAudioObjectPropertyScopeGlobal,
@@ -102,16 +104,29 @@ final class PrivacyMonitorService {
         return false
     }
 
-    static func isAnyCameraRunning() -> Bool {
+    private struct CMIOSymbols {
+        typealias SizeFn = @convention(c) (UInt32, UnsafeRawPointer, UInt32, UnsafeRawPointer?, UnsafeMutablePointer<UInt32>) -> Int32
+        typealias DataFn = @convention(c) (UInt32, UnsafeRawPointer, UInt32, UnsafeRawPointer?, UInt32, UnsafeMutablePointer<UInt32>, UnsafeMutableRawPointer) -> Int32
+        let getSize: SizeFn
+        let getData: DataFn
+    }
+
+    private static let cmio: CMIOSymbols? = {
         guard let h = dlopen("/System/Library/Frameworks/CoreMediaIO.framework/CoreMediaIO", RTLD_LAZY),
               let sizeSym = dlsym(h, "CMIOObjectGetPropertyDataSize"),
               let dataSym = dlsym(h, "CMIOObjectGetPropertyData") else {
-            return false
+            return nil
         }
-        typealias SizeFn = @convention(c) (UInt32, UnsafeRawPointer, UInt32, UnsafeRawPointer?, UnsafeMutablePointer<UInt32>) -> Int32
-        typealias DataFn = @convention(c) (UInt32, UnsafeRawPointer, UInt32, UnsafeRawPointer?, UInt32, UnsafeMutablePointer<UInt32>, UnsafeMutableRawPointer) -> Int32
-        let getSize = unsafeBitCast(sizeSym, to: SizeFn.self)
-        let getData = unsafeBitCast(dataSym, to: DataFn.self)
+        return CMIOSymbols(
+            getSize: unsafeBitCast(sizeSym, to: CMIOSymbols.SizeFn.self),
+            getData: unsafeBitCast(dataSym, to: CMIOSymbols.DataFn.self)
+        )
+    }()
+
+    static func isAnyCameraRunning() -> Bool {
+        guard let sym = Self.cmio else { return false }
+        let getSize = sym.getSize
+        let getData = sym.getData
 
         // kCMIOHardwarePropertyDevices = 'dev#' (0x64657623), Global = 'glob' (0x676c6f62), SystemObject = 1
         var devAddr = AudioObjectPropertyAddress(mSelector: 0x64657623, mScope: 0x676c6f62, mElement: 0)

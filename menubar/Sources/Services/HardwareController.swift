@@ -137,6 +137,22 @@ final class HardwareController {
         }
     }
 
+    // Release retained external IOAVService handles when panel closes or app exits (0 idle IOKit refs).
+    func trimIdleResources() {
+        hwQueue.async { [weak self] in
+            guard let self else { return }
+            for (_, work) in self.ddcWorkItems { work.cancel() }
+            self.ddcWorkItems.removeAll(keepingCapacity: false)
+            for (_, ptr) in self.ddcServices {
+                Unmanaged<AnyObject>.fromOpaque(ptr).release()
+            }
+            self.ddcServices.removeAll(keepingCapacity: false)
+            if self.ddcCapsCache.count > 16 {
+                self.ddcCapsCache.removeAll(keepingCapacity: false)
+            }
+        }
+    }
+
     // Called ONLY when popover opens or user taps refresh — never on a background timer.
     func refreshOnOpen(forceCapabilities: Bool = false) {
         let thermal = ProcessInfo.processInfo.thermalState

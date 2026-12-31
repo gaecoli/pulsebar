@@ -30,7 +30,6 @@ final class MonitorStore {
     var finderDiskUsedPct: Double?
     var nativeNetRxKBps: Double = 0
     var nativeNetTxKBps: Double = 0
-    var netSeries: [NetPoint] = []
     var hostBatteryPct: Int = -1
     var hostCharging: Bool = false
     var hostBatteryHealthPct: Int = -1
@@ -186,7 +185,7 @@ final class MonitorStore {
     @ObservationIgnored var notifiedVersion: String = ""
     @ObservationIgnored var alertedTimestamps: [String: Date] = [:]
     @ObservationIgnored var lastContentHash = ""
-    @ObservationIgnored var seq = 0
+    @ObservationIgnored var hasPublishedLive = false
     @ObservationIgnored var tickCount = 0
     @ObservationIgnored var timer: DispatchSourceTimer?
     @ObservationIgnored var updateTimer: DispatchSourceTimer?
@@ -280,18 +279,23 @@ final class MonitorStore {
         updateTimer = nil
         ledger.stopWatching()
         ledger.flushState(force: true)
+        HardwareController.shared.trimIdleResources()
         stopKeepAwake(silent: true)
     }
 
-    // Coalesced 15-minute background maintenance (3m leeway -> near-zero idle wakeups)
+    // Coalesced 15-minute background maintenance (3m leeway -> near-zero idle wakeups; never re-opens kqueue FDs while closed!)
     func startPeriodicMaintenance() {
         let t = DispatchSource.makeTimerSource(queue: bgQueue)
         t.schedule(deadline: .now() + 900, repeating: .seconds(900), leeway: .seconds(180))
         t.setEventHandler { [weak self] in
             autoreleasepool {
                 guard let self else { return }
-                _ = self.ledger.scanIncremental()
-                self.ledger.startWatching()
+                if self.ledger.scanIncremental() {
+                    self.ledger.flushState(force: false)
+                }
+                if self.visiblePanels > 0 {
+                    self.ledger.startWatching()
+                }
                 self.checkForUpdates(manual: false)
             }
         }
@@ -362,6 +366,7 @@ final class MonitorStore {
                     self.ledger.stopWatching()
                     self.ledger.flushState(force: false)
                     self.machService.trimIdleCaches()
+                    HardwareController.shared.trimIdleResources()
                     malloc_zone_pressure_relief(nil, 0)
                 }
             }
@@ -496,7 +501,6 @@ final class MonitorStore {
             }
 
             if includeProcesses {
-                self.appendNetPoint(rx: net.rxKBps, tx: net.txKBps)
                 if let l1 = load1, abs(self.hostLoad1 - l1) >= 0.02 {
                     self.hostLoad1 = l1
                 }
@@ -569,10 +573,11 @@ final class MonitorStore {
             diskUsedPct: disk?.usedPct ?? 0,
             diskFreeGB: disk?.freeGB ?? 0
         )
-        if !forceQuotasAndGeo && newLive.contentHash == lastContentHash && live != nil {
+        if !forceQuotasAndGeo && newLive.contentHash == lastContentHash && hasPublishedLive {
             return
         }
         lastContentHash = newLive.contentHash
+        hasPublishedLive = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.live = newLive
@@ -598,22 +603,6 @@ final class MonitorStore {
                             String(format: "Today's estimated spend $%.2f reached budget $%.2f", todayUSD, dailyBudget))
                 )
             }
-        }
-    }
-
-    func appendNetPoint(rx: Double, tx: Double) {
-        let now = Date()
-        if netSeries.isEmpty {
-            for i in stride(from: 5, through: 1, by: -1) {
-                seq += 1
-                let t = now.addingTimeInterval(Double(-i * 3))
-                netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: t), rx: rx, tx: tx))
-            }
-        }
-        seq += 1
-        netSeries.append(NetPoint(id: seq, timeLabel: Self.timeFmt.string(from: now), rx: rx, tx: tx))
-        if netSeries.count > 30 {
-            netSeries.removeFirst(netSeries.count - 30)
         }
     }
 

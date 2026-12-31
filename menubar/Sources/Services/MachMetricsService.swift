@@ -515,41 +515,58 @@ final class MachMetricsService {
         return sample
     }
 
-    // Exact Apple Silicon SoC Die Temperature (°C) via IOHIDEventSystemClient (0 root, 0 extra linked frameworks, 6s cached).
-    func sampleSoCTemperature(force: Bool = false) -> Double? {
-        if !force, let c = cachedSoCTempC, Date().timeIntervalSince(lastSoCTempAt) < 6 {
-            return c
-        }
+    private struct IOHIDThermalSymbols {
+        typealias CreateFn = @convention(c) (CFAllocator?) -> Unmanaged<CFTypeRef>?
+        typealias CopySvcFn = @convention(c) (CFTypeRef) -> Unmanaged<CFArray>?
+        typealias CopyPropFn = @convention(c) (CFTypeRef, CFString) -> Unmanaged<CFTypeRef>?
+        typealias CopyEvFn = @convention(c) (CFTypeRef, Int64, Int32, Int64) -> Unmanaged<CFTypeRef>?
+        typealias GetFloatFn = @convention(c) (CFTypeRef, Int32) -> Double
+
+        let create: CreateFn
+        let copySvc: CopySvcFn
+        let copyProp: CopyPropFn
+        let copyEv: CopyEvFn
+        let getFloat: GetFloatFn
+    }
+
+    private static let iohidThermal: IOHIDThermalSymbols? = {
         guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY),
               let createSym = dlsym(h, "IOHIDEventSystemClientCreate"),
               let copySvcSym = dlsym(h, "IOHIDEventSystemClientCopyServices"),
               let copyPropSym = dlsym(h, "IOHIDServiceClientCopyProperty"),
               let copyEvSym = dlsym(h, "IOHIDServiceClientCopyEvent"),
               let getFloatSym = dlsym(h, "IOHIDEventGetFloatValue") else {
+            return nil
+        }
+        return IOHIDThermalSymbols(
+            create: unsafeBitCast(createSym, to: IOHIDThermalSymbols.CreateFn.self),
+            copySvc: unsafeBitCast(copySvcSym, to: IOHIDThermalSymbols.CopySvcFn.self),
+            copyProp: unsafeBitCast(copyPropSym, to: IOHIDThermalSymbols.CopyPropFn.self),
+            copyEv: unsafeBitCast(copyEvSym, to: IOHIDThermalSymbols.CopyEvFn.self),
+            getFloat: unsafeBitCast(getFloatSym, to: IOHIDThermalSymbols.GetFloatFn.self)
+        )
+    }()
+
+    // Exact Apple Silicon SoC Die Temperature (°C) via IOHIDEventSystemClient (0 leaks via Unmanaged.takeRetainedValue, 6s cached).
+    func sampleSoCTemperature(force: Bool = false) -> Double? {
+        if !force, let c = cachedSoCTempC, Date().timeIntervalSince(lastSoCTempAt) < 6 {
+            return c
+        }
+        guard let sym = Self.iohidThermal else {
             return cachedSoCTempC
         }
-        typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
-        typealias CopySvcFn = @convention(c) (CFTypeRef) -> CFArray?
-        typealias CopyPropFn = @convention(c) (CFTypeRef, CFString) -> CFTypeRef?
-        typealias CopyEvFn = @convention(c) (CFTypeRef, Int64, Int32, Int64) -> CFTypeRef?
-        typealias GetFloatFn = @convention(c) (CFTypeRef, Int32) -> Double
-
-        let create = unsafeBitCast(createSym, to: CreateFn.self)
-        let copySvc = unsafeBitCast(copySvcSym, to: CopySvcFn.self)
-        let copyProp = unsafeBitCast(copyPropSym, to: CopyPropFn.self)
-        let copyEv = unsafeBitCast(copyEvSym, to: CopyEvFn.self)
-        let getFloat = unsafeBitCast(getFloatSym, to: GetFloatFn.self)
 
         var measured: Double?
         autoreleasepool {
-            guard let client = create(kCFAllocatorDefault),
-                  let arr = copySvc(client) as? [AnyObject] else { return }
+            guard let client = sym.create(kCFAllocatorDefault)?.takeRetainedValue(),
+                  let rawArr = sym.copySvc(client)?.takeRetainedValue() else { return }
+            let arr = rawArr as [AnyObject]
             var dieTemps: [Double] = []
             for s in arr {
-                if let prod = copyProp(s, "Product" as CFString) as? String,
+                if let prod = sym.copyProp(s, "Product" as CFString)?.takeRetainedValue() as? String,
                    (prod.contains("PMU tdie") || prod.contains("pACC MTR Temp") || prod.contains("eACC MTR Temp") || prod.contains("SOC MTR Temp")),
-                   let ev = copyEv(s, 15, 0, 0) {
-                    let t = getFloat(ev, 15 << 16)
+                   let ev = sym.copyEv(s, 15, 0, 0)?.takeRetainedValue() {
+                    let t = sym.getFloat(ev, 15 << 16)
                     if t > 15 && t < 125 { dieTemps.append(t) }
                 }
             }

@@ -181,10 +181,3 @@ struct NetSnapshot: Codable {
     let aiExitTZ: EgressTZInfo?
     let checkedAt: String?
 }
-
-struct NetPoint: Identifiable {
-    let id: Int
-    let timeLabel: String
-    let rx: Double
-    let tx: Double
-}

@@ -651,7 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(mon)
             outsideClickMonitor = nil
         }
-        guard (panel?.isVisible ?? false) || (quickPanel?.isVisible ?? false) else { return }
+        guard (panel?.isVisible ?? false) || (quickPanel?.isVisible ?? false) || (finderPanel?.isVisible ?? false) else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self else { return }
             let loc = NSEvent.mouseLocation
@@ -685,6 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fp.orderOut(nil)
         fp.contentViewController = nil
         self.finderPanel = nil
+        installOutsideClickMonitor()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             malloc_zone_pressure_relief(nil, 0)
         }
