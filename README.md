@@ -40,7 +40,7 @@ Pure Swift · Zero background LaunchAgent daemons · **`~10 MB` idle Footprint**
 - **System Health & Ports** — Reversible `LaunchAgents` toggles, on-demand **listening TCP ports** inspector (safe `SIGTERM`), and a 9-point local system doctor running in **`~9 ms`**.
 - **Hardware Control** — External display physical port detection (`HDMI`, `USB-C`, `DP`), DDC/CI input switching & brightness, dead-pixel test overlay, clean-screen keyboard lock, CoreAudio output switching, and mic lock.
 - **Menu Bar Customization & Alerts** — Toggle CPU / Memory / Disk / Network / Battery / **`AI$`** with presets (`Min / Dev / Bat`), **custom global hotkey** (`⌘⇧M` / `⌥Space` / `⌃⌥M` / `Off`), **Appearance** (`Auto / Light / Dark`), **threshold alerts** (6h cooldown), remembers last tab & disk path, and instant **English / 简体中文** switching.
-- **100% Local & Private** — Zero telemetry, zero analytics, zero cloud reporting, zero `/bin/bash` / `/bin/sh` execution, `CryptoKit.SHA256`-verified self-upgrade.
+- **100% Local & Private** — Zero telemetry, zero analytics, zero cloud reporting, direct-argv `posix_spawn` across all monitoring/scanning/diagnostics (no background shell pipelines), `CryptoKit.SHA256`-verified self-upgrade.
 
 ## Install
 
@@ -98,7 +98,7 @@ Measured on Apple Silicon (macOS 14+, Release build; run `make test` for unit re
 | Idle physical memory (`phys_footprint`) | **`~10 MB`** (pure-AppKit host; on-demand SwiftUI worker exits 15s after close) |
 | Local host soak harness | `make soak` (`scripts/soak.sh` — checks host footprint, RSS/FD drift, worker auto-exit, keep-awake assertion roundtrip & `leaks`) |
 | App bundle (`arm64` / `universal`) | **`3.9 MB`** / **`6.4 MB`** |
-| App runtime shell (`sh -c` / `bash`) calls | **`0`** (direct-argv `posix_spawn` with poll deadline, process-group kill & output cap; repo `scripts/*.sh` are install/release/test helpers) |
+| Background / monitoring shell calls | **`0`** (core monitoring, scanning & diagnostics use direct-argv `posix_spawn` with poll deadline, process-group kill & output cap; only user-triggered isolated Terminal launch `.command` and root-owned app uninstall admin prompt via `osascript` use OS shell/AppleScript; repo `scripts/*.sh` are install/release/test helpers) |
 
 | CLI Benchmark *(includes ~5 ms macOS process spawn)* | Time |
 |---|---|
@@ -123,7 +123,7 @@ MIT © [gaecoli](https://github.com/gaecoli)
 
 - **极致轻量与省电**：纯 Swift 单二进制，零 LaunchAgent 后台守护进程，静默闲置 **`~10 MB`** 物理内存（`phys_footprint`）、**`0.0%`** CPU、**`0`** 遥测（可用 `make test` 跑回归单测，`make soak` 跑 Host 内存/FD/泄漏与保活断言验证）。
 - **双架构发布**：每次发版同时提供 **M 系轻量 `arm64` 包（`2.7 MB DMG`）** 与 **Intel + M 通用 `universal` 包（`3.8 MB DMG`）**。
-- **安全第一**：App 运行时 **0 处 `/bin/bash` / `/bin/sh` 调用**（纯直接 argv `posix_spawn` + 超时强杀进程组 + 输出上限；仓库 `scripts/*.sh` 为安装/发版/测试辅助脚本），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
+- **安全第一**：全部监控/扫描/清理/诊断路径 **0 处后台 shell 调用**（纯直接 argv `posix_spawn` + 超时强杀进程组 + 输出上限；仅用户手动触发的「隔离终端 `.command` 启动」与「root 归属应用卸载管理员提权 `osascript`」由系统外壳介导，仓库 `scripts/*.sh` 为安装/发版/测试脚本），`CryptoKit.SHA256` 升级校验，`AT_SYMLINK_NOFOLLOW` 不跟随软链，账本与缓存强制 `0600` 权限。
 - **一键安装**：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/gaecoli/pulsebar/main/scripts/install.sh | bash

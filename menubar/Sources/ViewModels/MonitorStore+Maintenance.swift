@@ -37,6 +37,7 @@ extension MonitorStore {
             }
         }
         lastMaintenanceScan = now
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             guard let self, self.isPanelVisibleThreadSafe else { return }
             _ = self.ledger.scanIncremental()
@@ -44,7 +45,7 @@ extension MonitorStore {
             let analysis = PulseBarHygiene.analyze()
             let startups = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
             DispatchQueue.main.async {
-                guard self.visiblePanels > 0 else { return }
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
                 self.startupItems = startups
@@ -55,6 +56,7 @@ extension MonitorStore {
     func scanDiskSpace(path: String, force: Bool = false) {
         let target = (path as NSString).standardizingPath
         lastDiskPath = target
+        let sessionGen = panelSessionGen
         diskLock.lock()
         diskScanGen &+= 1
         let myGen = diskScanGen
@@ -64,6 +66,11 @@ extension MonitorStore {
         // Instant 0ms switch when directory was scanned within diskCacheTTLSec
         if let cached, Date().timeIntervalSince(cached.ts) < PulseBarPolicy.diskCacheTTLSec {
             DispatchQueue.main.async {
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.diskLock.lock()
+                let isCurrent = (self.diskScanGen == myGen)
+                self.diskLock.unlock()
+                guard isCurrent else { return }
                 self.diskAnalysis = cached.report
                 self.isScanningDisk = false
             }
@@ -73,12 +80,19 @@ extension MonitorStore {
         // Phase 0 (<0.5ms): Instantly render the target directory listing (Mole live_scan UX)
         let shallow = PulseBarDiskAnalyzer.quickListDirectory(target)
         DispatchQueue.main.async {
+            guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+            self.diskLock.lock()
+            let isCurrent = (self.diskScanGen == myGen)
+            self.diskLock.unlock()
+            guard isCurrent else { return }
             self.diskAnalysis = shallow
             self.isScanningDisk = !shallow.isFinal
         }
         if shallow.isFinal {
             diskLock.lock()
-            diskCache[target] = (shallow, Date())
+            if self.diskScanGen == myGen && self.isPanelVisibleThreadSafe {
+                diskCache[target] = (shallow, Date())
+            }
             diskLock.unlock()
             return
         }
@@ -104,13 +118,13 @@ extension MonitorStore {
                 onProgress: { partial in
                     guard !isCancelledCheck() else { return }
                     DispatchQueue.main.async {
-                        guard let s = storeBox.store, s.visiblePanels > 0, !isCancelledCheck() else { return }
+                        guard let s = storeBox.store, s.visiblePanels > 0, s.panelSessionGen == sessionGen, !isCancelledCheck() else { return }
                         s.diskAnalysis = partial
                     }
                 }
             )
             self.diskLock.lock()
-            let stillCurrent = (self.diskScanGen == myGen) && report.isFinal
+            let stillCurrent = (self.diskScanGen == myGen) && report.isFinal && self.isPanelVisibleThreadSafe
             if stillCurrent {
                 if self.diskCache.count >= PulseBarPolicy.diskCacheMaxEntries {
                     if let oldestKey = self.diskCache.min(by: { $0.value.ts < $1.value.ts })?.key {
@@ -122,6 +136,7 @@ extension MonitorStore {
             self.diskLock.unlock()
             guard stillCurrent else { return }
             DispatchQueue.main.async {
+                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen, !isCancelledCheck() else { return }
                 self.diskAnalysis = report
                 self.isScanningDisk = false
             }
@@ -216,12 +231,14 @@ extension MonitorStore {
         }
         isScanningApps = true
         lastUninstallScan = Date()
+        let sessionGen = panelSessionGen
         let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         bgQueue.async { [weak self] in
             let list = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
-                self?.installedAppsForUninstall = list
-                self?.isScanningApps = false
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.installedAppsForUninstall = list
+                self.isScanningApps = false
             }
         }
     }
@@ -267,11 +284,13 @@ extension MonitorStore {
         guard !isScanningPurge else { return }
         if !force && !purgeArtifacts.isEmpty { return }
         isScanningPurge = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             let list = PulseBarPurge.scan()
             DispatchQueue.main.async {
-                self?.purgeArtifacts = list
-                self?.isScanningPurge = false
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
+                self.purgeArtifacts = list
+                self.isScanningPurge = false
             }
         }
     }
@@ -343,11 +362,12 @@ extension MonitorStore {
     func refreshDuplicateFiles() {
         guard !isScanningDuplicates else { return }
         isScanningDuplicates = true
+        let sessionGen = panelSessionGen
         let root = diskAnalysis?.rootPath ?? lastDiskPath
         diskQueue.async { [weak self] in
             let groups = PulseBarDiskAnalyzer.scanDuplicateFiles(root: root)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.duplicateGroups = groups
                 self.isScanningDuplicates = false
             }
@@ -357,11 +377,12 @@ extension MonitorStore {
     func refreshLargeFiles() {
         guard !isScanningLargeFiles else { return }
         isScanningLargeFiles = true
+        let sessionGen = panelSessionGen
         let root = diskAnalysis?.rootPath ?? lastDiskPath
         diskQueue.async { [weak self] in
             let files = PulseBarDiskAnalyzer.scanTopLargeFiles(root: root)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.largeFiles = files
                 self.isScanningLargeFiles = false
             }
@@ -371,12 +392,12 @@ extension MonitorStore {
     func refreshListeningPorts() {
         guard !isScanningPorts else { return }
         isScanningPorts = true
+        let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
             let ports = PulseBarSystemOps.listListeningPorts()
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.isScanningPorts = false
-                guard self.visiblePanels > 0 else { return }
                 self.listeningPorts = ports
             }
         }
@@ -384,6 +405,7 @@ extension MonitorStore {
 
     func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
         guard stoppingPortIDs.insert(port.id).inserted else { return }
+        let sessionGen = panelSessionGen
         appOpQueue.async { [weak self] in
             defer {
                 DispatchQueue.main.async {
@@ -400,7 +422,7 @@ extension MonitorStore {
             if ok {
                 self.showToast(L("已终止 \(port.process) (:\(port.port))", "Stopped \(port.process) (:\(port.port))"))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    guard let self, self.visiblePanels > 0 else { return }
+                    guard let self, self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                     self.refreshListeningPorts()
                 }
             } else {

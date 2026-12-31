@@ -137,6 +137,13 @@ enum PulseBarTestRunner {
         let symPriv = tmpDir.appendingPathComponent("priv/sym.json").path
         try? fm.createSymbolicLink(atPath: symPriv, withDestinationPath: privPath)
         expect(PulseBarPolicy.readPrivateFileNoFollow(at: symPriv) == nil, "readPrivateFileNoFollow rejects symlinks")
+        let fifoPath = tmpDir.appendingPathComponent("priv/trap.fifo").path
+        if Darwin.mkfifo(fifoPath, 0o600) == 0 {
+            let fifoT0 = DispatchTime.now().uptimeNanoseconds
+            let fifoData = PulseBarPolicy.readPrivateFileNoFollow(at: fifoPath)
+            let fifoMs = Double(DispatchTime.now().uptimeNanoseconds - fifoT0) / 1_000_000.0
+            expect(fifoData == nil && fifoMs < 500, "readPrivateFileNoFollow rejects FIFO immediately via O_NONBLOCK (elapsed=\(Int(fifoMs))ms)")
+        }
 
         // 12. Real OpenCode SQLite >2000-row paginated drain & mtime invariant
         let ledgerHome = tmpDir.appendingPathComponent("ledger_home")
@@ -186,11 +193,12 @@ enum PulseBarTestRunner {
         }
         expect(watchDone.wait(timeout: .now() + 2.0) == .success, "kqueue stopWatching completed without deadlock")
 
-        // 14. Real EgressGeoService privacy toggle & 0600 disk cache test
+        // 14. Real EgressGeoService deterministic 8-thread `.loading` single-flight & privacy toggle
         let egressCache = tmpDir.appendingPathComponent("egress/cache.json").path
         let cachedPayload = "{\"info\":{\"country\":\"US\",\"city\":\"Test\",\"tz\":\"America/Los_Angeles\",\"ip\":\"1.2.3.4\"},\"savedAt\":\(Date().timeIntervalSince1970)}"
         expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(cachedPayload.utf8), to: egressCache), "Seeded private egress cache")
         let egressSvc = EgressGeoService(cachePath: egressCache)
+        egressSvc.diskLoadHook = { Thread.sleep(forTimeInterval: 0.06) }
         let prevDisable = UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey)
         UserDefaults.standard.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
         let concurrentGroup = DispatchGroup()
@@ -208,8 +216,8 @@ enum PulseBarTestRunner {
                 concurrentGroup.leave()
             }
         }
-        _ = concurrentGroup.wait(timeout: .now() + 3.0)
-        expect(concurrentMatches == 8, "EgressGeoService cold-start concurrent disk load returns cached IP to all 8 callers (got \(concurrentMatches)/8)")
+        let egressWaitOK = concurrentGroup.wait(timeout: .now() + 5.0) == .success
+        expect(egressWaitOK && concurrentMatches == 8 && egressSvc.diskLoadAttempts == 1, "EgressGeoService deterministic 8-thread .loading wait loads disk once and shares cached IP (ok=\(egressWaitOK), matches=\(concurrentMatches)/8, loads=\(egressSvc.diskLoadAttempts))")
         UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
         let snapDisabled = egressSvc.collectSnapshot(force: true)
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
@@ -226,6 +234,75 @@ enum PulseBarTestRunner {
         expect(!AlertPolicy.shouldAlertLowBattery(pct: 12, threshold: 15, charging: false, onAC: true), "Low battery suppressed when plugged into AC (optimized charge hold)")
         expect(!AlertPolicy.shouldAlertLowBattery(pct: 50, threshold: 15, charging: false, onAC: false), "Normal battery level does not alert")
         expect(!AlertPolicy.shouldAlertLowBattery(pct: -1, threshold: 15, charging: false, onAC: false), "Desktop Mac (pct=-1) never triggers low battery alert")
+
+        // 16. Production AutoKeepAwakeMachine state-machine transitions (2h cap, capped block, Host drop window preservation, toggle/idle reset)
+        var ka = AutoKeepAwakeMachine()
+        let kaT0 = Date(timeIntervalSince1970: 2_000_000)
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: false, now: kaT0) == .renew && ka.ownedByAuto && ka.startedAt == kaT0, "AutoKeepAwake starts and marks owned on first busy tick")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: true, now: kaT0.addingTimeInterval(30)) == .none, "AutoKeepAwake skips renew inside 60s window")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: true, now: kaT0.addingTimeInterval(65)) == .renew && ka.startedAt == kaT0, "AutoKeepAwake renews at >=60s without resetting startedAt")
+        expect(ka.syncHostInactive() && !ka.ownedByAuto && ka.startedAt == kaT0, "Host lease drop clears ownedByAuto but preserves 2h startedAt window")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: false, now: kaT0.addingTimeInterval(70)) == .renew && ka.startedAt == kaT0, "AutoKeepAwake re-acquires lease within original 2h window")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: true, now: kaT0.addingTimeInterval(7200)) == .stop && ka.capped && ka.startedAt == nil && !ka.ownedByAuto, "AutoKeepAwake hits 2h cap, clears startedAt/ownedByAuto, and stops")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: false, now: kaT0.addingTimeInterval(7260)) == .none && ka.capped, "AutoKeepAwake stays capped while continuously busy")
+        expect(!ka.setEnabled(false) && !ka.capped && ka.startedAt == nil, "User toggling autoKeepAwake off resets capped state")
+        expect(ka.evaluate(enabled: true, busy: true, keepAwakeActive: false, now: kaT0.addingTimeInterval(7300)) == .renew, "User toggling autoKeepAwake back on opens fresh 2h window")
+        expect(ka.evaluate(enabled: true, busy: false, keepAwakeActive: true, now: kaT0.addingTimeInterval(7600)) == .stop && !ka.ownedByAuto && !ka.capped, "Idle >=300s stops auto lease cleanly")
+
+        // 17. Production UpdateSchedulePolicy (6h healthy / 15m failure backoff)
+        expect(UpdateSchedulePolicy.evaluate(now: 100_000, lastSuccessAt: 99_000, lastFailureAt: 0) == .deferCheck(afterSeconds: 20_600, leewaySeconds: 600), "UpdateSchedulePolicy defers within 6h success window")
+        expect(UpdateSchedulePolicy.evaluate(now: 100_000, lastSuccessAt: 0, lastFailureAt: 99_700) == .deferCheck(afterSeconds: 600, leewaySeconds: 60), "UpdateSchedulePolicy defers within 15m failure backoff")
+        expect(UpdateSchedulePolicy.evaluate(now: 100_000, lastSuccessAt: 70_000, lastFailureAt: 90_000) == .checkNow, "UpdateSchedulePolicy runs when both windows elapsed")
+        expect(UpdateSchedulePolicy.nextDelay(succeeded: true) == (21_600, 600) && UpdateSchedulePolicy.nextDelay(succeeded: false) == (900, 60), "UpdateSchedulePolicy nextDelay returns 6h / 15m")
+
+        // 18. Real AITokenLedgerService quota 3-state concurrent lazy-load & malformed JSON 60s backoff
+        let quotaHome = tmpDir.appendingPathComponent("quota_home")
+        let quotaCachePath = quotaHome.appendingPathComponent(".cache/pulsebar/quotas-cache.json").path
+        let quotaPayload = "{\"quotas\":[{\"provider\":\"claude\",\"account\":\"test@example.com\",\"status\":\"ok\"}],\"savedAt\":\(Date().timeIntervalSince1970)}"
+        expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(quotaPayload.utf8), to: quotaCachePath), "Seeded private quotas cache")
+        let quotaLedger = AITokenLedgerService(home: quotaHome.path)
+        quotaLedger.quotaDiskLoadHook = { Thread.sleep(forTimeInterval: 0.05) }
+        let qGroup = DispatchGroup()
+        for _ in 0..<8 {
+            qGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                quotaLedger.loadPersistedQuotasCacheIfNeeded()
+                qGroup.leave()
+            }
+        }
+        let qWaitOK = qGroup.wait(timeout: .now() + 5.0) == .success
+        expect(qWaitOK && quotaLedger.quotaDiskLoadAttempts == 1 && quotaLedger.cachedQuotas.count == 1, "Quota 3-state lazy load reads disk once across 8 concurrent callers (ok=\(qWaitOK), loads=\(quotaLedger.quotaDiskLoadAttempts), count=\(quotaLedger.cachedQuotas.count))")
+
+        let badOrca = tmpDir.appendingPathComponent("bad_orca.sh").path
+        try? "#!/bin/sh\necho '{malformed-json'\n".write(toFile: badOrca, atomically: true, encoding: .utf8)
+        _ = Darwin.chmod(badOrca, 0o755)
+        let badLedger = AITokenLedgerService(home: tmpDir.appendingPathComponent("bad_quota_home").path)
+        badLedger.orcaCandidatesOverride = [badOrca]
+        let beforeBad = Date()
+        badLedger.refreshQuotas()
+        let nextAge = Date().timeIntervalSince(badLedger.lastQuotaFetch)
+        let expectedAge = PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec
+        expect(abs(nextAge - expectedAge) < 10.0 && badLedger.lastQuotaFetch > .distantPast && beforeBad.timeIntervalSince1970 > 0, "Malformed quota JSON sets 60s failure backoff (age=\(Int(nextAge))s)")
+
+        // 19. Real ZombieReaper reaping a spawned child PID and draining to 0 pending
+        var childPid: pid_t = 0
+        var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
+        let spawnRc = posix_spawn(&childPid, "/usr/bin/true", nil, nil, &cArgs, environ)
+        if let p = cArgs[0] { free(p) }
+        if spawnRc == 0 && childPid > 1 {
+            ZombieReaper.shared.track(childPid)
+            var reaped = false
+            for _ in 0..<30 {
+                Thread.sleep(forTimeInterval: 0.1)
+                if ZombieReaper.shared.pendingCount() == 0 {
+                    reaped = true
+                    break
+                }
+            }
+            expect(reaped, "ZombieReaper reaps tracked child PID and drains pending set to 0")
+        } else {
+            expect(false, "posix_spawn(/usr/bin/true) succeeded for ZombieReaper test")
+        }
 
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

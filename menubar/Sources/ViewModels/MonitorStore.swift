@@ -89,18 +89,11 @@ final class MonitorStore {
     var autoKeepAwakeOnAgent: Bool = UserDefaults.standard.bool(forKey: "PulseBarAutoKeepAwakeOnAgent") {
         didSet {
             UserDefaults.standard.set(autoKeepAwakeOnAgent, forKey: "PulseBarAutoKeepAwakeOnAgent")
-            if !autoKeepAwakeOnAgent {
-                autoKeepAwakeStartedAt = nil
-                autoKeepAwakeCapped = false
-                if keepAwakeOwnedByAuto {
-                    keepAwakeOwnedByAuto = false
-                    lastKeepAwakeRenewAt = .distantPast
-                    stopKeepAwake(silent: true)
-                    updateTimerLifecycle()
-                }
-            } else {
-                autoKeepAwakeStartedAt = nil
-                autoKeepAwakeCapped = false
+            let shouldStop = autoKeepAwakeMachine.setEnabled(autoKeepAwakeOnAgent)
+            if shouldStop {
+                stopKeepAwake(silent: true)
+                updateTimerLifecycle()
+            } else if autoKeepAwakeOnAgent {
                 evaluateAutoKeepAwake()
             }
         }
@@ -177,11 +170,9 @@ final class MonitorStore {
     // 4. Non-observed runtime machinery
     @ObservationIgnored let machService = MachMetricsService()
     @ObservationIgnored let ledger = AITokenLedgerService.shared
-    @ObservationIgnored var keepAwakeOwnedByAuto = false
-    @ObservationIgnored var autoKeepAwakeStartedAt: Date?
-    @ObservationIgnored var autoKeepAwakeCapped = false
-    @ObservationIgnored var lastAgentWorkingAt: Date?
-    @ObservationIgnored var lastKeepAwakeRenewAt: Date = .distantPast
+    @ObservationIgnored var autoKeepAwakeMachine = AutoKeepAwakeMachine()
+    @ObservationIgnored var keepAwakeOwnedByAuto: Bool { autoKeepAwakeMachine.ownedByAuto }
+    @ObservationIgnored var panelSessionGen: UInt64 = 0
     @ObservationIgnored var isPrewarmingDisk = false
     @ObservationIgnored var stoppingPortIDs = Set<String>()
     @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0
@@ -318,10 +309,7 @@ final class MonitorStore {
         let badge = d.string(forKey: "PulseBarKeepAwakeBadge")
         if self.keepAwake != active { self.keepAwake = active }
         if self.keepAwakeBadge != badge { self.keepAwakeBadge = active ? badge : nil }
-        if !active && self.keepAwakeOwnedByAuto {
-            // Do NOT clear autoKeepAwakeStartedAt here so an unexpected Host lease drop cannot reset the 2h lifetime window
-            self.keepAwakeOwnedByAuto = false
-            self.lastKeepAwakeRenewAt = .distantPast
+        if !active && autoKeepAwakeMachine.syncHostInactive() {
             self.updateTimerLifecycle()
         }
     }
@@ -426,12 +414,18 @@ final class MonitorStore {
         } else {
             visiblePanels = max(0, visiblePanels - 1)
             if visiblePanels == 0 {
+                panelSessionGen &+= 1
                 // Immediately cancel any in-flight disk analysis / prewarm before releasing UI buffers
                 diskLock.lock()
                 diskScanGen &+= 1
                 diskCache.removeAll(keepingCapacity: false)
                 diskLock.unlock()
                 isScanningDisk = false
+                isScanningApps = false
+                isScanningPurge = false
+                isScanningLargeFiles = false
+                isScanningDuplicates = false
+                isScanningPorts = false
                 doctorLines.removeAll(keepingCapacity: false)
                 analyzeReport = nil
                 startupItems.removeAll(keepingCapacity: false)
@@ -733,47 +727,26 @@ final class MonitorStore {
     }
 
     func evaluateAutoKeepAwake() {
-        guard autoKeepAwakeOnAgent else { return }
         let busy = hostPresence == "working" || !activeAgents.isEmpty
-        let now = Date()
-        if busy {
-            if autoKeepAwakeCapped { return }
-            // Hard 2-hour continuous cap prevents idle resident agent processes from holding worker/assertions indefinitely
-            if let started = autoKeepAwakeStartedAt, now.timeIntervalSince(started) >= PulseBarPolicy.autoKeepAwakeMaxTotalSec {
-                autoKeepAwakeCapped = true
-                autoKeepAwakeStartedAt = nil
-                if keepAwake && keepAwakeOwnedByAuto {
-                    keepAwakeOwnedByAuto = false
-                    lastKeepAwakeRenewAt = .distantPast
-                    stopKeepAwake(silent: true)
-                    updateTimerLifecycle()
-                }
-                return
-            }
-            if autoKeepAwakeStartedAt == nil { autoKeepAwakeStartedAt = now }
-            lastAgentWorkingAt = now
-            let needRenew = !keepAwake || (keepAwakeOwnedByAuto && now.timeIntervalSince(lastKeepAwakeRenewAt) >= PulseBarPolicy.autoKeepAwakeRenewIntervalSec)
-            if needRenew {
-                keepAwakeOwnedByAuto = true
-                lastKeepAwakeRenewAt = now
-                startKeepAwake(seconds: PulseBarPolicy.autoKeepAwakeLeaseSec, label: "AI保活", silent: true, isAuto: true)
-            }
-        } else {
-            autoKeepAwakeStartedAt = nil
-            autoKeepAwakeCapped = false
-            if keepAwake && keepAwakeOwnedByAuto {
-                if let last = lastAgentWorkingAt, now.timeIntervalSince(last) >= PulseBarPolicy.autoKeepAwakeIdleStopSec {
-                    keepAwakeOwnedByAuto = false
-                    lastKeepAwakeRenewAt = .distantPast
-                    stopKeepAwake(silent: true)
-                    updateTimerLifecycle()
-                }
-            }
+        let action = autoKeepAwakeMachine.evaluate(
+            enabled: autoKeepAwakeOnAgent,
+            busy: busy,
+            keepAwakeActive: keepAwake,
+            now: Date()
+        )
+        switch action {
+        case .none:
+            break
+        case .renew:
+            startKeepAwake(seconds: PulseBarPolicy.autoKeepAwakeLeaseSec, label: "AI保活", silent: true, isAuto: true)
+        case .stop:
+            stopKeepAwake(silent: true)
+            updateTimerLifecycle()
         }
     }
 
     func startKeepAwake(seconds: Int?, label: String, silent: Bool = false, isAuto: Bool = false) {
-        if !silent && !isAuto { keepAwakeOwnedByAuto = false }
+        if !silent && !isAuto { autoKeepAwakeMachine.markManualOverride() }
         if WorkerIPC.isWorkerMode {
             let sec = seconds ?? (isAuto ? PulseBarPolicy.autoKeepAwakeLeaseSec : 0)
             let prefix = isAuto ? "start-auto" : "start"

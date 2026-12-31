@@ -198,6 +198,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private let sampler = MicroMetricsSampler()
     private let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.bg", qos: .utility)
     private let updateQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.host.update", qos: .utility)
+    private let updateStateLock = NSLock()
     private var lastUpdateFailureAt: TimeInterval = 0
     private var isTerminating = false
 
@@ -258,11 +259,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        updateQueue.sync {
-            isTerminating = true
-            updateCheckTimer?.cancel()
-            updateCheckTimer = nil
-        }
+        // Non-blocking termination guard: never sync-wait on in-flight update curl calls (avoids up to 28s main-thread stall)
+        updateStateLock.lock()
+        isTerminating = true
+        let pendingTimer = updateCheckTimer
+        updateCheckTimer = nil
+        updateStateLock.unlock()
+        pendingTimer?.cancel()
         stopKeepAwake(broadcast: false)
         stopBarTimer()
         if let hk = hotKeyRef {
@@ -541,31 +544,40 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleNextUpdateCheck(afterSeconds: Int, leewaySeconds: Int) {
-        guard !isTerminating else { return }
-        updateCheckTimer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: updateQueue)
         t.schedule(deadline: .now() + .seconds(max(60, afterSeconds)), repeating: .never, leeway: .seconds(max(10, leewaySeconds)))
         t.setEventHandler { [weak self] in
             self?.checkForUpdatesLightweightOnQueue()
         }
-        t.resume()
+        updateStateLock.lock()
+        if isTerminating {
+            updateStateLock.unlock()
+            return
+        }
+        let oldTimer = updateCheckTimer
         updateCheckTimer = t
+        updateStateLock.unlock()
+        oldTimer?.cancel()
+        t.resume()
+    }
+
+    private func isHostTerminating() -> Bool {
+        updateStateLock.lock()
+        let term = isTerminating
+        updateStateLock.unlock()
+        return term
     }
 
     private func checkForUpdatesLightweightOnQueue() {
-        guard !isTerminating else { return }
+        guard !isHostTerminating() else { return }
         let now = Date().timeIntervalSince1970
         let lastSuccess = UserDefaults.standard.double(forKey: "PulseBarLastUpdateCheckAt")
-        let elapsedSinceSuccess = now - lastSuccess
-        if elapsedSinceSuccess < PulseBarPolicy.autoUpdateCheckIntervalSec {
-            let remaining = Int(ceil(PulseBarPolicy.autoUpdateCheckIntervalSec - elapsedSinceSuccess))
-            scheduleNextUpdateCheck(afterSeconds: max(60, remaining), leewaySeconds: PulseBarPolicy.hostUpdateLeewaySec)
+        switch UpdateSchedulePolicy.evaluate(now: now, lastSuccessAt: lastSuccess, lastFailureAt: lastUpdateFailureAt) {
+        case .deferCheck(let afterSeconds, let leewaySeconds):
+            scheduleNextUpdateCheck(afterSeconds: afterSeconds, leewaySeconds: leewaySeconds)
             return
-        }
-        if now - lastUpdateFailureAt < PulseBarPolicy.updateFailureBackoffSec {
-            let remaining = Int(ceil(PulseBarPolicy.updateFailureBackoffSec - (now - lastUpdateFailureAt)))
-            scheduleNextUpdateCheck(afterSeconds: max(60, remaining), leewaySeconds: 60)
-            return
+        case .checkNow:
+            break
         }
 
         let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
@@ -578,6 +590,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec,
             maxOutputBytes: 64 * 1024
         )
+        guard !isHostTerminating() else { return }
         if code == 0 {
             for line in text.split(separator: "\n") {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -596,21 +609,25 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                 timeoutSeconds: PulseBarPolicy.updateCheckTimeoutSec,
                 maxOutputBytes: 4096
             )
+            guard !isHostTerminating() else { return }
             if fbCode == 0, let range = finalURL.range(of: "/releases/tag/") {
                 let ver = String(finalURL[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\rvV"))
                 if !ver.isEmpty { detectedVer = ver }
             }
         }
 
+        guard !isHostTerminating() else { return }
         guard let ver = detectedVer else {
             lastUpdateFailureAt = now
-            scheduleNextUpdateCheck(afterSeconds: Int(PulseBarPolicy.updateFailureBackoffSec), leewaySeconds: 60)
+            let next = UpdateSchedulePolicy.nextDelay(succeeded: false)
+            scheduleNextUpdateCheck(afterSeconds: next.afterSeconds, leewaySeconds: next.leewaySeconds)
             return
         }
         UserDefaults.standard.set(now, forKey: "PulseBarLastUpdateCheckAt")
         UserDefaults.standard.set(ver, forKey: "PulseBarLatestVersion")
         HostIPC.syncDefaults()
-        scheduleNextUpdateCheck(afterSeconds: Int(PulseBarPolicy.autoUpdateCheckIntervalSec), leewaySeconds: PulseBarPolicy.hostUpdateLeewaySec)
+        let next = UpdateSchedulePolicy.nextDelay(succeeded: true)
+        scheduleNextUpdateCheck(afterSeconds: next.afterSeconds, leewaySeconds: next.leewaySeconds)
         DispatchQueue.main.async { [weak self] in
             self?.lastBadgeSignature = ""
             self?.refreshStatusItemBadge()

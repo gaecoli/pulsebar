@@ -13,19 +13,39 @@ extension AITokenLedgerService {
     }
 
     func loadPersistedQuotasCacheIfNeeded() {
-        lock.lock()
-        let needLoad = !didLoadQuotaCache
-        if needLoad { didLoadQuotaCache = true }
-        lock.unlock()
-        guard needLoad else { return }
-        guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: quotasCachePath, maxBytes: 256 * 1024),
-              let entry = try? JSONDecoder().decode(QuotaDiskCache.self, from: data) else { return }
-        lock.lock()
-        if cachedQuotas.isEmpty && lastQuotaFetch == .distantPast {
-            cachedQuotas = entry.quotas
-            lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+        quotaCond.lock()
+        let loadWaitUntil = Date().addingTimeInterval(PulseBarPolicy.diskCacheLoadWaitSec)
+        while quotaDiskLoadState == .loading && Date() < loadWaitUntil {
+            quotaCond.wait(until: loadWaitUntil)
         }
-        lock.unlock()
+        if quotaDiskLoadState != .idle {
+            quotaCond.unlock()
+            return
+        }
+        quotaDiskLoadState = .loading
+        quotaDiskLoadAttempts += 1
+        let hook = quotaDiskLoadHook
+        quotaCond.unlock()
+
+        hook?()
+        let loadedEntry: QuotaDiskCache? = {
+            guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: quotasCachePath, maxBytes: 256 * 1024) else { return nil }
+            return try? JSONDecoder().decode(QuotaDiskCache.self, from: data)
+        }()
+
+        if let entry = loadedEntry {
+            lock.lock()
+            if cachedQuotas.isEmpty && lastQuotaFetch == .distantPast {
+                cachedQuotas = entry.quotas
+                lastQuotaFetch = Date(timeIntervalSince1970: entry.savedAt)
+            }
+            lock.unlock()
+        }
+
+        quotaCond.lock()
+        quotaDiskLoadState = .loaded
+        quotaCond.broadcast()
+        quotaCond.unlock()
     }
 
     private func savePersistedQuotasCache(_ quotas: [QuotaInfo], at date: Date) {
@@ -200,15 +220,35 @@ extension AITokenLedgerService {
     }
 
     func refreshQuotas() {
+        // Single-flight: concurrent callers wait for in-flight refresh instead of spawning duplicate `orca` processes
+        quotaCond.lock()
+        if isRefreshingQuotas {
+            let waitUntil = Date().addingTimeInterval(PulseBarPolicy.quotaProcessTimeoutSec + 2.0)
+            while isRefreshingQuotas && Date() < waitUntil {
+                quotaCond.wait(until: waitUntil)
+            }
+            quotaCond.unlock()
+            return
+        }
+        isRefreshingQuotas = true
+        quotaCond.unlock()
+        defer {
+            quotaCond.lock()
+            isRefreshingQuotas = false
+            quotaCond.broadcast()
+            quotaCond.unlock()
+        }
+
         let attemptAt = Date()
-        let orcaCandidates = [
+        let orcaCandidates = orcaCandidatesOverride ?? [
             "/Applications/Orca.app/Contents/Resources/bin/orca",
             "/opt/homebrew/bin/orca",
             "/usr/local/bin/orca"
         ]
         guard let orcaBin = orcaCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            // Consistent 60s backoff across all non-success paths (so newly installed orca is picked up quickly)
             lock.lock()
-            lastQuotaFetch = attemptAt
+            lastQuotaFetch = attemptAt.addingTimeInterval(-(PulseBarPolicy.quotaCacheTTLSec - PulseBarPolicy.quotaFailureBackoffSec))
             lock.unlock()
             return
         }

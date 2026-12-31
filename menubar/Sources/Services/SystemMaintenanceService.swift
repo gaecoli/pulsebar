@@ -468,7 +468,7 @@ enum PulseBarSystemOps {
 }
 
 // Single shared non-blocking DispatchSourceTimer zombie reaper (zero blocked GCD threads, EINTR-safe, auto-stops when empty).
-private final class ZombieReaper {
+final class ZombieReaper {
     static let shared = ZombieReaper()
     private let queue = DispatchQueue(label: "dev.gaecoli.pulsebar.reaper", qos: .background)
     private var pendingPIDs = Set<pid_t>()
@@ -480,6 +480,10 @@ private final class ZombieReaper {
             pendingPIDs.insert(pid)
             ensureTimerRunning()
         }
+    }
+
+    func pendingCount() -> Int {
+        queue.sync { pendingPIDs.count }
     }
 
     private func ensureTimerRunning() {

@@ -47,7 +47,8 @@ enum PulseBarPolicy {
     static let quotaProcessTimeoutSec: TimeInterval = 10.0
     static let egressCacheTTLSec: TimeInterval = 300.0
     static let egressForceCooldownSec: TimeInterval = 10.0
-    static let egressSingleFlightWaitSec: TimeInterval = 14.0
+    static let egressSingleFlightWaitSec: TimeInterval = 16.0
+    static let diskCacheLoadWaitSec: TimeInterval = 2.0
     static let egressProbeTimeoutSec: TimeInterval = 3.0
     static let egressIPTimeoutSec: TimeInterval = 2.0
     static let disableEgressProbeKey = "PulseBarDisableEgressProbe"
@@ -108,9 +109,9 @@ enum PulseBarPolicy {
         return true
     }
 
-    /// Reads a local private file without following symlinks (`O_NOFOLLOW`), bounded to `maxBytes`.
+    /// Reads a local private file without following symlinks (`O_NOFOLLOW`) or blocking on FIFOs (`O_NONBLOCK`), bounded to `maxBytes`.
     static func readPrivateFileNoFollow(at path: String, maxBytes: Int = 512 * 1024) -> Data? {
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW)
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
         var st = stat()

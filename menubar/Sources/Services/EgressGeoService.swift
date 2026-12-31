@@ -67,6 +67,8 @@ final class EgressGeoService {
     private var isProbing = false
     private var diskLoadState: DiskLoadState = .idle
     private let cachePath: String
+    var diskLoadHook: (() -> Void)?
+    private(set) var diskLoadAttempts = 0
 
     init(cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json") {
         self.cachePath = cachePath
@@ -74,17 +76,21 @@ final class EgressGeoService {
 
     private func loadDiskCacheIfNeeded() {
         cond.lock()
-        while diskLoadState == .loading {
-            cond.wait()
+        let loadWaitUntil = Date().addingTimeInterval(PulseBarPolicy.diskCacheLoadWaitSec)
+        while diskLoadState == .loading && Date() < loadWaitUntil {
+            cond.wait(until: loadWaitUntil)
         }
-        if diskLoadState == .loaded {
+        if diskLoadState != .idle {
             cond.unlock()
             return
         }
         diskLoadState = .loading
+        diskLoadAttempts += 1
+        let hook = diskLoadHook
         cond.unlock()
 
-        // Perform bounded disk read outside `cond` lock while concurrent callers wait for `.loaded`
+        // Perform bounded non-blocking disk read outside `cond` lock while concurrent callers wait (bounded 2s)
+        hook?()
         let loadedEntry: DiskCache? = {
             guard let data = PulseBarPolicy.readPrivateFileNoFollow(at: cachePath, maxBytes: 64 * 1024) else { return nil }
             return try? JSONDecoder().decode(DiskCache.self, from: data)
@@ -131,7 +137,7 @@ final class EgressGeoService {
             cond.unlock()
             return c
         }
-        // True single-flight: concurrent callers wait (bounded 8s) for the in-flight probe and share its fresh result
+        // True single-flight: concurrent callers wait (bounded 16s) for the in-flight probe and share its fresh result
         if isProbing {
             let waitUntil = Date().addingTimeInterval(PulseBarPolicy.egressSingleFlightWaitSec)
             while isProbing && Date() < waitUntil {

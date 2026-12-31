@@ -502,10 +502,21 @@ final class AITokenLedgerService {
     var state: LedgerState
     var stateDirty = false
     var lastStateSave: Date = .distantPast
+    enum QuotaDiskLoadState {
+        case idle
+        case loading
+        case loaded
+    }
+
     var openCodeLastMtimeNS: Int64 = 0
     var cachedQuotas: [QuotaInfo] = []
     var lastQuotaFetch: Date = .distantPast
-    var didLoadQuotaCache = false
+    let quotaCond = NSCondition()
+    var quotaDiskLoadState: QuotaDiskLoadState = .idle
+    var isRefreshingQuotas = false
+    var quotaDiskLoadAttempts = 0
+    var quotaDiskLoadHook: (() -> Void)?
+    var orcaCandidatesOverride: [String]?
     var quotaHistory: [String: [(at: Date, used: Double)]] = [:]
     var tokenSpikeHistory: [(at: Date, tokens: Int64, events: Int64)] = []
     var ledgerTimeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current

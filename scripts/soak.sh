@@ -33,7 +33,21 @@ fi
 
 TMP_DIR=$(mktemp -d)
 NOTIFIER="$TMP_DIR/pb_notify"
+KEEPAWAKE_TEST_ACTIVE=0
+HAD_PREV_KA_CMD=0
+PREV_KA_CMD=""
+
 cleanup() {
+  if [ "$KEEPAWAKE_TEST_ACTIVE" -eq 1 ] && [ -x "$NOTIFIER" ]; then
+    defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "stop" >/dev/null 2>&1 || true
+    "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  if [ "$HAD_PREV_KA_CMD" -eq 1 ]; then
+    defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "$PREV_KA_CMD" >/dev/null 2>&1 || true
+  elif [ "$KEEPAWAKE_TEST_ACTIVE" -eq 1 ] || [ "$HAD_PREV_KA_CMD" -eq 2 ]; then
+    defaults delete dev.gaecoli.pulsebar PulseBarKeepAwakeCmd >/dev/null 2>&1 || true
+  fi
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -97,6 +111,11 @@ read_fd_count() {
 read_awake_assertions() {
   local out
   out=$(pmset -g assertions 2>/dev/null) || { echo "-1"; return 0; }
+  # Fail closed if pmset exited 0 with empty or unexpected output
+  if [ -z "$out" ] || ! printf '%s\n' "$out" | grep -q "Assertion status system-wide:"; then
+    echo "-1"
+    return 0
+  fi
   printf '%s\n' "$out" | grep -c "PulseBar KeepAwake" || true
 }
 
@@ -131,12 +150,24 @@ TOTAL_SEC=$((SOAK_MINUTES * 60))
 END_TS=$(( $(date +%s) + TOTAL_SEC ))
 CYCLE=0
 
+PRE_SOAK_AWAKE=$(read_awake_assertions)
+PRE_SOAK_KA_ACTIVE=$(defaults read dev.gaecoli.pulsebar PulseBarKeepAwakeActive 2>/dev/null || echo 0)
+CYCLE1_WORKER_SEEN=0
+
 while [ "$(date +%s)" -lt "$END_TS" ]; do
   CYCLE=$((CYCLE + 1))
 
   if [ "$SOAK_PROFILE" = "cycle" ] && [ $((CYCLE % 4)) -eq 1 ]; then
     open "$APP_PATH" >/dev/null 2>&1 || true
-    sleep 3
+    # Poll up to 5s for UI worker spawn before closing panel (avoids timing race)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if [ "$(count_worker_pids)" -ge 1 ]; then
+        [ "$CYCLE" -eq 1 ] && CYCLE1_WORKER_SEEN=1
+        break
+      fi
+      sleep 0.5
+    done
+    sleep 1
     "$NOTIFIER" "dev.gaecoli.pulsebar.togglePanel"
   fi
 
@@ -167,7 +198,7 @@ while [ "$(date +%s)" -lt "$END_TS" ]; do
     echo "FAIL: pmset assertions probe failed (fail-closed)" >&2
     FAILURES=$((FAILURES + 1))
   fi
-  if [ "$SOAK_PROFILE" = "cycle" ] && [ "$CYCLE" -eq 1 ] && [ "$WORKERS" -lt 1 ]; then
+  if [ "$SOAK_PROFILE" = "cycle" ] && [ "$CYCLE" -eq 1 ] && [ "$CYCLE1_WORKER_SEEN" -lt 1 ] && [ "$WORKERS" -lt 1 ]; then
     echo "FAIL: cycle profile did not observe a UI worker spawning on panel open" >&2
     FAILURES=$((FAILURES + 1))
   fi
@@ -204,18 +235,35 @@ echo "==> Post-soak settle (waiting 18s for worker auto-exit)..."
 sleep 18
 
 if [ "$SOAK_PROFILE" = "cycle" ]; then
-  echo "==> Exercising KeepAwake assertion create -> release roundtrip..."
-  defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "start-auto:30:soak"
-  "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
-  sleep 1
-  ACTIVE_AWAKE=$(read_awake_assertions)
-  if [ "$ACTIVE_AWAKE" -lt 1 ]; then
-    echo "FAIL: KeepAwake roundtrip expected >=1 active assertion, got $ACTIVE_AWAKE" >&2
-    FAILURES=$((FAILURES + 1))
+  if [ "${PRE_SOAK_AWAKE:-0}" -gt 0 ] || [ "${PRE_SOAK_KA_ACTIVE:-0}" = "1" ]; then
+    echo "==> Skipping KeepAwake roundtrip to preserve user's existing active KeepAwake session"
+  else
+    echo "==> Exercising KeepAwake assertion create -> release roundtrip..."
+    if PREV_KA_CMD=$(defaults read dev.gaecoli.pulsebar PulseBarKeepAwakeCmd 2>/dev/null); then
+      HAD_PREV_KA_CMD=1
+    else
+      HAD_PREV_KA_CMD=2
+    fi
+    KEEPAWAKE_TEST_ACTIVE=1
+    defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "start-auto:30:soak"
+    "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
+    sleep 1
+    ACTIVE_AWAKE=$(read_awake_assertions)
+    if [ "$ACTIVE_AWAKE" -lt 1 ]; then
+      echo "FAIL: KeepAwake roundtrip expected >=1 active assertion, got $ACTIVE_AWAKE" >&2
+      FAILURES=$((FAILURES + 1))
+    fi
+    defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "stop"
+    "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
+    sleep 1
+    KEEPAWAKE_TEST_ACTIVE=0
+    if [ "$HAD_PREV_KA_CMD" -eq 1 ]; then
+      defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "$PREV_KA_CMD"
+    else
+      defaults delete dev.gaecoli.pulsebar PulseBarKeepAwakeCmd >/dev/null 2>&1 || true
+    fi
+    HAD_PREV_KA_CMD=0
   fi
-  defaults write dev.gaecoli.pulsebar PulseBarKeepAwakeCmd -string "stop"
-  "$NOTIFIER" "dev.gaecoli.pulsebar.keepAwakeCmd"
-  sleep 1
 fi
 
 FINAL_WORKERS=$(count_worker_pids)

@@ -62,3 +62,135 @@ enum AlertPolicy {
         return max(0, min(100, s))
     }
 }
+
+// MARK: - Pure Auto Keep-Awake Lifetime & Lease State Machine (Unit-Testable, Zero UI Dependencies)
+
+struct AutoKeepAwakeMachine {
+    enum Action: Equatable {
+        case none
+        case renew
+        case stop
+    }
+
+    var startedAt: Date?
+    var capped: Bool = false
+    var ownedByAuto: Bool = false
+    var lastAgentWorkingAt: Date?
+    var lastRenewAt: Date = .distantPast
+
+    mutating func evaluate(
+        enabled: Bool,
+        busy: Bool,
+        keepAwakeActive: Bool,
+        now: Date = Date(),
+        maxTotalSec: TimeInterval = PulseBarPolicy.autoKeepAwakeMaxTotalSec,
+        renewIntervalSec: TimeInterval = PulseBarPolicy.autoKeepAwakeRenewIntervalSec,
+        idleStopSec: TimeInterval = PulseBarPolicy.autoKeepAwakeIdleStopSec
+    ) -> Action {
+        guard enabled else { return .none }
+        if busy {
+            if capped {
+                // Unconditionally clear stale auto ownership flags while capped
+                ownedByAuto = false
+                lastRenewAt = .distantPast
+                return .none
+            }
+            if let started = startedAt, now.timeIntervalSince(started) >= maxTotalSec {
+                capped = true
+                startedAt = nil
+                let wasOwned = ownedByAuto
+                ownedByAuto = false
+                lastRenewAt = .distantPast
+                return (keepAwakeActive && wasOwned) ? .stop : .none
+            }
+            if startedAt == nil { startedAt = now }
+            lastAgentWorkingAt = now
+            let needRenew = !keepAwakeActive || (ownedByAuto && now.timeIntervalSince(lastRenewAt) >= renewIntervalSec)
+            if needRenew {
+                ownedByAuto = true
+                lastRenewAt = now
+                return .renew
+            }
+            return .none
+        } else {
+            startedAt = nil
+            capped = false
+            if keepAwakeActive && ownedByAuto,
+               let last = lastAgentWorkingAt,
+               now.timeIntervalSince(last) >= idleStopSec {
+                ownedByAuto = false
+                lastRenewAt = .distantPast
+                return .stop
+            }
+            return .none
+        }
+    }
+
+    /// Handles explicit user toggle of auto-keep-awake. Returns `true` if caller should stop an active auto lease.
+    mutating func setEnabled(_ enabled: Bool) -> Bool {
+        startedAt = nil
+        capped = false
+        if !enabled && ownedByAuto {
+            ownedByAuto = false
+            lastRenewAt = .distantPast
+            return true
+        }
+        return false
+    }
+
+    /// Called when Host reports keep-awake is no longer active. Preserves `startedAt` so unexpected lease drops never reset the 2h cap window.
+    /// Returns `true` if auto ownership changed and caller should update timer lifecycle.
+    mutating func syncHostInactive() -> Bool {
+        guard ownedByAuto else { return false }
+        ownedByAuto = false
+        lastRenewAt = .distantPast
+        return true
+    }
+
+    /// Called when user explicitly starts manual keep-awake.
+    mutating func markManualOverride() {
+        ownedByAuto = false
+    }
+}
+
+// MARK: - Pure Background Update Schedule Policy (Unit-Testable, Zero UI Dependencies)
+
+enum UpdateSchedulePolicy {
+    enum Decision: Equatable {
+        case checkNow
+        case deferCheck(afterSeconds: Int, leewaySeconds: Int)
+    }
+
+    static func evaluate(
+        now: TimeInterval,
+        lastSuccessAt: TimeInterval,
+        lastFailureAt: TimeInterval,
+        successIntervalSec: TimeInterval = PulseBarPolicy.autoUpdateCheckIntervalSec,
+        failureBackoffSec: TimeInterval = PulseBarPolicy.updateFailureBackoffSec,
+        successLeewaySec: Int = PulseBarPolicy.hostUpdateLeewaySec
+    ) -> Decision {
+        let elapsedSinceSuccess = now - lastSuccessAt
+        if elapsedSinceSuccess >= 0 && elapsedSinceSuccess < successIntervalSec {
+            let remaining = Int(ceil(successIntervalSec - elapsedSinceSuccess))
+            return .deferCheck(afterSeconds: max(60, remaining), leewaySeconds: successLeewaySec)
+        }
+        let elapsedSinceFailure = now - lastFailureAt
+        if lastFailureAt > 0 && elapsedSinceFailure >= 0 && elapsedSinceFailure < failureBackoffSec {
+            let remaining = Int(ceil(failureBackoffSec - elapsedSinceFailure))
+            return .deferCheck(afterSeconds: max(60, remaining), leewaySeconds: 60)
+        }
+        return .checkNow
+    }
+
+    static func nextDelay(
+        succeeded: Bool,
+        successIntervalSec: TimeInterval = PulseBarPolicy.autoUpdateCheckIntervalSec,
+        failureBackoffSec: TimeInterval = PulseBarPolicy.updateFailureBackoffSec,
+        successLeewaySec: Int = PulseBarPolicy.hostUpdateLeewaySec
+    ) -> (afterSeconds: Int, leewaySeconds: Int) {
+        if succeeded {
+            return (Int(successIntervalSec), successLeewaySec)
+        }
+        return (Int(failureBackoffSec), 60)
+    }
+}
