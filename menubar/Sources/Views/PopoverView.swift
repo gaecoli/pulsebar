@@ -119,7 +119,7 @@ struct PopoverView: View {
                         aiRangeBar
                     }
 
-                    ScrollView(.vertical, showsIndicators: true) {
+                    ScrollView(.vertical, showsIndicators: false) {
                         Group {
                             switch store.selectedTab {
                             case .overview: overviewTab
@@ -131,8 +131,8 @@ struct PopoverView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                        .padding(.trailing, 4)
                     }
+                    .scrollIndicators(.hidden)
                     .frame(maxHeight: .infinity)
                 }
                 .padding(12)
@@ -206,6 +206,7 @@ struct PopoverView: View {
                 if store.selectedTab.isMaintenance {
                     store.refreshMaintenance(force: true)
                 } else {
+                    hw.refreshBluetoothBatteriesFast()
                     store.triggerRefresh()
                 }
             }.keyboardShortcut("r", modifiers: .command)
@@ -453,6 +454,7 @@ struct PopoverView: View {
                 if store.selectedTab.isMaintenance {
                     store.refreshMaintenance(force: true)
                 } else {
+                    hw.refreshBluetoothBatteriesFast()
                     store.triggerRefresh()
                 }
             }) {

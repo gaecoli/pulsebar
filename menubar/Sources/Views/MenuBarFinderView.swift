@@ -175,7 +175,7 @@ struct MenuBarFinderView: View {
                         selectedIndex = 0
                     }
 
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     if filtered.isEmpty {
                         Text(L("未找到匹配的菜单栏应用", "No matching menu bar apps"))
                             .font(.system(size: 10.5))
@@ -296,6 +296,7 @@ struct MenuBarFinderView: View {
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
                 .frame(maxHeight: 320)
             }
             .padding(12)

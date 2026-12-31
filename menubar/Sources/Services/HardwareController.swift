@@ -126,13 +126,14 @@ final class HardwareController {
         }
     }
 
-    // Ultra-fast (<1ms, 0 subprocess, 0 TCC popup) Bluetooth accessory battery refresh for Overview tab.
+    // Ultra-fast (~1ms, 0 subprocess, 0 TCC popup) Bluetooth peripherals & battery refresh for Overview tab.
+    // Scans both IOPSCopyPowerSourcesByType(4) (BLE mice/AirPods/Magic) AND IOKit Bluetooth HID (keyboards without BAS).
     func refreshBluetoothBatteriesFast() {
         hwQueue.async { [weak self] in
             guard let self else { return }
-            let fast = self.probeAccessoryPowerSources()
+            let fast = self.probeBluetoothBatteries()
             DispatchQueue.main.async {
-                if !fast.isEmpty || self.btBatteries.isEmpty {
+                if fast != self.btBatteries {
                     self.btBatteries = fast
                 }
             }
@@ -958,6 +959,9 @@ final class HardwareController {
                     obj = IOIteratorNext(iter)
                 }
                 let transport = (IORegistryEntryCreateCFProperty(obj, "Transport" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
+                let isBT = transport.lowercased().contains("bluetooth")
+                let isDedicatedClass = (className != "IOHIDDevice")
+                if !isBT && !isDedicatedClass { continue }
                 var foundPct: Int?
                 for bk in batteryKeys {
                     if let n = IORegistryEntrySearchCFProperty(obj, kIOServicePlane, bk as CFString, kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively)) as? NSNumber {
@@ -965,7 +969,6 @@ final class HardwareController {
                         if v >= 0 && v <= 100 { foundPct = v; break }
                     }
                 }
-                let isBT = transport.lowercased().contains("bluetooth")
                 if !isBT && foundPct == nil { continue }
 
                 guard let prod = IORegistryEntryCreateCFProperty(obj, "Product" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
@@ -989,7 +992,12 @@ final class HardwareController {
             }
         }
 
-        return byKey.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return byKey.values.sorted { a, b in
+            let aHas = (a.percent != nil || a.detail != nil)
+            let bHas = (b.percent != nil || b.detail != nil)
+            if aHas != bHas { return aHas }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
     }
 
     private static func normBTKey(_ s: String) -> String {
