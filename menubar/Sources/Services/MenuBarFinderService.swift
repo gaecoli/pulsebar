@@ -33,6 +33,12 @@ enum MenuBarFinderService {
         AXIsProcessTrusted()
     }
 
+    static func requestAccessibilityPermission() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+        openAccessibilitySettings()
+    }
+
     static func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
@@ -89,7 +95,7 @@ enum MenuBarFinderService {
             let pid = app.processIdentifier
             if pid == selfPID { continue }
             guard let name = app.localizedName, !name.isEmpty else { continue }
-            if name == "ControlCenter" || name == "SystemUIServer" || name == "Window Server" || name == "PulseBar" { continue }
+            if name == "ControlCenter" || name == "SystemUIServer" || name == "Window Server" { continue }
 
             let axApp = AXUIElementCreateApplication(pid)
             var extrasRef: CFTypeRef?
@@ -113,6 +119,8 @@ enum MenuBarFinderService {
                 var sz = CGSize(width: 24, height: 24)
                 if let p = posRef { AXValueGetValue(p as! AXValue, .cgPoint, &pt) }
                 if let s = szRef { AXValueGetValue(s as! AXValue, .cgSize, &sz) }
+                // Skip zero-sized / unmounted status items
+                if sz.width <= 1 || sz.height <= 1 { continue }
 
                 let title = (titleRef as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (descRef as? String).flatMap { $0.isEmpty ? nil : $0 }
