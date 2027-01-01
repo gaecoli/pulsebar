@@ -2,17 +2,32 @@
 
 # PulseBar
 
-**A native, single-binary macOS menu bar cockpit for system health, AI usage & quotas, fast POSIX disk hygiene, and hardware control.**
+**See what your AI coding tools cost — right in the macOS menu bar.**
 
-Pure Swift · Zero background LaunchAgent daemons · **`~9–10 MB` idle Footprint** · **`<0.5%` quiet CPU** · **`0` telemetry** · **English & 简体中文** · **Apple Silicon & Intel**
+Track tokens, spend and quota resets for Claude, Codex, Copilot, Cursor, Gemini CLI and more, from local data only. Plus CPU / memory / disk at a glance.
 
-[Screenshots](#screenshots) · [Features](#features) · [Install](#install) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
+Native Swift · single binary · no background daemons · **`0` telemetry** · ~10 MB idle · Apple Silicon & Intel · English & 简体中文
+
+```bash
+brew install --cask gaecoli/tap/pulsebar
+```
+
+[Install](#install) · [Features](#features) · [CLI](#cli) · [Performance](#performance) · [中文说明](#中文说明)
 
 <br />
 
-<img src="docs/assets/overview-light.png" alt="PulseBar Overview (Light)" width="720" />
+<img src="docs/assets/ai-quotas.png" alt="PulseBar AI token usage, cost and quota bars" width="720" />
 
 </div>
+
+---
+
+### Why PulseBar?
+
+- **Local-first AI cost tracking** — reads your tools' own local logs; nothing leaves your Mac, no API keys required for the ledger.
+- **Quota countdowns** — live 5h / 7d / Chat / Completions bars with reset timers and daily budget alerts.
+- **Light by design** — one process, no LaunchAgent, under 0.5% CPU when quiet.
+- **More than a meter** — system health, disk lens, duplicate finder, app uninstaller and hardware controls when you need them.
 
 ---
 
