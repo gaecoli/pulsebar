@@ -613,6 +613,18 @@ private struct TopProcessesCard: View {
                             .font(DS.Typography.sectionTitle)
                             .lineLimit(1)
                             .fixedSize()
+                        Text({
+                            switch store.systemProcessStatus {
+                            case .localOnly: return L("可访问", "Accessible")
+                            case .loading: return L("系统补采中", "Sampling system")
+                            case .sampled: return L("含系统快照", "Includes system snapshot")
+                            case .failed: return L("补采失败", "System sample failed")
+                            case .identityUnavailable: return L("系统身份不可验证·列表可能不完整", "System identities unverifiable; list may be incomplete")
+                            }
+                        }())
+                            .font(DS.Typography.meta)
+                            .foregroundStyle(.secondary)
+                            .help(L("概览打开时约每 8–12 秒补采系统进程，可能仍有遗漏；系统身份快照失败时，系统/其他用户进程可能缺失。CPU 的 100% 相当于占满一个核心，可超过 100%；ps 的 CPU 是加权值，RSS 与其他进程的物理内存口径不同，排序仅供参考。", "System processes are sampled about every 8–12 seconds while Overview is open; some may remain unavailable, and system/other-user processes may be missing when the identity snapshot fails. CPU is per-core and can exceed 100%; ps CPU is weighted and RSS differs from other processes' physical footprint, so rankings are approximate."))
                     }
                     if !store.activeAgents.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -688,7 +700,7 @@ private struct TopProcessesCard: View {
 
                     VStack(spacing: 4) {
                         ForEach(displayProcs) { p in
-                            let isProt = MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
+                            let isProt = p.systemSample == true || MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
                             let resolvedIcon = ProcessIconCache.iconOrSymbol(pid: p.pid, name: p.name)
                             let frac: Double = procSort == .cpu
                                 ? min(max(p.cpuPct / maxCPU, 0), 1)
@@ -733,6 +745,18 @@ private struct TopProcessesCard: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
+                                    if p.systemSample == true {
+                                        Text("ps")
+                                            .font(.system(size: 8, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .help(L("低频系统快照；CPU 为加权值，并非区间采样。", "Periodic system snapshot; CPU is weighted rather than interval-sampled."))
+                                    }
+                                    if p.memoryIsRSS == true {
+                                        Text("RSS")
+                                            .font(.system(size: 8, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .help(L("驻留内存（RSS），与物理内存占用不是同一口径。", "Resident memory (RSS), not physical footprint."))
+                                    }
                                     if isProt {
                                         Image(systemName: "lock.fill")
                                             .font(.system(size: 7.5))
@@ -774,7 +798,7 @@ private struct TopProcessesCard: View {
                                             NSPasteboard.general.setString("\(pid)", forType: .string)
                                             store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
                                         }
-                                        if let path = MachMetricsService.processPath(pid: pid) {
+                                        if p.systemSample != true, let path = MachMetricsService.processPath(pid: pid) {
                                             Button(L("显示在访达", "Reveal in Finder")) {
                                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                                             }
@@ -786,10 +810,16 @@ private struct TopProcessesCard: View {
                                         }
                                         Divider()
                                         if isProt {
-                                            Text(L("系统保护进程", "Protected system process"))
+                                            Text(p.systemSample == true
+                                                 ? L("快照进程不可停止", "Snapshot process cannot be stopped")
+                                                 : L("系统保护进程", "Protected system process"))
+                                        } else if !p.hasCompleteStartIdentity {
+                                            Text(L("无法验证进程身份，请刷新后再试", "Cannot verify process identity; refresh and retry"))
                                         } else {
                                             Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
-                                                store.stopProcess(pid: pid, name: p.name)
+                                                store.stopProcess(pid: pid, name: p.name,
+                                                                  startTimeSec: p.startTimeSec,
+                                                                  startTimeUsec: p.startTimeUsec)
                                             }
                                         }
                                     }
@@ -814,7 +844,7 @@ private struct TopProcessesCard: View {
                                         NSPasteboard.general.setString("\(pid)", forType: .string)
                                         store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
                                     }
-                                    if let path = MachMetricsService.processPath(pid: pid) {
+                                    if p.systemSample != true, let path = MachMetricsService.processPath(pid: pid) {
                                         Button(L("显示在访达", "Reveal in Finder")) {
                                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                                         }
@@ -827,8 +857,11 @@ private struct TopProcessesCard: View {
                                     if !isProt {
                                         Divider()
                                         Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
-                                            store.stopProcess(pid: pid, name: p.name)
+                                            store.stopProcess(pid: pid, name: p.name,
+                                                              startTimeSec: p.startTimeSec,
+                                                              startTimeUsec: p.startTimeUsec)
                                         }
+                                        .disabled(!p.hasCompleteStartIdentity)
                                     }
                                 }
                             }
@@ -898,16 +931,31 @@ private struct LiveNetworkCard: View {
                               : L("公网出口 (\(regionText)) · 点击复制", "Public egress (\(regionText)) · Click to copy"))
                     }
                 } else if store.summary == nil {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text(L("出口", "WAN"))
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
+                    if store.ledger.ledgerRecoveryBlocked {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9))
+                            Text(L("出口数据不可用", "WAN data unavailable"))
+                                .font(.system(size: 9, weight: .medium))
+                        }
+                        .foregroundStyle(DS.Palette.warning)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(DS.Palette.warning.opacity(0.12), in: Capsule())
+                        .fixedSize()
+                        .help(store.ledger.ledgerRecoveryDetail)
+                    } else {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text(L("出口", "WAN"))
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                        .fixedSize()
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(DS.Palette.surfaceSubtle, in: Capsule())
-                    .fixedSize()
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 10) {

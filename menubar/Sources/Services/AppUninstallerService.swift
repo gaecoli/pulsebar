@@ -13,7 +13,7 @@ enum PulseBarUninstaller {
     }
 
     struct InstalledApp: Identifiable, Hashable {
-        let id: String      // bundleID
+        let id: String      // application path
         let name: String
         let bundleID: String
         let version: String
@@ -46,6 +46,13 @@ enum PulseBarUninstaller {
 
     private static let selfBundleID = "dev.gaecoli.pulsebar"
 
+    private static func validBundleID(_ id: String) -> Bool {
+        guard !id.isEmpty, !id.hasPrefix("com.apple."), id != selfBundleID else { return false }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.")
+        return id.unicodeScalars.allSatisfy { allowed.contains($0) }
+            && !id.split(separator: ".", omittingEmptySubsequences: false).contains(where: { $0.isEmpty })
+    }
+
     static func listInstalledApps(
         home: String = NSHomeDirectory(),
         appDirs: [String]? = nil,
@@ -53,16 +60,23 @@ enum PulseBarUninstaller {
     ) -> [InstalledApp] {
         let fm = FileManager.default
         let dirs = appDirs ?? ["/Applications", "\(home)/Applications"]
-        let agentsDir = "\(home)/Library/LaunchAgents"
-        let cachedAgents = (try? fm.contentsOfDirectory(atPath: agentsDir))?.filter { $0.hasSuffix(".plist") } ?? []
 
-        // Gather candidate .app paths first (single fast pass)
-        var candidates: [(dir: String, entry: String, appPath: String)] = []
-        for dir in dirs {
-            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for entry in entries where entry.hasSuffix(".app") {
-                candidates.append((dir, entry, "\(dir)/\(entry)"))
+        var candidates: [(entry: String, appPath: String)] = []
+        func findApps(in dir: String, depth: Int) {
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for entry in entries where !entry.hasPrefix(".") {
+                let path = (dir as NSString).appendingPathComponent(entry)
+                guard isRealDirectory(path) else { continue }
+                if entry.hasSuffix(".app") {
+                    candidates.append((entry, path))
+                } else if depth < 2 && isAppContainerDirectory(path) {
+                    findApps(in: path, depth: depth + 1)
+                }
             }
+        }
+        for dir in dirs {
+            guard isRealDirectory(dir) else { continue }
+            findApps(in: (dir as NSString).standardizingPath, depth: 0)
         }
 
         // Scan each app + its leftovers in parallel across cores (3-4x faster!)
@@ -86,9 +100,7 @@ enum PulseBarUninstaller {
                 guard let data = try? Data(contentsOf: URL(fileURLWithPath: plistPath)),
                       let dict = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
                       let bundleID = dict["CFBundleIdentifier"] as? String,
-                      !bundleID.isEmpty,
-                      !bundleID.hasPrefix("com.apple."),
-                      bundleID != selfBundleID else { return }
+                      validBundleID(bundleID) else { return }
 
                 let rawName = (dict["CFBundleDisplayName"] as? String)
                     ?? (dict["CFBundleName"] as? String)
@@ -101,13 +113,13 @@ enum PulseBarUninstaller {
                 let (appBytes, truncated) = PulseBarHygiene.directoryBytesBounded(
                     appPath, fm: localFM, maxEntries: 15_000, maxSeconds: 0.08
                 )
-                let leftovers = scanLeftovers(bundleID: bundleID, appName: rawName, home: home, cachedAgentPlists: cachedAgents)
+                let leftovers = scanLeftovers(bundleID: bundleID, home: home)
                 let removable = localFM.isDeletableFile(atPath: appPath)
                     || appPath.hasPrefix("/Applications/")
                     || appPath.hasPrefix("\(home)/Applications/")
 
                 slotResults[idx] = InstalledApp(
-                    id: bundleID,
+                    id: appPath,
                     name: displayName,
                     bundleID: bundleID,
                     version: version,
@@ -125,7 +137,7 @@ enum PulseBarUninstaller {
         var results: [InstalledApp] = []
         results.reserveCapacity(candCount)
         for i in 0..<candCount {
-            if let app = slotResults[i], seen.insert(app.bundleID).inserted {
+            if let app = slotResults[i], seen.insert(app.appPath).inserted {
                 results.append(app)
             }
         }
@@ -155,20 +167,92 @@ enum PulseBarUninstaller {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
-    // Strict bundleID (and exact safe appName >= 4 chars) residue scanner — never fuzzy-matches!
-    static func scanLeftovers(bundleID: String, appName: String, home: String = NSHomeDirectory(), cachedAgentPlists: [String]? = nil) -> [LeftoverItem] {
-        guard !bundleID.isEmpty, !bundleID.hasPrefix("com.apple."), bundleID != selfBundleID else { return [] }
+    private static func isRealDirectory(_ path: String) -> Bool {
+        var st = stat()
+        return Darwin.lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    private static func isAppContainerDirectory(_ path: String) -> Bool {
+        if (path as NSString).pathExtension.lowercased() == "localized" { return true }
+        do {
+            let values = try URL(fileURLWithPath: path, isDirectory: true).resourceValues(forKeys: [.isPackageKey])
+            return values.isPackage == false
+        } catch {
+            return false
+        }
+    }
+
+    private static func validAppPath(_ app: InstalledApp, home: String) -> Bool {
+        let path = (app.appPath as NSString).standardizingPath
+        let parent = (path as NSString).deletingLastPathComponent
+        let userApps = ((home as NSString).standardizingPath as NSString).appendingPathComponent("Applications")
+        let roots = ["/Applications", userApps]
+        guard let root = roots.first(where: { parent == $0 || parent.hasPrefix($0 + "/") }),
+              isRealDirectory(root) else { return false }
+        let relativeParent = parent == root ? "" : String(parent.dropFirst(root.count + 1))
+        let components = relativeParent.split(separator: "/")
+        guard components.count <= 2 else { return false }
+        var ancestor = root
+        for component in components {
+            ancestor = (ancestor as NSString).appendingPathComponent(String(component))
+            guard isRealDirectory(ancestor), isAppContainerDirectory(ancestor) else { return false }
+        }
+        guard validBundleID(app.bundleID), path == app.appPath,
+              path != "/Applications/PulseBar.app",
+              path.hasSuffix(".app"), isRealDirectory(path) else { return false }
+        guard isRealDirectory("\(path)/Contents") else { return false }
+        let plist = "\(path)/Contents/Info.plist"
+        var plistStat = stat()
+        guard Darwin.lstat(plist, &plistStat) == 0, (plistStat.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: plist)),
+              let info = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else { return false }
+        return (info["CFBundleIdentifier"] as? String) == app.bundleID
+    }
+
+    private static func permittedLeftovers(bundleID: String, home: String) -> [(path: String, kind: String)] {
+        let library = ((home as NSString).standardizingPath as NSString).appendingPathComponent("Library")
+        return [
+            ("\(library)/Application Support/\(bundleID)", "支持文件"),
+            ("\(library)/Caches/\(bundleID)", "缓存"),
+            ("\(library)/HTTPStorages/\(bundleID)", "网络缓存"),
+            ("\(library)/Preferences/\(bundleID).plist", "偏好设置"),
+            ("\(library)/Saved Application State/\(bundleID).savedState", "窗口状态"),
+            ("\(library)/Containers/\(bundleID)", "沙盒容器"),
+            ("\(library)/Logs/\(bundleID)", "日志"),
+            ("\(library)/LaunchAgents/\(bundleID).plist", "启动项")
+        ]
+    }
+
+    private static func validLeftover(_ path: String, allowed: Set<String>, home: String) -> Bool {
+        let std = (path as NSString).standardizingPath
+        let library = ((home as NSString).standardizingPath as NSString).appendingPathComponent("Library")
+        guard path == std, allowed.contains(std), isRealDirectory(library),
+              isRealDirectory((std as NSString).deletingLastPathComponent) else { return false }
+        var st = stat()
+        guard Darwin.lstat(std, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFREG || (st.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    private static func protectedByWhitelist(_ path: String, entries: [String]) -> Bool {
+        PulseBarHygiene.isPathWhitelisted(path, entries: entries)
+            || entries.contains { $0.hasPrefix(path + "/") }
+    }
+
+    // Exact bundle-ID candidates are suggestions, not proof of data ownership.
+    static func scanLeftovers(bundleID: String, home: String = NSHomeDirectory()) -> [LeftoverItem] {
+        guard validBundleID(bundleID) else { return [] }
         let fm = FileManager.default
         var found: [LeftoverItem] = []
-        var seen = Set<String>()
-
-        func addIfExists(_ path: String, kind: String) {
-            let std = (path as NSString).standardizingPath
-            guard seen.insert(std).inserted else { return }
+        let candidates = permittedLeftovers(bundleID: bundleID, home: home)
+        let allowed = Set(candidates.map(\.path))
+        let isRealHome = (home as NSString).standardizingPath == (NSHomeDirectory() as NSString).standardizingPath
+        let canScanContainers = !isRealHome || PulseBarDiskAnalyzer.hasFullDiskAccess(home: home)
+        for (std, kind) in candidates {
+            if kind == "沙盒容器" && !canScanContainers { continue }
+            guard validLeftover(std, allowed: allowed, home: home) else { continue }
             var st = stat()
-            guard Darwin.lstat(std, &st) == 0 else { return }
+            guard Darwin.lstat(std, &st) == 0 else { continue }
             let ftype = st.st_mode & S_IFMT
-            guard ftype == S_IFREG || ftype == S_IFDIR else { return }
             let bytes: Int64
             if ftype == S_IFDIR {
                 bytes = PulseBarHygiene.directoryBytesBounded(std, fm: fm, maxEntries: 10_000, maxSeconds: 0.05).bytes
@@ -177,34 +261,6 @@ enum PulseBarUninstaller {
             }
             found.append(LeftoverItem(id: std, path: std, kind: kind, bytes: max(0, bytes)))
         }
-
-        // Exact bundleID paths (zero ambiguity)
-        addIfExists("\(home)/Library/Application Support/\(bundleID)", kind: "支持文件")
-        addIfExists("\(home)/Library/Caches/\(bundleID)", kind: "缓存")
-        addIfExists("\(home)/Library/HTTPStorages/\(bundleID)", kind: "网络缓存")
-        addIfExists("\(home)/Library/Preferences/\(bundleID).plist", kind: "偏好设置")
-        addIfExists("\(home)/Library/Saved Application State/\(bundleID).savedState", kind: "窗口状态")
-        let isRealHome = (home as NSString).standardizingPath == (NSHomeDirectory() as NSString).standardizingPath
-        if !isRealHome || PulseBarDiskAnalyzer.hasFullDiskAccess(home: home) {
-            addIfExists("\(home)/Library/Containers/\(bundleID)", kind: "沙盒容器")
-        }
-        addIfExists("\(home)/Library/Logs/\(bundleID)", kind: "日志")
-
-        // Exact AppName paths (only when name is reasonably specific and has no path separators)
-        let safeName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if safeName.count >= 4 && !safeName.contains("/") && !safeName.contains("..") {
-            addIfExists("\(home)/Library/Application Support/\(safeName)", kind: "支持文件")
-            addIfExists("\(home)/Library/Caches/\(safeName)", kind: "缓存")
-            addIfExists("\(home)/Library/Logs/\(safeName)", kind: "日志")
-        }
-
-        // Associated user LaunchAgents matching bundleID prefix
-        let agentsDir = "\(home)/Library/LaunchAgents"
-        let agentEntries = cachedAgentPlists ?? ((try? fm.contentsOfDirectory(atPath: agentsDir))?.filter { $0.hasSuffix(".plist") } ?? [])
-        for name in agentEntries where name == "\(bundleID).plist" || name.hasPrefix("\(bundleID).") {
-            addIfExists("\(agentsDir)/\(name)", kind: "启动项")
-        }
-
         found.sort { $0.bytes > $1.bytes }
         return found
     }
@@ -216,8 +272,26 @@ enum PulseBarUninstaller {
         dryRun: Bool = false,
         home: String = NSHomeDirectory()
     ) -> UninstallReport {
-        guard !app.bundleID.hasPrefix("com.apple."), app.bundleID != selfBundleID else {
-            return UninstallReport(dryRun: dryRun, ok: false, appName: app.name, trashedCount: 0, reclaimedBytes: 0, failedPaths: [app.appPath], skippedByWhitelist: [], whitelistError: nil, message: "系统或自身应用不可卸载")
+        performUninstall(app: app, includeLeftovers: includeLeftovers, dryRun: dryRun, home: home) { path in
+            try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        }
+    }
+
+    #if PULSEBAR_TESTING
+    static func uninstallForTesting(app: InstalledApp, includeLeftovers: Bool, home: String, move: (String) throws -> Void) -> UninstallReport {
+        performUninstall(app: app, includeLeftovers: includeLeftovers, dryRun: false, home: home, move: move)
+    }
+    #endif
+
+    private static func performUninstall(
+        app: InstalledApp,
+        includeLeftovers: Bool,
+        dryRun: Bool,
+        home: String,
+        move: (String) throws -> Void
+    ) -> UninstallReport {
+        guard validAppPath(app, home: home) else {
+            return UninstallReport(dryRun: dryRun, ok: false, appName: app.name, trashedCount: 0, reclaimedBytes: 0, failedPaths: [app.appPath], skippedByWhitelist: [], whitelistError: nil, message: "应用路径或标识无效、受保护或已变化，已中止卸载")
         }
 
         let (whitelist, wlErr) = PulseBarHygiene.loadWhitelist(home: home)
@@ -225,21 +299,31 @@ enum PulseBarUninstaller {
             return UninstallReport(dryRun: dryRun, ok: false, appName: app.name, trashedCount: 0, reclaimedBytes: 0, failedPaths: [], skippedByWhitelist: [], whitelistError: wlErr, message: "卸载中止：\(wlErr)")
         }
 
-        var targets: [(path: String, bytes: Int64, isLaunchAgent: Bool)] = [(app.appPath, app.appBytes, false)]
+        if protectedByWhitelist(app.appPath, entries: whitelist) {
+            return UninstallReport(dryRun: dryRun, ok: false, appName: app.name, trashedCount: 0, reclaimedBytes: 0, failedPaths: [], skippedByWhitelist: [app.appPath], whitelistError: nil, message: "应用受白名单保护，未卸载")
+        }
+
+        let allowedEntries = permittedLeftovers(bundleID: app.bundleID, home: home)
+        let allowed = Set(allowedEntries.map(\.path))
+        var targets: [(path: String, bytes: Int64, isApp: Bool, isLaunchAgent: Bool)] = [(app.appPath, app.appBytes, true, false)]
         if includeLeftovers {
             for lf in app.leftovers {
-                targets.append((lf.path, lf.bytes, lf.kind == "启动项"))
+                guard validLeftover(lf.path, allowed: allowed, home: home) else {
+                    return UninstallReport(dryRun: dryRun, ok: false, appName: app.name, trashedCount: 0, reclaimedBytes: 0, failedPaths: [lf.path], skippedByWhitelist: [], whitelistError: nil, message: "关联文件已变化或路径无效，请重新扫描")
+                }
+                let isLaunchAgent = allowedEntries.contains { $0.path == lf.path && $0.kind == "启动项" }
+                targets.append((lf.path, lf.bytes, false, isLaunchAgent))
             }
         }
 
         var skippedWL: [String] = []
-        var activeTargets: [(path: String, bytes: Int64, isLaunchAgent: Bool)] = []
+        var activeTargets: [(path: String, bytes: Int64, isApp: Bool, isLaunchAgent: Bool)] = []
         for t in targets {
             let std = (t.path as NSString).standardizingPath
-            if PulseBarHygiene.isPathWhitelisted(std, entries: whitelist) {
+            if protectedByWhitelist(std, entries: whitelist) {
                 skippedWL.append(std)
             } else {
-                activeTargets.append((std, t.bytes, t.isLaunchAgent))
+                activeTargets.append((std, t.bytes, t.isApp, t.isLaunchAgent))
             }
         }
 
@@ -258,52 +342,45 @@ enum PulseBarUninstaller {
             )
         }
 
-        let fm = FileManager.default
         let uid = getuid()
         var trashed = 0
         var reclaimed: Int64 = 0
         var failed: [String] = []
-        var needsAdminApps: [(path: String, bytes: Int64)] = []
-
         for t in activeTargets {
-            if t.isLaunchAgent {
-                let label = ((t.path as NSString).lastPathComponent as NSString).deletingPathExtension
-                _ = PulseBarSystemOps.runProcess(path: "/bin/launchctl", args: ["bootout", "gui/\(uid)/\(label)"], mergeStderr: true)
+            if t.isApp ? !validAppPath(app, home: home) : !validLeftover(t.path, allowed: allowed, home: home) {
+                failed.append(t.path)
+                if t.isApp { break }
+                continue
             }
             do {
-                try fm.trashItem(at: URL(fileURLWithPath: t.path), resultingItemURL: nil)
+                try move(t.path)
                 trashed += 1
                 reclaimed += t.bytes
+                if t.isLaunchAgent {
+                    let label = ((t.path as NSString).lastPathComponent as NSString).deletingPathExtension
+                    let domain = "gui/\(uid)/\(label)"
+                    let (loaded, _) = PulseBarSystemOps.runProcess(path: "/bin/launchctl", args: ["print", domain], mergeStderr: true)
+                    if loaded == 0 {
+                        let (code, _) = PulseBarSystemOps.runProcess(path: "/bin/launchctl", args: ["bootout", domain], mergeStderr: true)
+                        if code != 0 { failed.append(t.path) }
+                    }
+                }
             } catch {
-                if t.path.hasPrefix("/Applications/") && t.path.hasSuffix(".app") {
-                    needsAdminApps.append((t.path, t.bytes))
-                } else {
-                    failed.append(t.path)
-                }
+                failed.append(t.path)
+                if t.isApp { break }
             }
         }
 
-        if !needsAdminApps.isEmpty {
-            let (elevOK, elevFailed) = trashRootAppsWithSystemAuth(paths: needsAdminApps.map(\.path), home: home)
-            for item in needsAdminApps {
-                if elevOK.contains(item.path) {
-                    trashed += 1
-                    reclaimed += item.bytes
-                } else {
-                    failed.append(item.path)
-                }
-            }
-            _ = elevFailed
-        }
-
-        let ok = failed.isEmpty
+        let ok = failed.isEmpty && skippedWL.isEmpty
         let msg: String
         if ok {
-            msg = "已将 \(app.name) 及 \(max(0, trashed - 1)) 项残留移入废纸篓（\(PulseBarHygiene.fmtBytes(reclaimed))）"
+            msg = "已将 \(app.name) 及 \(max(0, trashed - 1)) 项关联文件移入废纸篓（\(PulseBarHygiene.fmtBytes(reclaimed))，清空后释放空间）"
+        } else if failed.isEmpty && !skippedWL.isEmpty {
+            msg = "应用已移入废纸篓，\(skippedWL.count) 项关联文件受白名单保护并已保留"
         } else if trashed > 0 {
-            msg = "部分移入废纸篓（\(trashed) 项），\(failed.count) 项需要管理员权限"
+            msg = "部分移入废纸篓（\(trashed) 项），\(failed.count) 项处理失败或启动项未停止"
         } else {
-            msg = "无法卸载 \(app.name)（可能需要管理员权限）"
+            msg = "无法移除 \(app.name)，请检查权限或在 Finder 中卸载"
         }
         return UninstallReport(
             dryRun: false,
@@ -318,135 +395,22 @@ enum PulseBarUninstaller {
         )
     }
 
-    // Batch uninstall: trashes all user-owned items with 0 prompts, then uses ONE native macOS Touch ID / admin
-    // authorization prompt only if any root-owned /Applications/*.app bundle (e.g. App Store apps) requires elevation.
     static func uninstallBatch(
         apps: [InstalledApp],
         includeLeftovers: Bool = true,
         home: String = NSHomeDirectory()
     ) -> (okCount: Int, reclaimedBytes: Int64, message: String) {
-        if apps.count == 1 {
-            let rep = uninstall(app: apps[0], includeLeftovers: includeLeftovers, dryRun: false, home: home)
-            return (rep.ok ? 1 : 0, rep.reclaimedBytes, rep.message)
+        let reports = apps.map { uninstall(app: $0, includeLeftovers: includeLeftovers, home: home) }
+        let okCount = reports.filter(\.ok).count
+        let bytes = reports.reduce(Int64(0)) { $0 + $1.reclaimedBytes }
+        if reports.count == 1, let report = reports.first {
+            return (okCount, bytes, report.message)
         }
-        let (whitelist, wlErr) = PulseBarHygiene.loadWhitelist(home: home)
-        if let wlErr {
-            return (0, 0, "卸载中止：\(wlErr)")
+        let failed = reports.count - okCount
+        if failed > 0 {
+            let details = reports.filter { !$0.ok }.map { "\($0.appName)：\($0.message)" }.joined(separator: "；")
+            return (okCount, bytes, "完成 \(okCount) 个，\(failed) 个未完成：\(details)")
         }
-
-        let fm = FileManager.default
-        let uid = getuid()
-        var trashedApps = Set<String>()
-        var reclaimed: Int64 = 0
-        var needsAdminApps: [(appID: String, path: String, bytes: Int64)] = []
-        var failedApps = Set<String>()
-
-        for app in apps {
-            guard !app.bundleID.hasPrefix("com.apple."), app.bundleID != selfBundleID else { continue }
-            var targets: [(path: String, bytes: Int64, isApp: Bool, isLaunchAgent: Bool)] = [(app.appPath, app.appBytes, true, false)]
-            if includeLeftovers {
-                for lf in app.leftovers {
-                    targets.append((lf.path, lf.bytes, false, lf.kind == "启动项"))
-                }
-            }
-            var appMoved = false
-            for t in targets {
-                let std = (t.path as NSString).standardizingPath
-                if PulseBarHygiene.isPathWhitelisted(std, entries: whitelist) { continue }
-                if t.isLaunchAgent {
-                    let label = ((std as NSString).lastPathComponent as NSString).deletingPathExtension
-                    _ = PulseBarSystemOps.runProcess(path: "/bin/launchctl", args: ["bootout", "gui/\(uid)/\(label)"], mergeStderr: true)
-                }
-                do {
-                    try fm.trashItem(at: URL(fileURLWithPath: std), resultingItemURL: nil)
-                    reclaimed += t.bytes
-                    if t.isApp { appMoved = true }
-                } catch {
-                    if t.isApp && std.hasPrefix("/Applications/") && std.hasSuffix(".app") {
-                        needsAdminApps.append((app.id, std, t.bytes))
-                    } else if t.isApp {
-                        failedApps.insert(app.id)
-                    }
-                }
-            }
-            if appMoved { trashedApps.insert(app.id) }
-        }
-
-        if !needsAdminApps.isEmpty {
-            let (elevOK, _) = trashRootAppsWithSystemAuth(paths: needsAdminApps.map(\.path), home: home)
-            for item in needsAdminApps {
-                if elevOK.contains(item.path) {
-                    trashedApps.insert(item.appID)
-                    reclaimed += item.bytes
-                } else {
-                    failedApps.insert(item.appID)
-                }
-            }
-        }
-
-        let okCount = trashedApps.count
-        if okCount > 0 && failedApps.isEmpty {
-            return (okCount, reclaimed, "已一键卸载 \(okCount) 个应用并移入废纸篓 (\(PulseBarHygiene.fmtBytes(reclaimed)))")
-        } else if okCount > 0 {
-            return (okCount, reclaimed, "已卸载 \(okCount) 个应用，\(failedApps.count) 个已取消或需权限")
-        } else {
-            return (0, 0, "已取消或需要管理员权限")
-        }
-    }
-
-    // Moves strictly validated /Applications/*.app bundles to ~/.Trash via macOS native Touch ID / admin dialog.
-    // PulseBar never reads or stores any password.
-    private static func trashRootAppsWithSystemAuth(paths: [String], home: String) -> (ok: Set<String>, failed: [String]) {
-        let trashDir = "\(home)/.Trash"
-        let stamp = Int(Date().timeIntervalSince1970)
-        var cmds: [String] = []
-        var validPaths: [String] = []
-
-        func shQuote(_ s: String) -> String {
-            "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        }
-
-        for raw in paths {
-            let std = (raw as NSString).standardizingPath
-            // Strict safety guard: ONLY direct children of /Applications ending with .app, never symlinks or self
-            guard std.hasPrefix("/Applications/"),
-                  std.hasSuffix(".app"),
-                  !std.contains(".."),
-                  std != "/Applications/PulseBar.app" else { continue }
-            var st = stat()
-            guard Darwin.lstat(std, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
-
-            let base = (std as NSString).lastPathComponent
-            var dest = "\(trashDir)/\(base)"
-            if FileManager.default.fileExists(atPath: dest) {
-                let stem = (base as NSString).deletingPathExtension
-                dest = "\(trashDir)/\(stem)-\(stamp).app"
-            }
-            cmds.append("/bin/mv -f \(shQuote(std)) \(shQuote(dest))")
-            validPaths.append(std)
-        }
-        guard !cmds.isEmpty else { return ([], paths) }
-
-        let shellCmd = cmds.joined(separator: " && ")
-        let escapedForAS = shellCmd
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escapedForAS)\" with administrator privileges"
-
-        let (code, _) = PulseBarSystemOps.runProcess(
-            path: "/usr/bin/osascript",
-            args: ["-e", script],
-            mergeStderr: true
-        )
-        var ok = Set<String>()
-        var failed: [String] = []
-        for p in validPaths {
-            if code == 0 && !FileManager.default.fileExists(atPath: p) {
-                ok.insert(p)
-            } else {
-                failed.append(p)
-            }
-        }
-        return (ok, failed)
+        return (okCount, bytes, "已将 \(okCount) 个应用移入废纸篓（\(PulseBarHygiene.fmtBytes(bytes))，清空后释放空间）")
     }
 }

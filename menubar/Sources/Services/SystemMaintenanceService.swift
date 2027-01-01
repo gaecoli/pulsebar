@@ -409,13 +409,17 @@ enum PulseBarSystemOps {
         }
     }
 
-    static func processStartTimeSec(pid: Int32) -> UInt64? {
+    static func processStartTime(pid: Int32) -> ProcessStart? {
         guard pid > 1 else { return nil }
         var info = proc_bsdinfo()
-        let sz = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let sz = Int32(MemoryLayout<proc_bsdinfo>.stride)
         let ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sz)
-        guard ret == sz else { return nil }
-        return info.pbi_start_tvsec
+        guard ret == sz, info.pbi_start_tvsec > 0 else { return nil }
+        return ProcessStart(sec: info.pbi_start_tvsec, usec: info.pbi_start_tvusec)
+    }
+
+    static func processStartTimeSec(pid: Int32) -> UInt64? {
+        processStartTime(pid: pid)?.sec
     }
 
     static func listListeningPorts() -> [ListeningPort] {

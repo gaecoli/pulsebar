@@ -81,7 +81,15 @@ if [ "${PULSEBAR_UNIVERSAL:-0}" = "1" ]; then
   lipo -create "$BIN.arm64" "$BIN.x86_64" -output "$BIN"
   rm -f "$BIN.arm64" "$BIN.x86_64"
 else
-  compile_arch "arm64" "$BIN"
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = "1" ]; then
+    HOST_ARCH="arm64"
+  else
+    HOST_ARCH="$(uname -m)"
+  fi
+  case "$HOST_ARCH" in
+    arm64|x86_64) compile_arch "$HOST_ARCH" "$BIN" ;;
+    *) echo "Unsupported macOS architecture: $HOST_ARCH" >&2; exit 1 ;;
+  esac
 fi
 
 strip -x "$BIN" 2>/dev/null || true

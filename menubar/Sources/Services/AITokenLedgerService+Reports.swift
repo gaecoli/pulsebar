@@ -510,7 +510,8 @@ extension AITokenLedgerService {
            let cny = ds.prepaidBalance?.entries?.first(where: { $0.currencyCode == "CNY" })?.total {
             let (st, s7) = recordBalanceLocked(provider: "deepseek", balCNY: cny, now: now)
             list.append(QuotaInfo(provider: "deepseek", account: "prepaid-api", status: "ok", balanceCNY: cny, spentTodayCNY: st, spent7dCNY: s7))
-            stateDirty = true
+            _stateDirty = true
+            publishWriteStatusLocked()
         }
         cachedQuotas = list
         lastQuotaFetch = now
@@ -545,22 +546,36 @@ extension AITokenLedgerService {
         var rows: [(ok: Bool, label: String, detail: String)] = []
         rows.append((true, "单进程引擎", "纯 Swift 原生 · 0 后台守护进程"))
 
-        var st = stat()
-        if Darwin.lstat(binaryLedgerPath, &st) == 0 {
-            let perm = st.st_mode & 0o777
-            let isSym = (st.st_mode & S_IFMT) == S_IFLNK
-            if isSym {
-                rows.append((false, "本地账本存储", "ledger.pbl 为符号链接，存在安全风险"))
-            } else if (perm & 0o077) != 0 {
-                rows.append((false, "本地账本存储", String(format: "权限 %04o 过宽（建议 0600 仅本机可读）", perm)))
-            } else {
-                rows.append((true, "本地账本存储", String(format: "0600 仅本机可读 · %lld B (LZ4)", st.st_size)))
-            }
+        if ledgerRecoveryBlocked {
+            let recoveryDetail = ledgerRecoveryDetail
+            rows.append((false, "本地账本存储", recoveryDetail))
+            rows.append((false, "账本完整性", recoveryDetail))
         } else {
-            rows.append((true, "本地账本存储", "内存就绪（有新记录时自动落盘）"))
-        }
+            let writeStatus = writeStatusSnapshot()
+            if writeStatus.mainBlocked {
+                rows.append((false, "本地账本存储", writeStatus.detail.isEmpty ? writeStatus.mainBlockedDetail : writeStatus.detail))
+            } else {
+                var st = stat()
+                if Darwin.lstat(binaryLedgerPath, &st) == 0 {
+                    let perm = st.st_mode & 0o777
+                    let isSym = (st.st_mode & S_IFMT) == S_IFLNK
+                    if isSym {
+                        rows.append((false, "本地账本存储", "ledger.pbl 为符号链接，存在安全风险"))
+                    } else if (perm & 0o077) != 0 {
+                        rows.append((false, "本地账本存储", String(format: "权限 %04o 过宽（建议 0600 仅本机可读）", perm)))
+                    } else {
+                        rows.append((true, "本地账本存储", String(format: "0600 仅本机可读 · %lld B (LZ4)", st.st_size)))
+                    }
+                } else {
+                    rows.append((true, "本地账本存储", "内存就绪（有新记录时自动落盘）"))
+                }
+            }
 
-        rows.append((true, "账本完整性", "PBL3 v3 · 时区 \(ledgerTZIdentifier) · 已追踪 \(trackedFilesCount) 文件 / \(bucketsCount) 分桶"))
+            if writeStatus.backupBlocked {
+                rows.append((false, "账本备份轮转", writeStatus.backupBlockedDetail))
+            }
+            rows.append((true, "账本完整性", "PBL3 v3 · \(ledgerTZDisplayDetail) · 已追踪 \(trackedFilesCount) 文件 / \(bucketsCount) 分桶"))
+        }
 
         // Zero-network local provider health summary directly from in-memory ledger buckets (<0.1ms)
         lock.lock()
@@ -638,6 +653,7 @@ extension AITokenLedgerService {
     }
 
     func generateWeeklyReportMarkdown(deviceLabel: String, cpuPct: Double, cores: Int, memPct: Double, memTotalGB: Double, diskPct: Double, diskFreeGB: Double) -> String {
+        guard !ledgerRecoveryBlocked else { return "" }
         _ = scanIncremental()
         let (_, sum) = buildSnapshots(refreshQuotasAndGeo: false, diskUsedPct: diskPct, diskFreeGB: diskFreeGB)
         let todayStr = formatDay(Date())
@@ -669,6 +685,7 @@ extension AITokenLedgerService {
 
     /// Exports local AI usage buckets as RFC 4180 CSV (no network, strictly local).
     func exportUsageCSV() -> String {
+        guard !ledgerRecoveryBlocked else { return "" }
         _ = scanIncremental()
         lock.lock()
         let snapshotBuckets = state.buckets
@@ -690,6 +707,7 @@ extension AITokenLedgerService {
 
     /// Exports local AI usage buckets as a compact Markdown table.
     func exportUsageMarkdown() -> String {
+        guard !ledgerRecoveryBlocked else { return "" }
         _ = scanIncremental()
         lock.lock()
         let snapshotBuckets = state.buckets

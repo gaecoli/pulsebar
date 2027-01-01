@@ -25,6 +25,15 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           PULSEBAR_VERSION="$VERSION" ./scripts/release.sh "$VERSION"
 
+      - name: Verify release architectures and compatibility assets
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          lipo -verify_arch arm64 menubar/build/PulseBar.app/Contents/MacOS/PulseBar
+          lipo -verify_arch x86_64 menubar/build/PulseBar.app/Contents/MacOS/PulseBar
+          cmp "dist/PulseBar-v${VERSION}-universal.zip" "dist/PulseBar-v${VERSION}-arm64.zip"
+          cmp "dist/PulseBar-v${VERSION}-universal.dmg" "dist/PulseBar-v${VERSION}-arm64.dmg"
+          ruby -c Casks/pulsebar.rb
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

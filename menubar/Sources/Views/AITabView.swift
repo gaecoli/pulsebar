@@ -200,29 +200,76 @@ extension PopoverView {
     var aiTab: some View {
         let stats = currentRangeStats
         return VStack(spacing: 10) {
-            aiHeroCard(stats: stats)
-            AIQuotasCard(summary: store.summary)
+            if !store.ledger.ledgerRecoveryBlocked,
+               let status = store.ledgerWriteStatus, status.isBlocked {
+                LiquidGlassCard(padding: 11) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(status.mainBlocked
+                              ? L("账本写入受阻", "Ledger write blocked")
+                              : L("账本备份受阻", "Ledger backup blocked"),
+                              systemImage: "exclamationmark.triangle")
+                            .font(DS.Typography.meta)
+                            .foregroundStyle(DS.Palette.warning)
+                        Text(store.ledger.writeStatusSnapshot().detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if store.ledger.ledgerRecoveryBlocked {
+                LiquidGlassCard(padding: 11) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(L("账本恢复受阻", "Ledger recovery blocked"),
+                              systemImage: "exclamationmark.triangle")
+                            .font(DS.Typography.meta)
+                            .foregroundStyle(DS.Palette.warning)
+                        Text(store.ledger.ledgerRecoveryDetail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if store.live == nil || store.summary == nil {
+                LiquidGlassCard(padding: 11) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(L("正在加载用量", "Loading usage"))
+                            .font(DS.Typography.meta)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                aiHeroCard(stats: stats)
+                AIQuotasCard(summary: store.summary)
 
-            if range == .d7 || range == .d30 {
-                AITrendChartCard(
+                if range == .d7 || range == .d30 {
+                    AITrendChartCard(
+                        range: range,
+                        summary: store.summary,
+                        rangeUSD: stats.usd
+                    )
+                }
+
+                AIModelBreakdownCard(
                     range: range,
+                    live: store.live,
                     summary: store.summary,
-                    rangeUSD: stats.usd
+                    onCopyMarkdown: { store.copyAIUsageMarkdown() },
+                    onExportCSV: { store.exportAIUsageCSV() }
                 )
             }
-
-            AIModelBreakdownCard(
-                range: range,
-                live: store.live,
-                summary: store.summary,
-                onCopyMarkdown: { store.copyAIUsageMarkdown() },
-                onExportCSV: { store.exportAIUsageCSV() }
-            )
         }
     }
 
     private func aiHeroCard(stats: RangeStats) -> some View {
         let balanceQuotas = (store.summary?.quotas ?? []).filter { $0.balanceCNY != nil }
+        let ledger = store.ledger
+        let timezoneUnknown = ledger.ledgerTimeZoneSource == .legacyUnknownFallback
+            || ledger.ledgerTimeZoneSource == .recordedInvalid
         return LiquidGlassCard(padding: 11) {
             VStack(spacing: 8) {
                 HStack(alignment: .center) {
@@ -230,6 +277,18 @@ extension PopoverView {
                         Text(L("\(range.title)用量", "\(range.title) Usage"))
                             .font(DS.Typography.meta)
                             .foregroundStyle(.secondary)
+                        HStack(spacing: 3) {
+                            if timezoneUnknown {
+                                Image(systemName: "exclamationmark.triangle")
+                            }
+                            Text(timezoneUnknown
+                                 ? L("账本时区未知", "Ledger timezone unknown")
+                                 : L("账本时区 \(ledger.ledgerTZIdentifier)", "Ledger timezone \(ledger.ledgerTZIdentifier)"))
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .help(ledger.ledgerTZDisplayDetail)
                         Text(fmtTok(stats.total))
                             .font(DS.Typography.heroMetric)
                             .tracking(-0.6)
@@ -556,7 +615,7 @@ private struct AITrendChartCard: View {
     }
 }
 
-// MARK: - Isolated 2-Column Quotas Card (zero LazyVGrid churn, zero per-row GeometryReader, local toggle @State)
+// MARK: - Isolated 2-Column Quotas Card
 
 private struct AIQuotasCard: View {
     let summary: SummarySnapshot?
@@ -657,10 +716,8 @@ private struct AIQuotasCard: View {
             }
             return best
         }()
-        // Static 2-column paired rows (zero LazyVGrid scroll recycling jitter)
-        let rowPairs: [(left: QuotaAccountCard, right: QuotaAccountCard?)] = stride(from: 0, to: accountCards.count, by: 2).map { idx in
-            (accountCards[idx], idx + 1 < accountCards.count ? accountCards[idx + 1] : nil)
-        }
+        let leftCards = accountCards.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? $0.element : nil }
+        let rightCards = accountCards.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? nil : $0.element }
 
         return Group {
             if summary == nil {
@@ -750,18 +807,20 @@ private struct AIQuotasCard: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        if !rowPairs.isEmpty {
-                            VStack(spacing: 7) {
-                                ForEach(rowPairs, id: \.left.id) { pair in
-                                    HStack(alignment: .top, spacing: 7) {
-                                        quotaTile(pair.left)
-                                        if let right = pair.right {
-                                            quotaTile(right)
-                                        } else {
-                                            Color.clear.frame(maxWidth: .infinity)
-                                        }
+                        if !accountCards.isEmpty {
+                            HStack(alignment: .top, spacing: 7) {
+                                VStack(spacing: 7) {
+                                    ForEach(leftCards) { card in
+                                        quotaTile(card)
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .top)
+                                VStack(spacing: 7) {
+                                    ForEach(rightCards) { card in
+                                        quotaTile(card)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .top)
                             }
                         }
 

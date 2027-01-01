@@ -44,6 +44,7 @@ final class MonitorStore {
     var activeAgents: [String] = []
     var topCPUProcs: [ProcInfo] = []
     var topMemProcs: [ProcInfo] = []
+    var systemProcessStatus: SystemProcessStatus = .localOnly
 
     private static func readHostSpecText() -> String {
         var size = 0
@@ -82,6 +83,7 @@ final class MonitorStore {
     // 2. In-process AI Token / Quota / Alert value types (zero JSON marshaling/unmarshaling!)
     var live: LiveSnapshot?
     var summary: SummarySnapshot?
+    var ledgerWriteStatus: AITokenLedgerService.LedgerWriteStatus?
 
     // 3. UI & Action states
     var isRefreshing = false
@@ -110,7 +112,32 @@ final class MonitorStore {
         }
         return .overview
     }() {
-        didSet { UserDefaults.standard.set(selectedTab.rawValue, forKey: "PulseBarLastTab") }
+        didSet {
+            UserDefaults.standard.set(selectedTab.rawValue, forKey: "PulseBarLastTab")
+            if oldValue != selectedTab {
+                visibilityLock.lock()
+                _overviewSelected = selectedTab == .overview
+                _overviewGeneration &+= 1
+                visibilityLock.unlock()
+                if oldValue == .overview {
+                    topCPUProcs.removeAll(keepingCapacity: false)
+                    topMemProcs.removeAll(keepingCapacity: false)
+                    systemProcessStatus = .localOnly
+                    metricsQueue.async { [weak self] in
+                        guard let self else { return }
+                        self.lastSystemAttempt = 0
+                        self.systemSampleTime = 0
+                        self.systemSample.removeAll(keepingCapacity: false)
+                        self.systemSampleFailed = false
+                        self.latestProcessSample = nil
+                        self.latestProcessGeneration = nil
+                    }
+                }
+            }
+            if selectedTab == .overview && visiblePanels > 0 {
+                sampleHostMetricsAsync(includeProcesses: true)
+            }
+        }
     }
     var lastDiskPath: String = {
         let saved = UserDefaults.standard.string(forKey: "PulseBarLastDiskPath") ?? NSHomeDirectory()
@@ -221,13 +248,20 @@ final class MonitorStore {
     @ObservationIgnored var lastUninstallScan: Date = .distantPast
     @ObservationIgnored var notifiedVersion: String = ""
     @ObservationIgnored var alertedTimestamps: [String: Date] = [:]
-    @ObservationIgnored var lastContentHash = ""
-    @ObservationIgnored var hasPublishedLive = false
+    @ObservationIgnored var lastPublishedLive: LiveSnapshot?
+    @ObservationIgnored var lastPublishedSummary: SummarySnapshot?
     @ObservationIgnored var tickCount = 0
     @ObservationIgnored var timer: DispatchSourceTimer?
     @ObservationIgnored var updateTimer: DispatchSourceTimer?
     @ObservationIgnored let visibilityLock = NSLock()
     @ObservationIgnored private var _visiblePanelsCount = 0
+    @ObservationIgnored private var _overviewSelected = false
+    @ObservationIgnored private var _overviewGeneration: UInt64 = 0
+    @ObservationIgnored private var overviewState: (active: Bool, generation: UInt64) {
+        visibilityLock.lock()
+        defer { visibilityLock.unlock() }
+        return (_visiblePanelsCount > 0 && _overviewSelected, _overviewGeneration)
+    }
     @ObservationIgnored var visiblePanels: Int {
         get {
             visibilityLock.lock()
@@ -246,8 +280,17 @@ final class MonitorStore {
         didSet { updateTimerLifecycle() }
     }
     @ObservationIgnored var toastWorkItem: DispatchWorkItem?
-    // Dedicated high-priority queue for sub-2ms XNU host/process sampling (NEVER blocked by SQLite/orca/egress on bgQueue!)
+    // Keep host/process sampling separate from SQLite and other background I/O.
     @ObservationIgnored let metricsQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.metrics", qos: .userInitiated)
+    @ObservationIgnored private let systemProcessQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.system-processes", qos: .utility)
+    // The following fields are confined to metricsQueue.
+    @ObservationIgnored private var lastSystemAttempt: TimeInterval = 0
+    @ObservationIgnored private var systemSampleTime: TimeInterval = 0
+    @ObservationIgnored private var systemSample: [ProcInfo] = []
+    @ObservationIgnored private var systemSampleInFlight = false
+    @ObservationIgnored private var systemSampleFailed = false
+    @ObservationIgnored private var latestProcessSample: MachMetricsService.ProcessScanSample?
+    @ObservationIgnored private var latestProcessGeneration: UInt64?
     @ObservationIgnored let bgQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.io", qos: .utility)
     @ObservationIgnored let updateQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.update", qos: .utility)
     @ObservationIgnored let appOpQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.appops", qos: .userInitiated, attributes: .concurrent)
@@ -281,12 +324,12 @@ final class MonitorStore {
     }()
 
     private init() {
+        _overviewSelected = selectedTab == .overview
         self.hostDeviceLabel = machService.deviceLabel
         self.hostSpecText = Self.readHostSpecText()
         self.hostCPUCores = machService.cpuCores
         self.hostMemTotalGB = machService.memTotalGB
-        // Instant Frame-0 pure-XNU kernel reads (<1.5ms total: ZERO XPC, ZERO IOKit, ZERO subprocesses!)
-        // Eliminates blank cards AND "Sampling top processes..." flash on cold open.
+        // Populate inexpensive initial host metrics; process sampling runs on metricsQueue.
         _ = machService.sampleCPUPercent()
         if let initMem = machService.sampleMemory() {
             self.nativeMemUsedPct = initMem.usedPct
@@ -298,13 +341,20 @@ final class MonitorStore {
         }
         self.hostLoad1 = machService.sampleLoad1()
         self.localNetInfo = machService.sampleLocalNetwork()
-        let initProcs = machService.sampleProcesses(limit: 6)
-        self.topCPUProcs = initProcs.topCPU
-        self.topMemProcs = initProcs.topMem
-        self.activeAgents = initProcs.activeAgents
         if WorkerIPC.isWorkerMode {
             syncKeepAwakeFromHost()
         }
+
+        ledger.onWriteStatusChanged = { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let status = self.ledger.writeStatusSnapshot()
+                if self.ledgerWriteStatus != status {
+                    self.ledgerWriteStatus = status
+                }
+            }
+        }
+        ledgerWriteStatus = ledger.writeStatusSnapshot()
 
         ledger.onTokensUpdated = { [weak self] in
             guard let self, self.visiblePanels > 0 else { return }
@@ -458,7 +508,7 @@ final class MonitorStore {
             if localNetInfo == nil {
                 localNetInfo = machService.sampleLocalNetwork()
             }
-            // Instant (<1ms) live metrics & process snapshot on dedicated metricsQueue (never blocked by SQLite/orca!)
+            // Sample live metrics and processes on the dedicated metrics queue.
             sampleHostMetricsAsync(includeProcesses: true)
             // Quick 100ms delta follow-up so CPU% delta (needs >=80ms window) settles immediately after open
             metricsQueue.asyncAfter(deadline: .now() + 0.10) { [weak self] in
@@ -526,10 +576,19 @@ final class MonitorStore {
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
                 topMemProcs.removeAll(keepingCapacity: false)
+                systemProcessStatus = .localOnly
                 lastMaintenanceScan = .distantPast
                 lastUninstallScan = .distantPast
                 metricsQueue.async { [weak self] in
-                    self?.machService.trimIdleCaches()
+                    guard let self else { return }
+                    self.machService.trimIdleCaches()
+                    self.lastSystemAttempt = 0
+                    self.systemSampleTime = 0
+                    self.systemSample.removeAll(keepingCapacity: false)
+                    self.systemSampleInFlight = false
+                    self.systemSampleFailed = false
+                    self.latestProcessSample = nil
+                    self.latestProcessGeneration = nil
                 }
                 bgQueue.async { [weak self] in
                     guard let self else { return }
@@ -593,7 +652,87 @@ final class MonitorStore {
         }
     }
 
-    func sampleHostMetricsOnQueue(includeProcesses: Bool) {
+    private func publishTopProcesses(_ sample: MachMetricsService.ProcessScanSample, session: UInt64, overviewGeneration: UInt64) {
+        let state = overviewState
+        guard state.active, state.generation == overviewGeneration else { return }
+        let age = ProcessInfo.processInfo.systemUptime - systemSampleTime
+        let usable = systemSampleTime > 0 && age <= 20 ? systemSample : []
+        let allowed = Set(sample.unavailablePIDs)
+        let valid = SystemProcessSampler.validatedSupplementary(
+            usable, allowedPIDs: allowed, currentStarts: sample.unavailableStarts
+        )
+        let cpu = SystemProcessSampler.merge(
+            native: sample.topCPU, supplementary: valid, allowedPIDs: allowed,
+            currentStarts: sample.unavailableStarts, limit: 6, byMemory: false
+        )
+        let mem = SystemProcessSampler.merge(
+            native: sample.topMem, supplementary: valid, allowedPIDs: allowed,
+            currentStarts: sample.unavailableStarts, limit: 6, byMemory: true
+        )
+        let status = SystemProcessSampler.systemStatus(
+            sample: sample,
+            systemSampleFailed: systemSampleFailed,
+            systemSampleInFlight: systemSampleInFlight,
+            hasValidatedSupplementary: !valid.isEmpty
+        )
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panelSessionGen == session else { return }
+            let current = self.overviewState
+            guard current.active, current.generation == overviewGeneration else { return }
+            self.topCPUProcs = cpu
+            self.topMemProcs = mem
+            self.systemProcessStatus = status
+        }
+    }
+
+    private func scheduleSystemProcessSample(_ sample: MachMetricsService.ProcessScanSample, session: UInt64, overviewGeneration: UInt64) {
+        let state = overviewState
+        guard state.active, state.generation == overviewGeneration, !sample.unavailablePIDs.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !systemSampleInFlight, lastSystemAttempt == 0 || now - lastSystemAttempt >= 8 else { return }
+        systemSampleInFlight = true
+        systemSampleFailed = false
+        lastSystemAttempt = now
+        let pids = sample.unavailablePIDs
+        systemProcessQueue.async { [weak self] in
+            guard let self else { return }
+            let result = SystemProcessSampler.sample(pids: pids, expectedStarts: sample.unavailableStarts) {
+                let current = self.overviewState
+                return !current.active || current.generation != overviewGeneration || self.panelSessionGen != session
+            }
+            self.metricsQueue.async { [weak self] in
+                guard let self, self.panelSessionGen == session else { return }
+                self.systemSampleInFlight = false
+                let current = self.overviewState
+                guard current.active, current.generation == overviewGeneration else {
+                    self.lastSystemAttempt = 0
+                    if current.active, self.latestProcessGeneration == current.generation,
+                       let latest = self.latestProcessSample {
+                        self.scheduleSystemProcessSample(latest, session: session, overviewGeneration: current.generation)
+                        self.publishTopProcesses(latest, session: session, overviewGeneration: current.generation)
+                    }
+                    return
+                }
+                switch result {
+                case .success(let processes, _):
+                    self.systemSample = processes
+                    self.systemSampleTime = ProcessInfo.processInfo.systemUptime
+                case .failure:
+                    self.systemSample.removeAll(keepingCapacity: false)
+                    self.systemSampleTime = 0
+                    self.systemSampleFailed = true
+                case .cancelled:
+                    self.lastSystemAttempt = 0
+                }
+                if self.latestProcessGeneration == overviewGeneration, let latest = self.latestProcessSample {
+                    self.publishTopProcesses(latest, session: session, overviewGeneration: overviewGeneration)
+                }
+            }
+        }
+    }
+
+    private func sampleHostMetricsOnQueue(includeProcesses: Bool) {
+        dispatchPrecondition(condition: .onQueue(metricsQueue))
         let cpu = machService.sampleCPUPercent()
         let mem = machService.sampleMemory()
         let disk = machService.sampleFinderDisk()
@@ -605,6 +744,14 @@ final class MonitorStore {
         let idleSec = includeProcesses ? machService.sampleIdleSeconds() : nil
         let procs = includeProcesses ? machService.sampleProcesses(limit: 6) : nil
         let nowStr = includeProcesses ? Self.timeFmt.string(from: Date()) : nil
+        let overview = overviewState
+        if let procs, overview.active {
+            let session = panelSessionGen
+            latestProcessSample = procs
+            latestProcessGeneration = overview.generation
+            scheduleSystemProcessSample(procs, session: session, overviewGeneration: overview.generation)
+            publishTopProcesses(procs, session: session, overviewGeneration: overview.generation)
+        }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -706,8 +853,6 @@ final class MonitorStore {
                     if self.activeAgents != p.activeAgents {
                         self.activeAgents = p.activeAgents
                     }
-                    self.topCPUProcs = p.topCPU
-                    self.topMemProcs = p.topMem
                 }
                 if let idle = idleSec {
                     let nextPresence: String
@@ -740,6 +885,21 @@ final class MonitorStore {
     }
 
     func publishLedgerSnapshotsOnQueue(forceQuotasAndGeo: Bool, allowExternalRefresh: Bool = true) {
+        let defaults = UserDefaults.standard
+        if ledger.ledgerRecoveryBlocked {
+            // Never call buildSnapshots() against the blocked placeholder state: it would fabricate a
+            // $0.00 snapshot, overwrite the last cached USD, and evaluate quota/budget alerts from empty data.
+            let decision = LedgerCachePublishDecision.forSnapshot(blocked: true, usd: 0)
+            PulseBarAICacheWriter.apply(decision, to: defaults)
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+            // Invalidate in-memory publish memory so recovery always republishes even for identical content.
+            lastPublishedLive = nil
+            lastPublishedSummary = nil
+            if allowExternalRefresh {
+                lastLedgerScan = Date()
+            }
+            return
+        }
         if allowExternalRefresh {
             lastLedgerScan = Date()
         }
@@ -750,39 +910,55 @@ final class MonitorStore {
             diskUsedPct: disk?.usedPct ?? 0,
             diskFreeGB: disk?.freeGB ?? 0
         )
-        if !forceQuotasAndGeo && newLive.contentHash == lastContentHash && hasPublishedLive {
+        let decision = LedgerCachePublishDecision.forSnapshot(blocked: false, usd: newLive.costToday.todayUSD)
+        guard decision.shouldPublishStore else { return }
+        let priorCache = PulseBarAICacheState.read(from: defaults)
+        let sameContent = !forceQuotasAndGeo
+            && lastPublishedLive != nil && lastPublishedSummary != nil
+            && newLive.hasSameContent(as: lastPublishedLive!)
+            && newSum.hasSameContent(as: lastPublishedSummary!)
+        if LedgerCachePublishDecision.shouldSkipUnchangedPublish(
+            forceQuotasAndGeo: forceQuotasAndGeo,
+            hasSameContent: sameContent,
+            priorBlocked: priorCache.blocked,
+            priorValid: priorCache.valid
+        ) {
             return
         }
-        lastContentHash = newLive.contentHash
-        hasPublishedLive = true
+        // Publish USD/valid/blocked flags before any early return path; blocked->valid recovery always lands here.
+        PulseBarAICacheWriter.apply(decision, to: defaults)
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+        lastPublishedLive = newLive
+        lastPublishedSummary = newSum
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.live = newLive
             self.summary = newSum
-            UserDefaults.standard.set(newLive.costToday.todayUSD, forKey: "PulseBarCachedAITodayUSD")
             if let tz = newSum.network?.aiExitTZ?.tz, !tz.isEmpty {
                 UserDefaults.standard.set(tz, forKey: "PulseBarLastAITZ")
             }
-            for q in newSum.quotas ?? [] {
-                if let fh = q.fiveHourUsed, fh >= 90 {
-                    let acc = q.account.isEmpty ? q.provider : q.account
+            if !decision.suppressAlerts {
+                for q in newSum.quotas ?? [] {
+                    if let fh = q.fiveHourUsed, fh >= 90 {
+                        let acc = q.account.isEmpty ? q.provider : q.account
+                        self.postEdgeAlert(
+                            key: "quota_90_\(acc)",
+                            title: L("AI 配额触顶预警", "AI Quota Alert"),
+                            body: L(String(format: "%@ 5h 额度已用 %.0f%%", acc, fh),
+                                    String(format: "%@ 5h quota at %.0f%%", acc, fh))
+                        )
+                    }
+                }
+                let dailyBudget = MenuBarPreferences.shared.aiDailyBudgetUSD
+                let todayUSD = newLive.costToday.todayUSD
+                if AlertPolicy.isOverBudget(todayUSD: todayUSD, dailyBudgetUSD: dailyBudget) {
                     self.postEdgeAlert(
-                        key: "quota_90_\(acc)",
-                        title: L("AI 配额触顶预警", "AI Quota Alert"),
-                        body: L(String(format: "%@ 5h 额度已用 %.0f%%", acc, fh),
-                                String(format: "%@ 5h quota at %.0f%%", acc, fh))
+                        key: "ai_budget_today",
+                        title: L("AI 日预算超额提醒", "AI Daily Budget Alert"),
+                        body: L(String(format: "今日估算花费 $%.2f，已达预算 $%.2f", todayUSD, dailyBudget),
+                                String(format: "Today's estimated spend $%.2f reached budget $%.2f", todayUSD, dailyBudget))
                     )
                 }
-            }
-            let dailyBudget = MenuBarPreferences.shared.aiDailyBudgetUSD
-            let todayUSD = newLive.costToday.todayUSD
-            if AlertPolicy.isOverBudget(todayUSD: todayUSD, dailyBudgetUSD: dailyBudget) {
-                self.postEdgeAlert(
-                    key: "ai_budget_today",
-                    title: L("AI 日预算超额提醒", "AI Daily Budget Alert"),
-                    body: L(String(format: "今日估算花费 $%.2f，已达预算 $%.2f", todayUSD, dailyBudget),
-                            String(format: "Today's estimated spend $%.2f reached budget $%.2f", todayUSD, dailyBudget))
-                )
             }
         }
     }
@@ -941,14 +1117,18 @@ final class MonitorStore {
     }
 
     // Safe PID-verified process stop with system-process protection
-    func stopProcess(pid: Int32, name: String) {
+    func stopProcess(pid: Int32, name: String, startTimeSec: UInt64?, startTimeUsec: UInt64? = nil) {
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let res = MachMetricsService.safeTerminateProcess(pid: pid, expectedName: name)
+            let res = MachMetricsService.safeTerminateProcess(
+                pid: pid, expectedName: name,
+                expectedStartTimeSec: startTimeSec ?? 0,
+                expectedStartTimeUsec: startTimeUsec
+            )
             self.showToast(res.message)
             if res.ok {
                 self.bgQueue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    self?.sampleHostMetricsOnQueue(includeProcesses: true)
+                    self?.sampleHostMetricsAsync(includeProcesses: true)
                 }
             }
         }

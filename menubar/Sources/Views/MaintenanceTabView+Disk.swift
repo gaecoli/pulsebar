@@ -139,6 +139,7 @@ extension PopoverView {
 private struct DiskLensCard: View {
     let store: MonitorStore
     let breadcrumbSegments: (String, String) -> [(label: String, path: String)]
+    @State private var pendingTrash: PulseBarDiskAnalyzer.Entry?
 
     var body: some View {
         let home = NSHomeDirectory()
@@ -399,6 +400,7 @@ private struct DiskLensCard: View {
                                         .font(.system(size: 10))
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
+                                    safetyAdvice(item)
                                 }
 
                                 Spacer(minLength: 6)
@@ -443,7 +445,7 @@ private struct DiskLensCard: View {
 
                                 if item.canTrash {
                                     Button {
-                                        store.trashDiskEntry(item)
+                                        pendingTrash = item
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 11, weight: .medium))
@@ -458,6 +460,7 @@ private struct DiskLensCard: View {
                                 } else {
                                     Color.clear.frame(width: 26, height: 26)
                                 }
+
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 8.5)
@@ -490,7 +493,7 @@ private struct DiskLensCard: View {
                                 if item.canTrash {
                                     Divider()
                                     Button(L("移入废纸篓", "Move to Trash"), role: .destructive) {
-                                        store.trashDiskEntry(item)
+                                        pendingTrash = item
                                     }
                                 }
                             }
@@ -517,5 +520,29 @@ private struct DiskLensCard: View {
                 }
             }
         }
+        .alert(L("确认移入废纸篓？", "Move to Trash?"), isPresented: Binding(
+            get: { pendingTrash != nil },
+            set: { if !$0 { pendingTrash = nil } }
+        ), presenting: pendingTrash) { entry in
+            Button(L("移入废纸篓", "Move to Trash"), role: .destructive) {
+                store.trashDiskEntry(entry)
+            }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: { entry in
+            Text("\(entry.path)\n\(L(entry.reasonZH, entry.reasonEN))")
+        }
+    }
+
+    private func safetyAdvice(_ item: PulseBarDiskAnalyzer.Entry) -> some View {
+        HStack(spacing: 4) {
+            Text(item.safety == .protected ? L("受保护", "Protected") : L("请先确认", "Review"))
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(item.safety == .protected ? DS.Palette.warning : .secondary)
+            Text(L(item.reasonZH, item.reasonEN))
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .help(L(item.reasonZH, item.reasonEN))
     }
 }

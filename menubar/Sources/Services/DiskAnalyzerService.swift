@@ -9,6 +9,18 @@ import CryptoKit
 // - Never follows symlinks, skips macOS TCC-protected sensitive directories, Trash-first reversible cleanup.
 
 enum PulseBarDiskAnalyzer {
+    enum SafetyLevel: String, Hashable {
+        case safe       // Safe cache / build artifact / installer — auto-rebuilds or reversible
+        case caution    // User files / downloads / archives — review before removing
+        case protected  // Core OS / app data / keys / protected roots — keep or drill in only
+    }
+
+    struct SafetyAdvice: Hashable {
+        let level: SafetyLevel
+        let reasonZH: String
+        let reasonEN: String
+    }
+
     struct Entry: Identifiable, Hashable {
         let id: String      // standardized path
         let name: String
@@ -18,6 +30,73 @@ enum PulseBarDiskAnalyzer {
         let truncated: Bool
         let canTrash: Bool
         let isSizing: Bool
+        var safety: SafetyLevel = .caution
+        var reasonZH: String = ""
+        var reasonEN: String = ""
+    }
+
+    /// Advisory only: names and extensions cannot prove that data is disposable.
+    static func classify(path: String, name: String, isDirectory: Bool, canTrash: Bool, home: String = NSHomeDirectory()) -> SafetyAdvice {
+        let lowName = name.lowercased()
+
+        if !isDirectory {
+            let ext = (lowName as NSString).pathExtension
+            if ["dmg", "pkg", "iso", "xip"].contains(ext) {
+                return SafetyAdvice(level: .caution, reasonZH: "安装包或磁盘映像，确认不再需要后再删除", reasonEN: "Installer or disk image — review before removing")
+            }
+            if ["log", "tmp", "temp", "cache", "dmp", "crash", "ips"].contains(ext) {
+                return SafetyAdvice(level: .caution, reasonZH: "可能是日志或临时文件，删除前请确认内容", reasonEN: "Possible log or temporary file — review before removing")
+            }
+            if ["zip", "tar", "gz", "tgz", "7z", "rar", "xz"].contains(ext) {
+                return SafetyAdvice(level: .caution, reasonZH: "压缩归档包，确认解压后无需保留原包再删除", reasonEN: "Archive file — confirm before removing")
+            }
+            if ["mp4", "mov", "mkv", "avi", "webm", "wav", "flac"].contains(ext) {
+                return SafetyAdvice(level: .caution, reasonZH: "大体积音视频文件，建议先预览确认再删除", reasonEN: "Large media file — preview before deleting")
+            }
+        }
+
+        // 2. Protected core directories / apps / credentials (do not delete directly)
+        if lowName.hasSuffix(".app") {
+            return SafetyAdvice(level: .protected, reasonZH: "应用程序本体，请到「应用卸载」查看并选择如何移除", reasonEN: "Application bundle — use the Uninstall tab to review removal")
+        }
+        let protectedDirAdvice: [String: (String, String)] = [
+            "library": ("系统与应用核心资源库，切勿整删，可进入只清 Caches/Logs", "Core Library — do not delete; drill into Caches/Logs"),
+            "application support": ("应用配置与本地数据库，误删会导致软件数据丢失", "App configs & databases — keep to avoid data loss"),
+            "preferences": ("应用偏好设置（plist），误删会重置软件配置", "App preferences — deleting resets settings"),
+            "keychains": ("系统钥匙串与密码凭据，核心安全数据禁止删除", "Keychains & credentials — never delete"),
+            "containers": ("沙盒应用私有数据目录，勿直接删除", "Sandboxed app data — do not delete"),
+            "group containers": ("应用共享数据目录，勿直接删除", "Shared app group data — do not delete"),
+            "applications": ("系统或用户应用目录，切勿整删", "Applications folder — keep intact"),
+            ".ssh": ("SSH 密钥与主机配置，核心凭据禁止删除", "SSH keys & config — never delete"),
+            ".gnupg": ("GPG 加密密钥，禁止删除", "GPG keys — never delete"),
+            ".config": ("CLI 工具配置目录，删除会丢失工具设置", "CLI configs — keep to preserve settings"),
+            ".aws": ("云服务凭据配置，切勿误删", "Cloud credentials — do not delete"),
+            ".kube": ("Kubernetes 集群配置，切勿误删", "Kubernetes config — do not delete"),
+            ".git": ("Git 版本库核心数据，删除会丢失提交历史", "Git repository history — do not delete")
+        ]
+        if isDirectory, let hit = protectedDirAdvice[lowName] {
+            return SafetyAdvice(level: .protected, reasonZH: hit.0, reasonEN: hit.1)
+        }
+        if !canTrash {
+            let rootHints: [String: (String, String)] = [
+                "downloads": ("下载目录，通常含安装包与临时文件，点进去按需清理", "Downloads — drill in to clean installers & old files"),
+                "desktop": ("桌面文件目录，点进去按需整理大文件", "Desktop — drill in to review large files"),
+                "documents": ("个人文稿目录，点进去按需整理", "Documents — drill in to review files"),
+                "movies": ("影片媒体目录，点进去按需清理大视频", "Movies — drill in to review large videos"),
+                "pictures": ("照片图库目录，点进去谨慎清理", "Pictures — review carefully before deleting"),
+                "music": ("音乐媒体目录，点进去按需整理", "Music — drill in to review media")
+            ]
+            if let rh = rootHints[lowName] {
+                return SafetyAdvice(level: .caution, reasonZH: rh.0, reasonEN: rh.1)
+            }
+            return SafetyAdvice(level: .protected, reasonZH: "系统保护或受限路径，仅支持查看/下钻", reasonEN: "Protected path — inspect or drill down only")
+        }
+
+        // 3. General reviewable user folders/files
+        if isDirectory {
+            return SafetyAdvice(level: .caution, reasonZH: "用户目录 · 点击下钻查看具体大文件或可清缓存", reasonEN: "User folder — click to inspect largest items inside")
+        }
+        return SafetyAdvice(level: .caution, reasonZH: "普通用户文件 · 确认不再需要后可移入废纸篓", reasonEN: "User file — confirm before moving to Trash")
     }
 
     struct DirectoryReport {
@@ -173,6 +252,7 @@ enum PulseBarDiskAnalyzer {
                 || std == "/Applications/PulseBar.app"
                 || !std.hasPrefix(home)
             let canTrash = !isProtected && fm.isDeletableFile(atPath: std)
+            let advice = classify(path: std, name: name, isDirectory: isDir, canTrash: canTrash, home: home)
 
             entries.append(Entry(
                 id: std,
@@ -181,8 +261,11 @@ enum PulseBarDiskAnalyzer {
                 isDirectory: isDir,
                 bytes: bytes,
                 truncated: false,
-                canTrash: canTrash,
-                isSizing: isDir
+                canTrash: canTrash && advice.level != .protected,
+                isSizing: isDir,
+                safety: advice.level,
+                reasonZH: advice.reasonZH,
+                reasonEN: advice.reasonEN
             ))
         }
 
@@ -314,6 +397,7 @@ enum PulseBarDiskAnalyzer {
                     bytes = ch.fileBytes
                     truncated = false
                 }
+                let advice = classify(path: ch.path, name: ch.name, isDirectory: ch.isDir, canTrash: ch.canTrash, home: home)
                 let entry = Entry(
                     id: ch.path,
                     name: ch.name,
@@ -321,8 +405,11 @@ enum PulseBarDiskAnalyzer {
                     isDirectory: ch.isDir,
                     bytes: bytes,
                     truncated: truncated,
-                    canTrash: ch.canTrash,
-                    isSizing: false
+                    canTrash: ch.canTrash && advice.level != .protected,
+                    isSizing: false,
+                    safety: advice.level,
+                    reasonZH: advice.reasonZH,
+                    reasonEN: advice.reasonEN
                 )
 
                 var progressSnapshot: DirectoryReport?
@@ -341,6 +428,7 @@ enum PulseBarDiskAnalyzer {
                                 snapTotal += done.bytes
                             } else {
                                 let raw = children[i]
+                                let rawAdv = classify(path: raw.path, name: raw.name, isDirectory: raw.isDir, canTrash: raw.canTrash, home: home)
                                 snapEntries.append(Entry(
                                     id: raw.path,
                                     name: raw.name,
@@ -348,8 +436,11 @@ enum PulseBarDiskAnalyzer {
                                     isDirectory: raw.isDir,
                                     bytes: raw.fileBytes,
                                     truncated: false,
-                                    canTrash: raw.canTrash,
-                                    isSizing: raw.isDir
+                                    canTrash: raw.canTrash && rawAdv.level != .protected,
+                                    isSizing: raw.isDir,
+                                    safety: rawAdv.level,
+                                    reasonZH: rawAdv.reasonZH,
+                                    reasonEN: rawAdv.reasonEN
                                 ))
                             }
                         }

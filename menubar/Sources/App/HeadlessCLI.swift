@@ -1,56 +1,69 @@
 import Foundation
+import AppKit
 
 // MARK: - Zero-AppKit Headless CLI Mode (`pulsebar status | doctor | report | help`)
 // Executes in ~5ms & ~3MB RAM before NSApplication/WindowServer ever starts!
 
 enum HeadlessCLI {
-    static func runIfRequested(args: [String]) -> Bool {
-        guard args.count >= 2 else { return false }
+    /// Returns nil when the arguments are not a headless CLI command (continue GUI launch),
+    /// otherwise the process exit code (0 on success, non-zero when a ledger command must fail).
+    static func runIfRequested(args: [String]) -> Int32? {
+        guard args.count >= 2 else { return nil }
         let sub = args[1]
         switch sub {
         case "status":
-            runStatus()
-            return true
+            return runStatus()
         case "doctor":
             let clean = args.contains("--clean")
             runDoctor(clean: clean)
-            return true
+            return 0
         case "clean":
             runClean(args: Array(args.dropFirst(2)))
-            return true
+            return 0
         case "analyze":
             let targetPath = args.dropFirst(2).first
             runAnalyze(path: targetPath)
-            return true
+            return 0
         case "optimize":
             runOptimize(dryRun: args.contains("--dry-run"))
-            return true
+            return 0
         case "startup":
             runStartup(args: Array(args.dropFirst(2)))
-            return true
+            return 0
         case "uninstall":
             runUninstall(args: Array(args.dropFirst(2)))
-            return true
+            return 0
         case "purge":
             runPurge(args: Array(args.dropFirst(2)))
-            return true
+            return 0
         case "report":
-            runReport()
-            return true
+            return runReport()
         case "ai":
-            runAI(exportCSV: args.contains("--csv"), exportMD: args.contains("--md"))
-            return true
+            return runAI(exportCSV: args.contains("--csv"), exportMD: args.contains("--md"))
         case "menubar":
             runMenuBar()
-            return true
+            return 0
         case "once", "--once":
-            runOnceJSON()
-            return true
+            return runOnceJSON()
         case "help", "-h", "--help":
             printUsage()
-            return true
+            return 0
         default:
-            return false
+            return nil
+        }
+    }
+
+    /// Writes a localized stderr error and returns a non-zero exit code when ledger recovery is
+    /// blocked, before any scan/snapshot/export runs or any stdout success data is emitted.
+    private static func ledgerBlockedExit(_ ledger: AITokenLedgerService) -> Int32? {
+        switch AITokenLedgerService.ledgerCLIGate(blocked: ledger.ledgerRecoveryBlocked,
+                                                 detail: ledger.ledgerRecoveryDetail) {
+        case .proceed:
+            return nil
+        case .fail(let exitCode, let message):
+            fputs(message + "\n", stderr)
+            fflush(stderr)
+            return exitCode
         }
     }
 
@@ -75,7 +88,8 @@ enum HeadlessCLI {
           pulsebar startup enable <label>   Enable & load a user LaunchAgent
           pulsebar startup disable <label>  Disable & unload a user LaunchAgent (reversible)
           pulsebar uninstall [list]         List installed apps & detected user leftovers
-          pulsebar uninstall <name|id> [--dry-run]  Move app + leftovers to Trash (reversible)
+          pulsebar uninstall <name|id> [--dry-run] [--with-leftovers]
+            --with-leftovers       Also move matching user data after reviewing it
           pulsebar purge [--dry-run] [--all]        Scan/trash rebuildable project artifacts (node_modules, target, .build, dist)
           pulsebar ai [--csv|--md] Show today's AI usage, estimated cost & quotas (or export CSV/Markdown)
           pulsebar report          Generate 7-day Markdown usage report
@@ -83,7 +97,9 @@ enum HeadlessCLI {
         """)
     }
 
-    private static func runStatus() {
+    private static func runStatus() -> Int32 {
+        let ledger = AITokenLedgerService.shared
+        if let code = ledgerBlockedExit(ledger) { return code }
         let mach = MachMetricsService()
         Thread.sleep(forTimeInterval: 0.12)
         let cpu = mach.sampleCPUPercent() ?? 0
@@ -93,7 +109,6 @@ enum HeadlessCLI {
         let bat = mach.sampleBattery()
         let tempC = mach.sampleSoCTemperature()
 
-        let ledger = AITokenLedgerService.shared
         _ = ledger.scanIncremental()
         let (live, sum) = ledger.buildSnapshots(
             refreshQuotasAndGeo: true,
@@ -141,6 +156,7 @@ enum HeadlessCLI {
                          AITokenLedgerService.fmtTok(m.cacheRead) as NSString,
                          m.usd, m.events))
         }
+        return 0
     }
 
     private static func runDoctor(clean: Bool) {
@@ -311,8 +327,10 @@ enum HeadlessCLI {
 
     private static func runUninstall(args: [String]) {
         let dryRun = args.contains("--dry-run")
+        let includeLeftovers = args.contains("--with-leftovers")
         let nonFlags = args.filter { !$0.hasPrefix("-") }
-        let apps = PulseBarUninstaller.listInstalledApps()
+        let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let apps = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
 
         guard let target = nonFlags.first, target != "list" else {
             print("━━━ Installed Apps (\(apps.count)) ━━━")
@@ -329,8 +347,18 @@ enum HeadlessCLI {
         }
 
         let low = target.lowercased()
-        guard let app = apps.first(where: { $0.bundleID.lowercased() == low || $0.name.lowercased() == low }) else {
+        let matches = apps.filter { $0.bundleID.lowercased() == low || $0.name.lowercased() == low }
+        guard !matches.isEmpty else {
             print("App not found (exact name or bundleID required): \(target)")
+            return
+        }
+        guard matches.count == 1, let app = matches.first else {
+            print("Multiple applications match; use the app UI to choose the exact path:")
+            for match in matches { print("  \(match.appPath)") }
+            return
+        }
+        if app.isRunning && !dryRun {
+            print("App is still running; quit it before uninstalling: \(app.name)")
             return
         }
 
@@ -341,7 +369,10 @@ enum HeadlessCLI {
                 print("  - [\(lf.kind)] \(lf.path) (\(PulseBarHygiene.fmtBytes(lf.bytes)))")
             }
         }
-        let rep = PulseBarUninstaller.uninstall(app: app, includeLeftovers: true, dryRun: dryRun)
+        if !includeLeftovers && !app.leftovers.isEmpty {
+            print("Associated files are not included. Review them and pass --with-leftovers to include them.")
+        }
+        let rep = PulseBarUninstaller.uninstall(app: app, includeLeftovers: includeLeftovers, dryRun: dryRun)
         print(rep.ok ? "[OK] \(rep.message)" : "[WARN] \(rep.message)")
         if !rep.skippedByWhitelist.isEmpty {
             print("Protected by whitelist: \(rep.skippedByWhitelist.count) item(s)")
@@ -367,13 +398,15 @@ enum HeadlessCLI {
         }
     }
 
-    private static func runReport() {
+    private static func runReport() -> Int32 {
+        let ledger = AITokenLedgerService.shared
+        if let code = ledgerBlockedExit(ledger) { return code }
         let mach = MachMetricsService()
         Thread.sleep(forTimeInterval: 0.08)
         let cpu = mach.sampleCPUPercent() ?? 0
         let mem = mach.sampleMemory()
         let disk = mach.sampleFinderDisk()
-        let md = AITokenLedgerService.shared.generateWeeklyReportMarkdown(
+        let md = ledger.generateWeeklyReportMarkdown(
             deviceLabel: mach.deviceLabel,
             cpuPct: cpu,
             cores: mach.cpuCores,
@@ -383,17 +416,19 @@ enum HeadlessCLI {
             diskFreeGB: disk?.freeGB ?? 0
         )
         print(md)
+        return 0
     }
 
-    private static func runAI(exportCSV: Bool, exportMD: Bool) {
+    private static func runAI(exportCSV: Bool, exportMD: Bool) -> Int32 {
         let ledger = AITokenLedgerService.shared
+        if let code = ledgerBlockedExit(ledger) { return code }
         if exportCSV {
             fputs(ledger.exportUsageCSV(), stdout)
-            return
+            return 0
         }
         if exportMD {
             fputs(ledger.exportUsageMarkdown(), stdout)
-            return
+            return 0
         }
         _ = ledger.scanIncremental()
         let (live, sum) = ledger.buildSnapshots(refreshQuotasAndGeo: true, diskUsedPct: 0, diskFreeGB: 0)
@@ -414,6 +449,7 @@ enum HeadlessCLI {
                 print("  - \(acc): \(parts.isEmpty ? "ok" : parts.joined(separator: " | "))")
             }
         }
+        return 0
     }
 
     private static func runMenuBar() {
@@ -430,12 +466,14 @@ enum HeadlessCLI {
         }
     }
 
-    private static func runOnceJSON() {
+    private static func runOnceJSON() -> Int32 {
         let ledger = AITokenLedgerService.shared
+        if let code = ledgerBlockedExit(ledger) { return code }
         _ = ledger.scanIncremental()
         let (_, sum) = ledger.buildSnapshots(refreshQuotasAndGeo: true)
         if let data = try? JSONEncoder().encode(sum), let str = String(data: data, encoding: .utf8) {
             print(str)
         }
+        return 0
     }
 }

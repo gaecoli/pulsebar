@@ -533,13 +533,20 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private func refreshStatusItemBadge() {
         guard let btn = statusItem?.button else { return }
         let hkHint = hotKeySpec().map { " · \($0.label)" } ?? ""
-        if hasUpdate, let latest = UserDefaults.standard.string(forKey: "PulseBarLatestVersion") {
-            btn.toolTip = HL("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
-        } else {
-            btn.toolTip = HL("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
-        }
-
         let d = UserDefaults.standard
+        let aiState = PulseBarAICacheState.read(from: d).menubarValue
+        let baseTooltip: String
+        if hasUpdate, let latest = d.string(forKey: "PulseBarLatestVersion") {
+            baseTooltip = HL("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
+        } else {
+            baseTooltip = HL("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
+        }
+        btn.toolTip = MenubarAITooltip.appendingBlockedHint(
+            to: baseTooltip,
+            state: aiState,
+            isChinese: !hostIsEnglishLocale()
+        )
+
         let eagleW: CGFloat = 18
         let barH: CGFloat = 22
         let updateDot = hasUpdate
@@ -569,14 +576,13 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         if d.bool(forKey: "PulseBarMenuShowDisk") { sys.append(("SSD", String(format: "%.0f%%", sampler.diskPct))) }
         if d.bool(forKey: "PulseBarMenuShowBattery"), sampler.batteryPct >= 0 { sys.append(("BAT", "\(sampler.batteryPct)%")) }
         if d.bool(forKey: "PulseBarMenuShowAIUSD") {
-            let usd = d.double(forKey: "PulseBarCachedAITodayUSD")
-            sys.append(("AI", String(format: "$%.2f", usd)))
+            sys.append(("AI", aiState.menuBarText))
         }
         let showNet = d.bool(forKey: "PulseBarMenuShowNet")
         let twoLine = d.object(forKey: "PulseBarMenuTwoLine") == nil ? true : d.bool(forKey: "PulseBarMenuTwoLine")
         let rxVal = fmtBarSpeed(sampler.netRxKBps)
         let txVal = fmtBarSpeed(sampler.netTxKBps)
-        let sig = "bar:\(updateDot):\(twoLine):\(showNet):\(rxVal):\(txVal):" + sys.map { "\($0.full)=\($0.val)" }.joined(separator: ",")
+        let sig = "bar:\(updateDot):\(twoLine):\(showNet):\(rxVal):\(txVal):ai=\(aiState.signature):" + sys.map { "\($0.full)=\($0.val)" }.joined(separator: ",")
         if sig == lastBadgeSignature { return }
         lastBadgeSignature = sig
         let startX: CGFloat = eagleW + (updateDot ? 6 : 2.5)

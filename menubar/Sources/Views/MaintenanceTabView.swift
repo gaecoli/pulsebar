@@ -110,7 +110,8 @@ extension PopoverView {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.09), in: Capsule())
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
                     .help(L("重新扫描清理项、项目产物、已装软件与启动项 (⌘R)", "Rescan caches, artifacts, apps, and login items (⌘R)"))
@@ -140,8 +141,9 @@ extension PopoverView {
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
-                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .foregroundStyle(safeBytes > 0 ? .primary : .secondary)
+                            .background(safeBytes > 0 ? DS.Palette.success.opacity(0.12) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(safeBytes > 0 ? DS.Palette.success.opacity(0.28) : DS.Palette.hairline, lineWidth: 0.6))
+                            .foregroundStyle(safeBytes > 0 ? DS.Palette.success : .secondary)
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || safeBytes == 0)
@@ -164,8 +166,9 @@ extension PopoverView {
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
-                            .background((instBytes > 0 ? Color.orange.opacity(0.18) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .foregroundStyle(instBytes > 0 ? .orange : .secondary)
+                            .background(instBytes > 0 ? DS.Palette.warning.opacity(0.14) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(instBytes > 0 ? DS.Palette.warning.opacity(0.28) : DS.Palette.hairline, lineWidth: 0.6))
+                            .foregroundStyle(instBytes > 0 ? DS.Palette.warning : .secondary)
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isMaintaining || instBytes == 0)
@@ -179,7 +182,8 @@ extension PopoverView {
                             .font(.system(size: 10.5, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6.5)
-                            .background((purgeBytes > 0 ? DS.Palette.indigo.opacity(0.12) : DS.Palette.surfaceSubtle), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(purgeBytes > 0 ? DS.Palette.indigo.opacity(0.12) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(purgeBytes > 0 ? DS.Palette.indigo.opacity(0.26) : DS.Palette.hairline, lineWidth: 0.6))
                             .foregroundStyle(purgeBytes > 0 ? DS.Palette.indigo : .secondary)
                     }
                     .buttonStyle(.plain)
@@ -285,9 +289,10 @@ extension PopoverView {
                 .help(L("在 Finder 中打开", "Reveal in Finder"))
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
     }
 
 
@@ -365,8 +370,9 @@ extension PopoverView {
                                 .help(L("移入废纸篓（可随时还原）", "Move to Trash (reversible)"))
                             }
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .padding(.vertical, 5.5)
+                            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                         }
                     }
                 }

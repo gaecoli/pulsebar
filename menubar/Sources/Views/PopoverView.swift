@@ -73,6 +73,7 @@ struct PopoverView: View {
     @State var expandedAppID: String?
     @State var showAllApps: Bool = false
     @State var selectedUninstallAppIDs: Set<String> = []
+    @State var pendingUninstallApps: [PulseBarUninstaller.InstalledApp] = []
     @Namespace var tabNS
 
     var body: some View {

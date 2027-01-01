@@ -2,8 +2,14 @@ import Foundation
 import SQLite3
 
 extension AITokenLedgerService {
+    private static let copilotMigrationMarker = "pulsebar:copilot-usage-v1"
+    private static let copilotUsageMarker = "pulsebar:copilot-usage-records"
+    private static let copilotLegacyMarker = "pulsebar:copilot-legacy-records"
+    private static let copilotAssistantMarker = "pulsebar:copilot-assistant-usage"
+
     @discardableResult
     func scanIncremental() -> Bool {
+        guard !ledgerRecoveryBlocked else { return false }
         let start = ProcessInfo.processInfo.systemUptime
         var anyChanged = false
 
@@ -20,7 +26,8 @@ extension AITokenLedgerService {
         state.lastScanMs = elapsedMs
         state.lastScanAt = ISO8601DateFormatter().string(from: Date())
         if anyChanged {
-            stateDirty = true
+            _stateDirty = true
+            publishWriteStatusLocked()
         }
         lock.unlock()
 
@@ -81,6 +88,7 @@ extension AITokenLedgerService {
     }
 
     func scanDirectoryLocked(target: ScanTarget) -> Bool {
+        guard !ledgerRecoveryBlocked else { return false }
         var rootSt = Darwin.stat()
         guard Self.posixStat(target.root, &rootSt) == 0 else { return false }
         var changed = false
@@ -94,10 +102,19 @@ extension AITokenLedgerService {
     }
 
     func processFileLocked(path: String, st: stat, provider: String) -> Bool {
+        guard !ledgerRecoveryBlocked else { return false }
         let dev = UInt64(bitPattern: Int64(st.st_dev))
         let ino = st.st_ino
         let size = st.st_size
         let mtimeNS = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+
+        var migrated = false
+        if provider == "copilot", let existing = state.files[path],
+           existing.inode == ino, (existing.deviceID == nil || existing.deviceID == 0 || existing.deviceID == dev),
+           existing.offset > 0, size >= existing.offset,
+           existing.museSeenIDs?[Self.copilotMigrationMarker] == nil {
+            migrated = migrateCopilotUsageLocked(path: path, cursor: existing)
+        }
 
         if let existing = state.files[path],
            existing.inode == ino,
@@ -105,7 +122,7 @@ extension AITokenLedgerService {
            existing.offset == size,
            existing.lastSize == size,
            (existing.mtimeNS == nil || existing.mtimeNS == 0 || existing.mtimeNS == mtimeNS) {
-            return false // Fast O(1) skip: 0 file opens, 0 allocations
+            return migrated // Fast O(1) skip after migration
         }
 
         let fc: FileCursor
@@ -118,13 +135,36 @@ extension AITokenLedgerService {
             fc = ex
         } else {
             fc = FileCursor(deviceID: dev, inode: ino, mtimeNS: mtimeNS)
+            if provider == "copilot" {
+                _ = fc.markSeenID(Self.copilotMigrationMarker)
+            }
             state.files[path] = fc
         }
 
         let progressed = readIncrementalLinesLocked(path: path, fc: fc, provider: provider)
         fc.lastSize = size
         fc.mtimeNS = mtimeNS
-        return progressed
+        return progressed || migrated
+    }
+
+    private func migrateCopilotUsageLocked(path: String, cursor: FileCursor) -> Bool {
+        let probe = FileCursor()
+        probe.museSeenIDs = cursor.museSeenIDs
+        guard readIncrementalLinesLocked(path: path, fc: probe, provider: "copilot-migration-probe") else { return false }
+        if probe.museSeenIDs?[Self.copilotLegacyMarker] != nil {
+            _ = cursor.markSeenID(Self.copilotLegacyMarker)
+            if probe.museSeenIDs?[Self.copilotAssistantMarker] != nil {
+                _ = cursor.markSeenID(Self.copilotAssistantMarker)
+            }
+        } else {
+            let replay = FileCursor()
+            guard readIncrementalLinesLocked(path: path, fc: replay, provider: "copilot-migration-replay") else { return false }
+            for id in (replay.museSeenIDs ?? [:]).keys {
+                _ = cursor.markSeenID(id)
+            }
+        }
+        _ = cursor.markSeenID(Self.copilotMigrationMarker)
+        return true
     }
 
     @inline(__always)
@@ -330,7 +370,7 @@ extension AITokenLedgerService {
                 delta: TokenBucket(input: uncached, output: out, reasoningOutput: u.reasoning_output_tokens, cacheRead: cached, cacheWrite: cw, events: 1)
             )
 
-        case "copilot":
+        case "copilot", "copilot-migration-probe", "copilot-migration-replay":
             struct Entry: Decodable {
                 struct Metric: Decodable {
                     struct U: Decodable {
@@ -342,12 +382,21 @@ extension AITokenLedgerService {
                     let usage: U?
                 }
                 struct D: Decodable {
+                    struct UsageRecord: Decodable {
+                        let model: String?
+                        let inputTokens: Int64?
+                        let outputTokens: Int64?
+                        let cacheReadTokens: Int64?
+                        let cacheWriteTokens: Int64?
+                        let reasoningTokens: Int64?
+                    }
                     let model: String?
                     let inputTokens: Int64?
                     let outputTokens: Int64?
                     let cacheReadTokens: Int64?
                     let cacheWriteTokens: Int64?
                     let modelMetrics: [String: Metric]?
+                    let usage: UsageRecord?
                 }
                 let id: String?
                 let type: String?
@@ -355,13 +404,43 @@ extension AITokenLedgerService {
                 let data: D?
             }
             guard let rec = try? dec.decode(Entry.self, from: data), let d = rec.data else { return }
+            if provider == "copilot-migration-probe" {
+                let hasAssistantUsage = rec.type == "assistant.usage"
+                    && ((d.inputTokens ?? 0) > 0 || (d.outputTokens ?? 0) > 0 || (d.cacheReadTokens ?? 0) > 0 || (d.cacheWriteTokens ?? 0) > 0)
+                let hasShutdownUsage = rec.type == "session.shutdown" && !(d.modelMetrics?.isEmpty ?? true)
+                if (hasAssistantUsage || hasShutdownUsage),
+                   let id = rec.id, fc.museSeenIDs?[id] != nil {
+                    _ = fc.markSeenID(Self.copilotLegacyMarker)
+                    if hasAssistantUsage {
+                        _ = fc.markSeenID(Self.copilotAssistantMarker)
+                    }
+                }
+                return
+            }
+            if provider == "copilot-migration-replay" && rec.type != "session.usage_record" { return }
             if let id = rec.id, !id.isEmpty, !fc.markSeenID(id) { return }
             let day = isoDay(rec.timestamp)
-            if rec.type == "assistant.usage" {
+            if rec.type == "session.usage_record", let u = d.usage {
+                guard rec.id?.isEmpty == false, fc.museSeenIDs?[Self.copilotLegacyMarker] == nil else { return }
+                guard let model = u.model, !model.isEmpty else { return }
+                let cr = max(0, u.cacheReadTokens ?? 0), cw = max(0, u.cacheWriteTokens ?? 0)
+                let totalInput = max(0, u.inputTokens ?? 0)
+                guard cr <= totalInput, cw <= totalInput - cr else { return }
+                let inp = totalInput - cr - cw, out = max(0, u.outputTokens ?? 0)
+                guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
+                _ = fc.markSeenID(Self.copilotUsageMarker)
+                state.addBucket(day: day, tool: "copilot", model: model, delta: TokenBucket(input: inp, output: out, reasoningOutput: u.reasoningTokens, cacheRead: cr, cacheWrite: cw, events: 1))
+            } else if rec.type == "assistant.usage" {
+                guard fc.museSeenIDs?[Self.copilotUsageMarker] == nil else { return }
                 let inp = d.inputTokens ?? 0, out = d.outputTokens ?? 0, cr = d.cacheReadTokens ?? 0, cw = d.cacheWriteTokens ?? 0
                 guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
+                _ = fc.markSeenID(Self.copilotLegacyMarker)
+                _ = fc.markSeenID(Self.copilotAssistantMarker)
                 state.addBucket(day: day, tool: "copilot", model: d.model ?? "copilot-default", delta: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1))
             } else if rec.type == "session.shutdown", let mm = d.modelMetrics {
+                guard fc.museSeenIDs?[Self.copilotUsageMarker] == nil,
+                      fc.museSeenIDs?[Self.copilotAssistantMarker] == nil else { return }
+                _ = fc.markSeenID(Self.copilotLegacyMarker)
                 for (mdl, m) in mm {
                     guard let u = m.usage else { continue }
                     let inp = u.inputTokens ?? 0, out = u.outputTokens ?? 0, cr = u.cacheReadTokens ?? 0, cw = u.cacheWriteTokens ?? 0
@@ -470,6 +549,7 @@ extension AITokenLedgerService {
 
     // Native C SQLite3 Read-Only Scanner for OpenCode (paginated drain-all; advances mtime ONLY on clean SQLITE_DONE)
     func scanOpenCodeSQLiteLocked() -> Bool {
+        guard !ledgerRecoveryBlocked else { return false }
         let dbPath = "\(home)/.local/share/opencode/opencode.db"
         var st = Darwin.stat()
         guard Self.posixStat(dbPath, &st) == 0 else { return false }

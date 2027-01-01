@@ -83,7 +83,7 @@ extension PopoverView {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(L("已选 \(selectedApps.count) 个应用 · 共 \(PulseBarHygiene.fmtBytes(selectedBytes))", "\(selectedApps.count) selected · \(PulseBarHygiene.fmtBytes(selectedBytes))"))
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text(L("连同 \(selectedLeftovers) 项用户残留一并移入废纸篓，可随时还原", "Includes \(selectedLeftovers) leftover items — reversible in Trash"))
+                            Text(L("\(selectedLeftovers) 项可能的关联文件，可展开查看后自行选择", "\(selectedLeftovers) possible associated items; review before removing"))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                         }
@@ -98,10 +98,7 @@ extension PopoverView {
                         .buttonStyle(.plain)
 
                         Button {
-                            let batch = selectedApps
-                            selectedUninstallAppIDs.removeAll()
-                            expandedAppID = nil
-                            store.uninstallApps(batch, includeLeftovers: true)
+                            pendingUninstallApps = selectedApps
                         } label: {
                             Label(store.isMaintaining ? L("卸载中…", "Removing…") : L("一键卸载 (\(selectedApps.count))", "Uninstall (\(selectedApps.count))"), systemImage: "trash.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -150,6 +147,28 @@ extension PopoverView {
                     }
                 }
             }
+        }
+        .alert(L("确认卸载应用？", "Uninstall apps?"), isPresented: Binding(
+            get: { !pendingUninstallApps.isEmpty },
+            set: { if !$0 { pendingUninstallApps = [] } }
+        ), presenting: pendingUninstallApps.isEmpty ? nil : pendingUninstallApps) { apps in
+            Button(L("仅移除应用", "Remove apps only"), role: .destructive) {
+                selectedUninstallAppIDs.subtract(apps.map(\.id))
+                expandedAppID = nil
+                store.uninstallApps(apps, includeLeftovers: false)
+            }
+            if apps.contains(where: { !$0.leftovers.isEmpty }) {
+                Button(L("应用和关联文件一起移除", "Remove apps and associated files"), role: .destructive) {
+                    selectedUninstallAppIDs.subtract(apps.map(\.id))
+                    expandedAppID = nil
+                    store.uninstallApps(apps, includeLeftovers: true)
+                }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: { apps in
+            let names = apps.map { "\($0.name) (\($0.appPath))" }.joined(separator: "\n")
+            let count = apps.reduce(0) { $0 + $1.leftovers.count }
+            Text(L("将移除：\(names)\n发现 \(count) 项可能关联的文件；匹配不代表归属，其中可能包含设置或个人数据。请先展开查看。", "Remove: \(names)\nFound \(count) possibly associated items. A match does not prove ownership; these may contain settings or personal data. Review them first."))
         }
     }
 
@@ -208,8 +227,8 @@ extension PopoverView {
                     }
                     Text(
                         app.leftovers.isEmpty
-                            ? L("无用户残留", "No leftovers")
-                            : L("含 \(app.leftovers.count) 项残留 · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))", "\(app.leftovers.count) leftovers · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))")
+                            ? L("未发现匹配的关联文件", "No matching associated files found")
+                            : L("\(app.leftovers.count) 项可能关联 · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))", "\(app.leftovers.count) possible matches · \(PulseBarHygiene.fmtBytes(app.leftoverBytes))")
                     )
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -253,11 +272,11 @@ extension PopoverView {
                             .foregroundStyle(.blue)
                     }
                     if app.leftovers.isEmpty {
-                        Text(L("未发现用户目录残留文件", "No leftover user files found"))
+                        Text(L("未发现匹配的关联文件；其他位置可能仍有数据", "No matching files found; other locations may still contain data"))
                             .font(.system(size: 9.2))
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(app.leftovers.prefix(8)) { lf in
+                        ForEach(app.leftovers) { lf in
                             HStack(spacing: 5) {
                                 Text("[\(lf.kind)]")
                                     .font(.system(size: 8.8, weight: .medium))
@@ -272,18 +291,12 @@ extension PopoverView {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        if app.leftovers.count > 8 {
-                            Text(L("…以及另外 \(app.leftovers.count - 8) 项残留", "…and \(app.leftovers.count - 8) more leftovers"))
-                                .font(.system(size: 8.8))
-                                .foregroundStyle(.secondary)
-                        }
                     }
 
                     Button {
-                        store.uninstallApp(app, includeLeftovers: true)
-                        expandedAppID = nil
+                        pendingUninstallApps = [app]
                     } label: {
-                        Label(store.isMaintaining ? L("卸载中…", "Removing…") : L("移入废纸篓（应用 + \(app.leftovers.count) 项残留）", "Move to Trash (app + \(app.leftovers.count) leftovers)"), systemImage: "trash")
+                        Label(store.isMaintaining ? L("卸载中…", "Removing…") : L("卸载选项…", "Uninstall options…"), systemImage: "trash")
                             .font(.system(size: 10, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5.5)

@@ -192,11 +192,22 @@ enum PulseBarHygiene {
             addIfExists("\(cacheDir)/\(name)", kind: "legacy-ipc", scope: .self)
         }
 
-        // Only remove legacy JSON / mac-muse-exporter AFTER ledger.pbl exists and is non-empty
-        if isRegularNonEmptyFile("\(cacheDir)/ledger.pbl") {
-            addIfExists("\(home)/.cache/mac-muse-exporter", kind: "legacy-dir", scope: .self)
-            addIfExists("\(cacheDir)/state.json", kind: "legacy-json", scope: .self)
-            addIfExists("\(cacheDir)/state.json.bak", kind: "legacy-json", scope: .self)
+        // Only clean zero-byte legacy JSON AFTER ledger.pbl is verified to be a non-empty
+        // regular file (not symlink/FIFO/directory) that safely decodes as PBL3.
+        // Any non-empty legacy file (valid, corrupt, or non-UTF8) is retained conservatively.
+        if AITokenLedgerService.isValidMainBinaryLedger(path: "\(cacheDir)/ledger.pbl") {
+            // Conservative migration gate: only empty regular state.json/state.json.bak files are
+            // safe to clean; non-empty valid/corrupt legacy files are always retained.
+            for legacyPath in [
+                "\(cacheDir)/state.json",
+                "\(cacheDir)/state.json.bak"
+            ] where AITokenLedgerService.legacyLedgerFileStatus(path: legacyPath) == .safeToClean {
+                addIfExists(legacyPath, kind: "legacy-json", scope: .self)
+            }
+            // `~/.cache/mac-muse-exporter` is always retained as a whole (never proposed for automatic
+            // or one-click cleanup): it may contain non-JSON-only unique data (notes/history/etc.) that
+            // cannot be proven discardable by file extension or per-entry inspection, and partial
+            // deletion is never attempted.
         }
 
         // 3. Stale temp files in ~/Library/Caches/PulseBar/ (never touch ai-chrome-profile!)
@@ -524,12 +535,6 @@ enum PulseBarHygiene {
             mergeStderr: true
         )
         return code == 0
-    }
-
-    private static func isRegularNonEmptyFile(_ path: String) -> Bool {
-        var st = stat()
-        guard Darwin.lstat(path, &st) == 0 else { return false }
-        return (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0
     }
 
     static func directoryBytesBounded(

@@ -5,6 +5,35 @@ import IOKit.ps
 
 // MARK: - 100% Zero-Subprocess Darwin/XNU & IOKit Kernel Telemetry Engine (~0.25ms total)
 
+struct ProcessSamplingState {
+    var prevProcCPUNs: [ProcessIdentity: UInt64] = [:]
+    var pidNameCache: [ProcessIdentity: String] = [:]
+    var prevProcUptime: TimeInterval = 0
+
+    func cpuPct(for identity: ProcessIdentity, totalNs: UInt64, now: TimeInterval) -> Double {
+        guard prevProcUptime > 0 else { return 0 }
+        let dt = now - prevProcUptime
+        guard dt >= 0.08, let prevNs = prevProcCPUNs[identity], totalNs >= prevNs else { return 0 }
+        return Double(totalNs - prevNs) / (dt * 1_000_000_000.0) * 100.0
+    }
+
+    func cachedName(for identity: ProcessIdentity) -> String? {
+        pidNameCache[identity]
+    }
+
+    mutating func commit(cpuNs: [ProcessIdentity: UInt64], names: [ProcessIdentity: String], now: TimeInterval) {
+        prevProcCPUNs = cpuNs
+        pidNameCache = names
+        prevProcUptime = now
+    }
+
+    mutating func clear() {
+        prevProcCPUNs.removeAll(keepingCapacity: false)
+        pidNameCache.removeAll(keepingCapacity: false)
+        prevProcUptime = 0
+    }
+}
+
 final class MachMetricsService {
     struct MemorySample {
         let usedGB: Double
@@ -50,6 +79,32 @@ final class MachMetricsService {
         let topCPU: [ProcInfo]
         let topMem: [ProcInfo]
         let activeAgents: [String]
+        let unavailablePIDs: [Int32]
+        let unavailableStarts: [Int32: ProcessStart]
+        let identitySnapshotFailed: Bool
+        let unverifiableSystemCount: Int
+
+        var identityIncomplete: Bool {
+            identitySnapshotFailed || unverifiableSystemCount > 0
+        }
+
+        init(
+            topCPU: [ProcInfo],
+            topMem: [ProcInfo],
+            activeAgents: [String],
+            unavailablePIDs: [Int32],
+            unavailableStarts: [Int32: ProcessStart],
+            identitySnapshotFailed: Bool = false,
+            unverifiableSystemCount: Int = 0
+        ) {
+            self.topCPU = topCPU
+            self.topMem = topMem
+            self.activeAgents = activeAgents
+            self.unavailablePIDs = unavailablePIDs
+            self.unavailableStarts = unavailableStarts
+            self.identitySnapshotFailed = identitySnapshotFailed
+            self.unverifiableSystemCount = unverifiableSystemCount
+        }
     }
 
     // Declarative table of known AI coding agents (zero scattered string checks).
@@ -91,9 +146,9 @@ final class MachMetricsService {
     private var lastSoCTempAt: Date = .distantPast
     private var socTempMissCount = 0
 
-    private var prevProcCPUNs: [Int32: UInt64] = [:]
-    private var prevProcUptime: TimeInterval = 0
-    private var pidNameCache: [Int32: String] = [:]
+    private var procState = ProcessSamplingState()
+    private var processIDBuffer: [Int32] = []
+    private var processKinfoBuffer: [kinfo_proc] = []
 
     init() {
         self.deviceLabel = Self.resolveDeviceLabel()
@@ -103,9 +158,9 @@ final class MachMetricsService {
     }
 
     func trimIdleCaches() {
-        pidNameCache.removeAll(keepingCapacity: false)
-        prevProcCPUNs.removeAll(keepingCapacity: false)
-        prevProcUptime = 0
+        procState.clear()
+        processIDBuffer.removeAll(keepingCapacity: false)
+        processKinfoBuffer.removeAll(keepingCapacity: false)
     }
 
     // Zero-subprocess machine label: prefers real macOS Computer Name ("Peter的Mac Mini"),
@@ -608,26 +663,144 @@ final class MachMetricsService {
         return measured ?? cachedSoCTempC
     }
 
-    // Zero-subprocess Top CPU, Top Memory & Active AI Agent scanner via XNU `proc_listallpids` + `proc_pidinfo` + `proc_pid_rusage` (~0.2ms).
-    func sampleProcesses(limit: Int = 3) -> ProcessScanSample {
+    private static func fillProcessIDs(_ pids: inout [Int32]) -> Int {
         let countGuess = proc_listallpids(nil, 0)
-        guard countGuess > 0 else {
-            return ProcessScanSample(topCPU: [], topMem: [], activeAgents: [])
+        guard countGuess > 0 else { return 0 }
+        let needed = Int(countGuess) + 32
+        if pids.count < needed {
+            pids.append(contentsOf: repeatElement(0, count: needed - pids.count))
         }
-        var pids = [Int32](repeating: 0, count: Int(countGuess) + 32)
-        let byteSize = Int32(pids.count * MemoryLayout<Int32>.stride)
-        let actualBytes = proc_listallpids(&pids, byteSize)
-        guard actualBytes > 0 else {
-            return ProcessScanSample(topCPU: [], topMem: [], activeAgents: [])
+        for _ in 0..<3 {
+            let byteSize = Int32(pids.count * MemoryLayout<Int32>.stride)
+            let count = proc_listallpids(&pids, byteSize)
+            guard count > 0 else { return 0 }
+            if count < pids.count {
+                return Int(count)
+            }
+            pids.append(contentsOf: repeatElement(0, count: max(32, pids.count / 2)))
         }
-        let pidCount = min(pids.count, Int(actualBytes) / MemoryLayout<Int32>.stride)
+        return 0
+    }
+
+    static func listProcessIDs() -> [Int32] {
+        var buffer: [Int32] = []
+        let count = fillProcessIDs(&buffer)
+        return Array(buffer.prefix(count))
+    }
+
+    // One sysctl(KERN_PROC_ALL) snapshot (~0.15-0.18 ms for ~800 procs) yields wall-clock
+    // start times for every process (including other UIDs/root) via kinfo_proc.p_starttime.
+    // A defensive self-check against PROC_PIDTBSDINFO for our own PID rejects the snapshot
+    // (returns nil) if the SDK layout/ABI ever disagrees, forcing callers to fall back.
+    static func processStartSnapshot(reuse buffer: inout [kinfo_proc]) -> [Int32: ProcessStart]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        var size = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        guard stride > 0 else { return nil }
+        let margin = stride * 64
+        func ensureCapacity(bytes: Int) {
+            let capacity = max(1, (max(bytes, stride) + stride - 1) / stride)
+            if buffer.count < capacity {
+                buffer = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
+            }
+        }
+        ensureCapacity(bytes: size + margin)
+
+        func fetch() -> (rc: Int32, outSize: Int, err: Int32) {
+            var outSize = buffer.count * stride
+            let rc = buffer.withUnsafeMutableBytes { raw in
+                sysctl(&mib, UInt32(mib.count), raw.baseAddress, &outSize, nil, 0)
+            }
+            let e: Int32 = rc == 0 ? 0 : errno
+            return (rc, outSize, e)
+        }
+
+        var (rc, outSize, err) = fetch()
+        if rc != 0 && err == ENOMEM {
+            // Processes may have spawned between the size query and fetch; grow once using the
+            // kernel-refilled oldlen when available (plus generous margin) and retry exactly once.
+            var refreshed = 0
+            _ = sysctl(&mib, UInt32(mib.count), nil, &refreshed, nil, 0)
+            let required = max(refreshed, max(outSize, size))
+            let grown = max(required, buffer.count * stride * 2) + margin
+            ensureCapacity(bytes: grown)
+            (rc, outSize, err) = fetch()
+        }
+        guard rc == 0, outSize >= stride, outSize <= buffer.count * stride else { return nil }
+        let count = outSize / stride
+        var starts = Dictionary<Int32, ProcessStart>(minimumCapacity: count)
+        for i in 0..<count {
+            let kp = buffer[i]
+            let pid = kp.kp_proc.p_pid
+            if pid <= 0 { continue }
+            let tv = kp.kp_proc.p_un.__p_starttime
+            guard tv.tv_sec > 0, tv.tv_usec >= 0, tv.tv_usec < 1_000_000 else { continue }
+            starts[Int32(pid)] = ProcessStart(sec: UInt64(tv.tv_sec), usec: UInt64(tv.tv_usec))
+        }
+        // Defensive ABI/layout self-check: compare our own PID's snapshot start time with
+        // PROC_PIDTBSDINFO. If they disagree (or self is missing/unreadable), reject the whole
+        // snapshot so callers fall back to per-PID pbi reads instead of trusting bad data.
+        let selfPID = getpid()
+        guard let snapshotSelf = starts[selfPID],
+              let liveSelf = processStart(pid: selfPID),
+              snapshotSelf == liveSelf else { return nil }
+        return starts
+    }
+
+    static func processStartSnapshot() -> [Int32: ProcessStart]? {
+        var buffer: [kinfo_proc] = []
+        return processStartSnapshot(reuse: &buffer)
+    }
+
+    // Same-UID fallback: PROC_PIDTBSDINFO gives wall-clock sec+usec. Root/other UID reads fail
+    // with EPERM and return nil (callers fail closed rather than guessing).
+    static func processStart(pid: Int32) -> ProcessStart? {
+        guard pid > 1 else { return nil }
+        return PulseBarSystemOps.processStartTime(pid: pid)
+    }
+
+    static func probeStartIdentityRead(pid: Int32) -> (readOK: Bool, errno: Int32) {
+        var bsd = proc_bsdinfo()
+        let sz = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sz)
+        if ret == sz { return (true, 0) }
+        return (false, errno)
+    }
+
+    /// Called only when a PID's start time is missing. ESRCH means the PID exited between
+    /// proc_listallpids and the snapshot/read, so it is not an identity-verification gap.
+    /// EPERM/other read failures, or a PID that still exists without a usable start, count.
+    static func shouldCountUnverifiableMissingStart(
+        pid: Int32,
+        probe: (Int32) -> (readOK: Bool, errno: Int32) = { MachMetricsService.probeStartIdentityRead(pid: $0) }
+    ) -> Bool {
+        let result = probe(pid)
+        if result.readOK { return true }
+        return result.errno != ESRCH
+    }
+
+    // Zero-subprocess Top CPU, Top Memory & Active AI Agent scanner via XNU.
+    func sampleProcesses(limit: Int = 3) -> ProcessScanSample {
+        let pidCount = Self.fillProcessIDs(&processIDBuffer)
+        guard pidCount > 0 else {
+            // PID enumeration failed; do not present this empty list as complete identity coverage.
+            return ProcessScanSample(
+                topCPU: [], topMem: [], activeAgents: [], unavailablePIDs: [], unavailableStarts: [:],
+                identitySnapshotFailed: true, unverifiableSystemCount: 0
+            )
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
-        let dt = prevProcUptime > 0 ? (now - prevProcUptime) : 0
-        var nextCPUNs = Dictionary<Int32, UInt64>(minimumCapacity: pidCount)
-        var nextNames = Dictionary<Int32, String>(minimumCapacity: pidCount)
+        let starts = Self.processStartSnapshot(reuse: &processKinfoBuffer)
+        let identitySnapshotFailed = starts == nil
+        var nextCPUNs = Dictionary<ProcessIdentity, UInt64>(minimumCapacity: pidCount)
+        var nextNames = Dictionary<ProcessIdentity, String>(minimumCapacity: pidCount)
         var agentFound = [Bool](repeating: false, count: Self.knownAgents.count)
         var items: [ProcInfo] = []
+        var unavailablePIDs: [Int32] = []
+        var unavailableStarts: [Int32: ProcessStart] = [:]
+        var unverifiableSystemCount = 0
         items.reserveCapacity(pidCount)
 
         let tbNumer = UInt64(Self.timebaseInfo.numer)
@@ -637,23 +810,52 @@ final class MachMetricsService {
 
         let selfPID = getpid()
         for idx in 0..<pidCount {
-            let pid = pids[idx]
+            let pid = processIDBuffer[idx]
             if pid <= 0 || pid == selfPID { continue }
+            let start = starts?[pid] ?? Self.processStart(pid: pid)
+            // Make missing identity explicit even when the snapshot itself succeeded: these
+            // PIDs cannot enter baselines/name caches, cannot be ps-verified, and cannot be
+            // stopped, so the UI must not claim complete identity coverage. A PID that already
+            // exited (ESRCH) is not an identity gap and must not cause a false incomplete state.
+            if start == nil, Self.shouldCountUnverifiableMissingStart(pid: pid) {
+                unverifiableSystemCount += 1
+            }
 
-            var ti = proc_taskinfo()
-            guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize else { continue }
-
-            let totalTicks = ti.pti_total_user &+ ti.pti_total_system
+            let usage = Self.readProcessRusage(pid: pid)
+            let totalTicks: UInt64
+            let memMB: Double
+            let memoryIsRSS: Bool
+            if let usage, usage.ri_phys_footprint > 0 {
+                totalTicks = usage.ri_user_time &+ usage.ri_system_time
+                memMB = Double(usage.ri_phys_footprint) / (1024.0 * 1024.0)
+                memoryIsRSS = false
+            } else {
+                var ti = proc_taskinfo()
+                guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize else {
+                    if let start {
+                        unavailablePIDs.append(pid)
+                        unavailableStarts[pid] = start
+                    }
+                    continue
+                }
+                totalTicks = ti.pti_total_user &+ ti.pti_total_system
+                memMB = Double(ti.pti_resident_size) / (1024.0 * 1024.0)
+                memoryIsRSS = true
+            }
             let totalNs = (totalTicks / tbDenom) &* tbNumer &+ ((totalTicks % tbDenom) &* tbNumer) / tbDenom
-            nextCPUNs[pid] = totalNs
-
-            var cpuPct = 0.0
-            if dt >= 0.08, let prevNs = prevProcCPUNs[pid], totalNs >= prevNs {
-                cpuPct = Double(totalNs - prevNs) / (dt * 1_000_000_000.0) * 100.0
+            let identity = start.map { ProcessIdentity(pid: pid, start: $0) }
+            if let identity {
+                nextCPUNs[identity] = totalNs
+            }
+            let cpuPct: Double
+            if let identity {
+                cpuPct = procState.cpuPct(for: identity, totalNs: totalNs, now: now)
+            } else {
+                cpuPct = 0
             }
 
             let name: String
-            if let cached = pidNameCache[pid] {
+            if let identity, let cached = procState.cachedName(for: identity) {
                 name = cached
             } else {
                 let pathLen = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
@@ -664,23 +866,25 @@ final class MachMetricsService {
                     var bsd = proc_bsdinfo()
                     let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
                     if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize {
-                        let bName = withUnsafePointer(to: bsd.pbi_name) {
-                            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
-                        }
+                        let bName = Self.bsdProcessName(bsd)
                         if !bName.isEmpty {
                             name = bName
                         } else {
-                            name = withUnsafePointer(to: bsd.pbi_comm) {
-                                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
-                            }
+                            name = Self.bsdProcessComm(bsd)
                         }
                     } else {
+                        if let start {
+                            unavailablePIDs.append(pid)
+                            unavailableStarts[pid] = start
+                        }
                         continue
                     }
                 }
             }
             if name.isEmpty { continue }
-            nextNames[pid] = name
+            if let identity {
+                nextNames[identity] = name
+            }
 
             let low = name.lowercased()
             for (i, ag) in Self.knownAgents.enumerated() where !agentFound[i] {
@@ -689,13 +893,12 @@ final class MachMetricsService {
                 }
             }
 
-            let memMB = Self.processFootprintMB(pid: pid) ?? (Double(ti.pti_resident_size) / (1024.0 * 1024.0))
-            items.append(ProcInfo(pid: pid, name: name, cpuPct: cpuPct, memMB: memMB))
+            items.append(ProcInfo(pid: pid, name: name, cpuPct: cpuPct, memMB: memMB,
+                                  memoryIsRSS: memoryIsRSS,
+                                  startTimeSec: start?.sec, startTimeUsec: start?.usec))
         }
 
-        prevProcCPUNs = nextCPUNs
-        pidNameCache = nextNames
-        prevProcUptime = now
+        procState.commit(cpuNs: nextCPUNs, names: nextNames, now: now)
 
         var activeAgents: [String] = []
         for (i, ag) in Self.knownAgents.enumerated() where agentFound[i] {
@@ -715,7 +918,10 @@ final class MachMetricsService {
             }.prefix(limit)
         )
 
-        return ProcessScanSample(topCPU: topCPU, topMem: topMem, activeAgents: activeAgents)
+        return ProcessScanSample(topCPU: topCPU, topMem: topMem, activeAgents: activeAgents,
+                                 unavailablePIDs: unavailablePIDs, unavailableStarts: unavailableStarts,
+                                 identitySnapshotFailed: identitySnapshotFailed,
+                                 unverifiableSystemCount: unverifiableSystemCount)
     }
 
     // Re-anchors per-PID CPU nanosecond counters after window creation completes so opening UI burst is excluded.
@@ -723,16 +929,19 @@ final class MachMetricsService {
         _ = sampleProcesses(limit: 1)
     }
 
-    // Exact macOS Activity Monitor per-process "Memory" (ri_phys_footprint via proc_pid_rusage, ~0.002ms, zero subprocesses).
-    static func processFootprintMB(pid: Int32?) -> Double? {
-        guard let p = pid, p > 0 else { return nil }
+    private static func readProcessRusage(pid: Int32) -> rusage_info_v4? {
         var ri = rusage_info_v4()
         let kr = withUnsafeMutablePointer(to: &ri) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { ptr in
-                proc_pid_rusage(p, RUSAGE_INFO_V4, ptr)
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, ptr)
             }
         }
-        guard kr == 0, ri.ri_phys_footprint > 0 else { return nil }
+        return kr == 0 ? ri : nil
+    }
+
+    // macOS Activity Monitor per-process memory (ri_phys_footprint).
+    static func processFootprintMB(pid: Int32?) -> Double? {
+        guard let p = pid, p > 0, let ri = readProcessRusage(pid: p), ri.ri_phys_footprint > 0 else { return nil }
         return Double(ri.ri_phys_footprint) / (1024.0 * 1024.0)
     }
 
@@ -740,10 +949,22 @@ final class MachMetricsService {
 
     private static let protectedProcessNames: Set<String> = [
         "kernel_task", "launchd", "windowserver", "loginwindow", "dock", "finder",
-        "systemuiserver", "controlcenter", "pulsebar", "surge", "surge-Setapp",
+        "systemuiserver", "controlcenter", "pulsebar", "surge", "surge-setapp",
         "coreaudiod", "bluetoothd", "mds_stores", "sysmond", "configd", "trustd",
         "securityd", "opendirectoryd", "powerd", "notifyd", "cfprefsd", "orca", "antigravity"
     ]
+
+    static func bsdProcessName(_ bsd: proc_bsdinfo) -> String {
+        withUnsafePointer(to: bsd.pbi_name) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN) * 2) { String(cString: $0) }
+        }
+    }
+
+    static func bsdProcessComm(_ bsd: proc_bsdinfo) -> String {
+        withUnsafePointer(to: bsd.pbi_comm) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
+        }
+    }
 
     static func isProtectedProcess(pid: Int32?, name: String) -> Bool {
         guard let p = pid, p > 1 else { return true }
@@ -762,21 +983,93 @@ final class MachMetricsService {
         return String(cString: pathBuf)
     }
 
-    static func safeTerminateProcess(pid: Int32, expectedName: String) -> (ok: Bool, message: String) {
-        if isProtectedProcess(pid: pid, name: expectedName) {
+    /// Name verification source shared with the UI/legacy stop path: prefer the live
+    /// proc_pidpath basename; only fall back to bsd pbi_name/pbi_comm when proc_pidpath fails.
+    static func resolvedLiveProcessName(
+        pid: Int32,
+        pathProvider: (Int32) -> String? = { MachMetricsService.processPath(pid: $0) },
+        fallback: String
+    ) -> String {
+        if let fullPath = pathProvider(pid), !fullPath.isEmpty {
+            let base = (fullPath as NSString).lastPathComponent
+            if !base.isEmpty { return base }
+        }
+        return fallback
+    }
+
+    struct LiveProcessIdentity: Equatable {
+        let uid: uid_t
+        let start: ProcessStart
+        let name: String
+    }
+
+    enum ProcessProbeResult: Equatable {
+        case found(LiveProcessIdentity)
+        case exited
+        case unreadable
+    }
+
+    static func probeLiveProcessIdentity(pid: Int32) -> ProcessProbeResult {
+        var bsd = proc_bsdinfo()
+        let sz = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sz)
+        guard ret == sz else {
+            return errno == ESRCH ? .exited : .unreadable
+        }
+        let start = ProcessStart(sec: bsd.pbi_start_tvsec, usec: bsd.pbi_start_tvusec)
+        guard start.sec > 0 else { return .unreadable }
+        let bName = bsdProcessName(bsd)
+        let fallbackName = bName.isEmpty ? bsdProcessComm(bsd) : bName
+        let name = resolvedLiveProcessName(pid: pid, fallback: fallbackName)
+        return .found(LiveProcessIdentity(uid: bsd.pbi_uid, start: start, name: name))
+    }
+
+    /// Fail-closed process stop. Identity (uid + wall-clock start sec/usec + name) is probed
+    /// once immediately before a single SIGTERM; any missing, unreadable or mismatched field
+    /// refuses to signal. Both sec AND usec are required (usec == 0 is a valid value; nil is
+    /// an incomplete identity and must fail closed without signaling). Probe/kill closures are
+    /// injectable for deterministic tests.
+    static func safeTerminateProcess(
+        pid: Int32,
+        expectedName: String,
+        expectedStartTimeSec: UInt64,
+        expectedStartTimeUsec: UInt64? = nil,
+        probe: (Int32) -> ProcessProbeResult = { MachMetricsService.probeLiveProcessIdentity(pid: $0) },
+        kill: (Int32, Int32) -> Int32 = { Darwin.kill($0, $1) }
+    ) -> (ok: Bool, message: String) {
+        guard pid > 1, pid != getpid() else {
             return (false, "受保护进程，已拦截")
         }
-        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        var liveName = ""
-        if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
-            liveName = (String(cString: pathBuf) as NSString).lastPathComponent
+        guard expectedStartTimeSec > 0, let expectedUsec = expectedStartTimeUsec else {
+            return (false, "无法验证进程身份，请刷新后再试")
         }
-        if !liveName.isEmpty && liveName != expectedName {
-            return (false, "进程 PID 已变化，请刷新后再试")
+        if protectedProcessNames.contains(expectedName.lowercased()) {
+            return (false, "受保护进程，已拦截")
         }
-        if Darwin.kill(pid, SIGTERM) == 0 {
-            return (true, "已停止 \(expectedName)")
+        switch probe(pid) {
+        case .exited:
+            return (false, "\(expectedName) 已退出")
+        case .unreadable:
+            return (false, "无法验证进程身份，已取消停止")
+        case .found(let live):
+            guard live.uid == getuid() else {
+                return (false, "受保护进程，已拦截")
+            }
+            guard live.start.sec == expectedStartTimeSec, live.start.usec == expectedUsec else {
+                return (false, "进程 PID 已变化，请刷新后再试")
+            }
+            guard !live.name.isEmpty else {
+                return (false, "无法验证进程身份，已取消停止")
+            }
+            guard live.name == expectedName else {
+                return (false, "进程 PID 已变化，请刷新后再试")
+            }
+            let rc = kill(pid, SIGTERM)
+            if rc == 0 {
+                return (true, "已停止 \(expectedName)")
+            }
+            let err = errno
+            return (false, err == ESRCH ? "\(expectedName) 已退出" : "无法停止 \(expectedName)")
         }
-        return (false, errno == ESRCH ? "\(expectedName) 已退出" : "无法停止 \(expectedName)")
     }
 }

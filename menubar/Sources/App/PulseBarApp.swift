@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Darwin
 import Observation
 import ServiceManagement
 import Carbon
@@ -349,7 +350,12 @@ enum PulseBarEntry {
 
     static func main() {
         // 1. Zero-AppKit Headless CLI (`pulsebar status | doctor | ai | purge | ...`) in ~6ms!
-        if HeadlessCLI.runIfRequested(args: CommandLine.arguments) {
+        if let exitCode = HeadlessCLI.runIfRequested(args: CommandLine.arguments) {
+            if exitCode != 0 {
+                fflush(stdout)
+                fflush(stderr)
+                exit(exitCode)
+            }
             return
         }
         let app = NSApplication.shared

@@ -10,6 +10,11 @@ struct LiveSnapshot: Codable {
     let todayByModel: [ModelUsageItem]?
     let costToday: CostTodayDTO
     let alerts: [AlertItem]?
+
+    func hasSameContent(as other: LiveSnapshot) -> Bool {
+        schemaVersion == other.schemaVersion && today == other.today
+            && todayByModel == other.todayByModel && costToday == other.costToday && alerts == other.alerts
+    }
 }
 
 struct SummarySnapshot: Codable {
@@ -26,13 +31,34 @@ struct SummarySnapshot: Codable {
     let last7Days: [DaySummary]?
     let last30Days: [DaySummary]?
     let providerHealth: [ProviderHealthItem]?
+
+    func hasSameContent(as other: SummarySnapshot) -> Bool {
+        schemaVersion == other.schemaVersion && quotas == other.quotas
+            && network?.surgeRunning == other.network?.surgeRunning
+            && network?.aiExitTZ == other.network?.aiExitTZ
+            && cost == other.cost && alerts == other.alerts
+            && grandTotal == other.grandTotal && today == other.today
+            && todayByModel == other.todayByModel && allByModel == other.allByModel
+            && last7Days == other.last7Days && last30Days == other.last30Days
+            && providerHealth == other.providerHealth
+    }
 }
 
-struct ProviderHealthItem: Codable {
+struct ProviderHealthItem: Codable, Equatable {
     let provider: String
     let status: String
     let eventsToday: Int64
     let eventsTotal: Int64
+}
+
+struct ProcessStart: Hashable, Codable {
+    let sec: UInt64
+    let usec: UInt64
+}
+
+struct ProcessIdentity: Hashable {
+    let pid: Int32
+    let start: ProcessStart
 }
 
 struct ProcInfo: Codable, Identifiable {
@@ -41,9 +67,23 @@ struct ProcInfo: Codable, Identifiable {
     let name: String
     let cpuPct: Double
     let memMB: Double
+    var systemSample: Bool? = nil
+    var memoryIsRSS: Bool? = nil
+    var startTimeSec: UInt64? = nil
+    var startTimeUsec: UInt64? = nil
+
+    // A stop requires both wall-clock start fields; usec == 0 is a valid value, nil is not.
+    var hasCompleteStartIdentity: Bool {
+        guard let sec = startTimeSec, sec > 0, startTimeUsec != nil else { return false }
+        return true
+    }
 }
 
-struct TokenBucket: Codable {
+enum SystemProcessStatus: Equatable {
+    case localOnly, loading, sampled, failed, identityUnavailable
+}
+
+struct TokenBucket: Codable, Equatable {
     var input: Int64 = 0
     var output: Int64 = 0
     var reasoningOutput: Int64? = nil
@@ -102,7 +142,7 @@ struct BalanceDayStat: Codable {
     }
 }
 
-struct DaySummary: Codable, Identifiable {
+struct DaySummary: Codable, Identifiable, Equatable {
     var id: String { date }
     let date: String
     var total: TokenBucket
@@ -113,12 +153,12 @@ struct DaySummary: Codable, Identifiable {
     }
 }
 
-struct CostTodayDTO: Codable {
+struct CostTodayDTO: Codable, Equatable {
     let todayUSD: Double
     let todayCacheSavedUSD: Double
 }
 
-struct CostSummary: Codable {
+struct CostSummary: Codable, Equatable {
     let todayUSD: Double
     let todayCacheSavedUSD: Double
     let last30dUSD: Double
@@ -127,7 +167,7 @@ struct CostSummary: Codable {
     let grandCacheSavedUSD: Double
 }
 
-struct ModelUsageItem: Codable, Identifiable {
+struct ModelUsageItem: Codable, Identifiable, Equatable {
     var id: String { "\(tool):\(model)" }
     let tool: String
     let model: String
@@ -142,14 +182,14 @@ struct ModelUsageItem: Codable, Identifiable {
     var totalTokens: Int64 { input + output + cacheRead }
 }
 
-struct AlertItem: Codable, Identifiable {
+struct AlertItem: Codable, Identifiable, Equatable {
     var id: String { "\(category):\(message)" }
     let level: String
     let category: String
     let message: String
 }
 
-struct QuotaInfo: Codable, Identifiable {
+struct QuotaInfo: Codable, Identifiable, Equatable {
     var id: String { "\(provider):\(account)" }
     let provider: String
     let account: String
@@ -168,7 +208,7 @@ struct QuotaInfo: Codable, Identifiable {
     var spent7dCNY: Double? = nil
 }
 
-struct EgressTZInfo: Codable {
+struct EgressTZInfo: Codable, Equatable {
     let node: String?
     let country: String?
     let city: String?

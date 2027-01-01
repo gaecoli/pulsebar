@@ -261,10 +261,10 @@ extension MonitorStore {
         guard !isMaintaining, !targets.isEmpty else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen
-        let targetBIDs = Set(targets.map(\.bundleID))
+        let targetPaths = Set(targets.map { URL(fileURLWithPath: $0.appPath).standardizedFileURL.path })
         let running = NSWorkspace.shared.runningApplications.filter {
-            guard let bid = $0.bundleIdentifier else { return false }
-            return targetBIDs.contains(bid)
+            guard let path = $0.bundleURL?.standardizedFileURL.path else { return false }
+            return targetPaths.contains(path)
         }
         if !running.isEmpty {
             let label = targets.count == 1 ? targets[0].name : L("\(running.count) 个运行中的应用", "\(running.count) running apps")
@@ -279,14 +279,17 @@ extension MonitorStore {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
             }
-            let batch = PulseBarUninstaller.uninstallBatch(apps: targets, includeLeftovers: includeLeftovers)
             let runningBIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let blocked = targets.filter { runningBIDs.contains($0.bundleID) }
+            let ready = targets.filter { !runningBIDs.contains($0.bundleID) }
+            let batch = ready.isEmpty ? (okCount: 0, reclaimedBytes: Int64(0), message: "") : PulseBarUninstaller.uninstallBatch(apps: ready, includeLeftovers: includeLeftovers)
+            let message = blocked.isEmpty ? batch.message : [batch.message, L("仍在运行，未卸载：\(blocked.map(\.name).joined(separator: "、"))", "Still running; not removed: \(blocked.map(\.name).joined(separator: ", "))")].filter { !$0.isEmpty }.joined(separator: "；")
             let updated = PulseBarUninstaller.listInstalledApps(runningBundleIDs: runningBIDs)
             DispatchQueue.main.async {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.installedAppsForUninstall = updated
-                self.showToast(batch.message)
+                self.showToast(message)
             }
         }
     }
@@ -355,6 +358,11 @@ extension MonitorStore {
     }
 
     func copyAIUsageMarkdown() {
+        guard !ledger.ledgerRecoveryBlocked else {
+            showToast(ledger.ledgerUnavailabilityError
+                      ?? L("账本恢复受阻，已取消复制", "Ledger recovery blocked; copy cancelled"))
+            return
+        }
         let md = ledger.exportUsageMarkdown()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
@@ -449,6 +457,11 @@ extension MonitorStore {
     }
 
     func exportAIUsageCSV() {
+        guard !ledger.ledgerRecoveryBlocked else {
+            showToast(ledger.ledgerUnavailabilityError
+                      ?? L("账本恢复受阻，已取消导出", "Ledger recovery blocked; export cancelled"))
+            return
+        }
         let csv = ledger.exportUsageCSV()
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "pulsebar-ai-usage.csv"

@@ -17,8 +17,10 @@ test:
 		menubar/Sources/Services/SelfCheckService.swift \
 		menubar/Sources/Services/SystemMaintenanceService.swift \
 		menubar/Sources/Services/DiskAnalyzerService.swift \
+		menubar/Sources/Services/AppUninstallerService.swift \
 		menubar/Sources/Services/EgressGeoService.swift \
 		menubar/Sources/Services/MachMetricsService.swift \
+		menubar/Sources/Services/SystemProcessSampler.swift \
 		menubar/Sources/Services/PrivacyMonitorService.swift \
 		menubar/Sources/Services/AITokenLedgerService.swift \
 		menubar/Sources/Services/AITokenLedgerService+Scanner.swift \

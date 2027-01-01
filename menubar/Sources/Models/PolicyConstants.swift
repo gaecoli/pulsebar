@@ -183,3 +183,148 @@ enum PulseBarPolicy {
         }
     }
 }
+
+// MARK: - Cross-Process AI Ledger Recovery Cache State (Host <-> UI Worker via UserDefaults)
+
+/// Shared defaults keys written by the UI Worker and read by the pure-AppKit Host.
+enum PulseBarAICacheKeys {
+    static let cachedTodayUSD = "PulseBarCachedAITodayUSD"
+    static let recoveryBlocked = "PulseBarLedgerRecoveryBlocked"
+    static let cachedTodayUSDValid = "PulseBarCachedAITodayUSDValid"
+}
+
+/// Resolved presentation state for the menu bar AI$ metric.
+enum MenubarAIValue: Equatable {
+    case blocked
+    case unavailable
+    case value(Double)
+
+    /// Resolution matrix:
+    /// - blocked always wins, even when stale valid/USD values are present.
+    /// - only an explicitly valid cache with a present, finite, non-negative USD key yields `.value`.
+    /// - missing flags/keys (fresh install, legacy USD-only cache, post-blocked invalid) yield `.unavailable`.
+    static func resolve(blocked: Bool, valid: Bool, hasUSDKey: Bool, usd: Double) -> MenubarAIValue {
+        if blocked { return .blocked }
+        guard valid, hasUSDKey, usd.isFinite, usd >= 0 else { return .unavailable }
+        return .value(usd)
+    }
+
+    /// Menu bar value text. Blocked and never-published states are deliberately non-numeric placeholders.
+    var menuBarText: String {
+        switch self {
+        case .blocked:
+            return "N/A"
+        case .unavailable:
+            return "--"
+        case .value(let usd):
+            return String(format: "$%.2f", usd)
+        }
+    }
+
+    /// Stable signature component used to invalidate the Host menu bar cache on any state/value change.
+    var signature: String {
+        switch self {
+        case .blocked:
+            return "blocked"
+        case .unavailable:
+            return "unavailable"
+        case .value(let usd):
+            return "value:\(usd)"
+        }
+    }
+}
+
+enum MenubarAITooltip {
+    static let blockedHintZH = "账本恢复受阻，AI 预算已暂停显示"
+    static let blockedHintEN = "Ledger recovery blocked; AI budget display paused"
+
+    /// Appends the localized blocked explanation while leaving non-blocked tooltips untouched.
+    static func appendingBlockedHint(to base: String, state: MenubarAIValue, isChinese: Bool) -> String {
+        guard state == .blocked else { return base }
+        let hint = isChinese ? blockedHintZH : blockedHintEN
+        return base.isEmpty ? hint : "\(base) · \(hint)"
+    }
+}
+
+/// Snapshot of the cross-process cache keys as observed by the Host.
+struct PulseBarAICacheState: Equatable {
+    let blocked: Bool
+    let valid: Bool
+    let hasUSDKey: Bool
+    let usd: Double
+
+    static func read(from defaults: UserDefaults) -> PulseBarAICacheState {
+        PulseBarAICacheState(
+            blocked: defaults.bool(forKey: PulseBarAICacheKeys.recoveryBlocked),
+            valid: defaults.bool(forKey: PulseBarAICacheKeys.cachedTodayUSDValid),
+            hasUSDKey: defaults.object(forKey: PulseBarAICacheKeys.cachedTodayUSD) != nil,
+            usd: defaults.double(forKey: PulseBarAICacheKeys.cachedTodayUSD)
+        )
+    }
+
+    var menubarValue: MenubarAIValue {
+        MenubarAIValue.resolve(blocked: blocked, valid: valid, hasUSDKey: hasUSDKey, usd: usd)
+    }
+}
+
+/// Pure publish decision for one ledger snapshot; the UI Worker applies it to UserDefaults and store state.
+struct LedgerCachePublishDecision: Equatable {
+    let shouldWriteUSD: Bool
+    let usdToWrite: Double?
+    let writeBlocked: Bool
+    let writeValid: Bool
+    let shouldPublishStore: Bool
+    let suppressAlerts: Bool
+
+    static func forSnapshot(blocked: Bool, usd: Double) -> LedgerCachePublishDecision {
+        if blocked {
+            return LedgerCachePublishDecision(
+                shouldWriteUSD: false,
+                usdToWrite: nil,
+                writeBlocked: true,
+                writeValid: false,
+                shouldPublishStore: false,
+                suppressAlerts: true
+            )
+        }
+        // A real zero USD is valid; negative/non-finite values are defensive-only and normalized to zero.
+        let sanitizedUSD = (usd.isFinite && usd >= 0) ? usd : 0
+        return LedgerCachePublishDecision(
+            shouldWriteUSD: true,
+            usdToWrite: sanitizedUSD,
+            writeBlocked: false,
+            writeValid: true,
+            shouldPublishStore: true,
+            suppressAlerts: false
+        )
+    }
+
+    /// Same-content early return is only safe when the previous published cache was already unblocked+valid.
+    static func shouldSkipUnchangedPublish(
+        forceQuotasAndGeo: Bool,
+        hasSameContent: Bool,
+        priorBlocked: Bool,
+        priorValid: Bool
+    ) -> Bool {
+        guard !forceQuotasAndGeo, hasSameContent else { return false }
+        return !priorBlocked && priorValid
+    }
+}
+
+enum PulseBarAICacheWriter {
+    /// Applies a decision in an ordering that never lets the Host observe a half-transition as valid:
+    /// blocked marks blocked=true before valid=false and never touches the old USD value;
+    /// unblocked writes USD, then valid=true, then blocked=false.
+    static func apply(_ decision: LedgerCachePublishDecision, to defaults: UserDefaults) {
+        if decision.shouldWriteUSD, let usd = decision.usdToWrite {
+            defaults.set(usd, forKey: PulseBarAICacheKeys.cachedTodayUSD)
+        }
+        if decision.writeBlocked {
+            defaults.set(true, forKey: PulseBarAICacheKeys.recoveryBlocked)
+            defaults.set(decision.writeValid, forKey: PulseBarAICacheKeys.cachedTodayUSDValid)
+        } else {
+            defaults.set(decision.writeValid, forKey: PulseBarAICacheKeys.cachedTodayUSDValid)
+            defaults.set(false, forKey: PulseBarAICacheKeys.recoveryBlocked)
+        }
+    }
+}
