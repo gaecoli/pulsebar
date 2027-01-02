@@ -78,6 +78,7 @@ enum AIProjectAttributionService {
     private static let needleToken: [UInt8] = Array("token".utf8)
     private static let needleUsage: [UInt8] = Array("usage".utf8)
     private static let needleSessionMeta: [UInt8] = Array("session_meta".utf8)
+    private static let pathRegex = try? NSRegularExpression(pattern: #"/Users/[^\s"'`\\;:,)\]}]+"#)
 
     @inline(__always)
     private static func containsNeedle(_ ptr: UnsafeRawPointer, _ len: Int, _ needle: [UInt8]) -> Bool {
@@ -581,7 +582,6 @@ enum AIProjectAttributionService {
 
         let fm = FileManager.default
         let dec = JSONDecoder()
-        let pathRegex = try? NSRegularExpression(pattern: #"/Users/[^\s"'`\\;:,)\]}]+"#)
 
         let comps = path.split(separator: "/").map(String.init)
         let convID: String
@@ -964,7 +964,7 @@ enum AIProjectAttributionService {
         sqlite3_busy_timeout(db, 300)
 
         let sql = """
-        SELECT m.session_id, m.time_created, m.data, p.worktree, p.name
+        SELECT m.session_id, m.time_created, m.data, COALESCE(NULLIF(p.worktree, ''), s.directory), p.name
         FROM session_message m
         LEFT JOIN session_v2 s ON m.session_id = s.id
         LEFT JOIN project p ON s.project_id = p.id

@@ -585,6 +585,9 @@ private struct AITrendChartCard: View {
             }
             .transaction { $0.animation = nil }
         }
+        .onChange(of: range) { _, _ in
+            hoveredIdx = nil
+        }
     }
 }
 

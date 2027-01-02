@@ -91,7 +91,7 @@ final class MonitorStore {
     private var aiProjectCache: [TokenRange: (ts: Date, items: [AIProjectUsage])] = [:]
 
     func refreshAIProjectUsage(range: TokenRange, force: Bool = false) {
-        if !force, let cached = aiProjectCache[range], Date().timeIntervalSince(cached.ts) < 30 {
+        if !force, let cached = aiProjectCache[range], Date().timeIntervalSince(cached.ts) < 3 {
             aiProjectUsages = cached.items
             aiProjectUsagesRange = range
             isScanningAIProjects = false

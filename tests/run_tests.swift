@@ -295,6 +295,70 @@ enum PulseBarTestRunner {
         }
         expect(!partialMove.ok && partialMove.trashedCount == 1 && partialMove.failedPaths == [cacheDir.path] && fm.fileExists(atPath: cacheDir.path), "Partial leftover failure is reported without deleting other data")
 
+        // Privileged Trash fallback tests (native admin authorization when FileManager.trashItem hits EACCES/NSFileWriteNoPermissionError)
+        try? fm.moveItem(atPath: movedApp.path, toPath: fakeApp.path)
+        var privPrompts = 0
+        var privReceivedPaths: [String] = []
+        let privCancelled = PulseBarUninstaller.uninstallForTesting(
+            app: safeApp,
+            includeLeftovers: true,
+            home: fakeHome.path,
+            move: { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError) },
+            privilegedMove: { paths in
+                privPrompts += 1
+                privReceivedPaths = paths
+                return .userCancelled
+            }
+        )
+        expect(!privCancelled.ok && privPrompts == 1 && privReceivedPaths == [fakeApp.path] && privCancelled.message.contains("取消管理员授权") && fm.fileExists(atPath: cacheDir.path),
+               "Admin cancel stops cleanly without touching leftovers")
+
+        var privSuccessPrompts = 0
+        let privSucceeded = PulseBarUninstaller.uninstallForTesting(
+            app: safeApp,
+            includeLeftovers: true,
+            home: fakeHome.path,
+            move: { path in
+                if path == fakeApp.path {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+                }
+                try fm.removeItem(atPath: path)
+            },
+            privilegedMove: { paths in
+                privSuccessPrompts += 1
+                for p in paths { try? fm.moveItem(atPath: p, toPath: movedApp.path) }
+                return .succeeded
+            }
+        )
+        expect(privSucceeded.ok && privSuccessPrompts == 1 && privSucceeded.trashedCount == 2 && !fm.fileExists(atPath: fakeApp.path) && !fm.fileExists(atPath: cacheDir.path),
+               "Permission-blocked app escalates cleanly via admin prompt and then removes user leftovers")
+
+        // Batch uninstall of 2 permission-blocked apps triggers only ONE admin prompt
+        let fakeApp2 = fakeHome.appendingPathComponent("Applications/Second.app")
+        try? fm.moveItem(atPath: movedApp.path, toPath: fakeApp.path)
+        try? fm.createDirectory(at: fakeApp2.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try? "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.second</string></dict></plist>".write(
+            to: fakeApp2.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8
+        )
+        let safeApp2 = PulseBarUninstaller.InstalledApp(id: fakeApp2.path, name: "Second", bundleID: "com.example.second", version: "1.0", appPath: fakeApp2.path, appBytes: 128, appTruncated: false, leftovers: [], isRunning: false, isRemovable: true)
+        let safeAppNoLeft = PulseBarUninstaller.InstalledApp(id: safeApp.id, name: safeApp.name, bundleID: safeApp.bundleID, version: safeApp.version, appPath: safeApp.appPath, appBytes: safeApp.appBytes, appTruncated: false, leftovers: [], isRunning: false, isRemovable: true)
+        var batchPrompts = 0
+        var batchPaths: [String] = []
+        let batchRes = PulseBarUninstaller.uninstallBatchForTesting(
+            apps: [safeAppNoLeft, safeApp2],
+            includeLeftovers: false,
+            home: fakeHome.path,
+            move: { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError) },
+            privilegedMove: { paths in
+                batchPrompts += 1
+                batchPaths = paths
+                for p in paths { try? fm.removeItem(atPath: p) }
+                return .succeeded
+            }
+        )
+        expect(batchRes.okCount == 2 && batchPrompts == 1 && batchPaths.count == 2,
+               "Batch uninstall of multiple root-owned apps prompts for admin password only once")
+
         let day = DaySummary(date: "2027-01-01", total: TokenBucket(), cacheHitRatePct: 0)
         func summary(quota: Double, country: String, checkedAt: String) -> SummarySnapshot {
             let q = QuotaInfo(provider: "test", account: "user", status: "active", fiveHourUsed: quota)
