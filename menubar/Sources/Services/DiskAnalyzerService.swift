@@ -3,7 +3,7 @@ import Darwin
 import CryptoKit
 
 // MARK: - Ultra-Fast Pure-POSIX Disk Space Analyzer (Mole `live_scan` Inspired, Zero TCC Popups, Zero Sensitive Data)
-// - Phase 0 (<0.5ms): Instant shallow listing via POSIX opendir/readdir so UI switches with ZERO perceived latency.
+// - Phase 0: Shallow listing via POSIX opendir/readdir so the UI can show children before recursive sizing.
 // - Phase 1: Multi-core POSIX opendir/readdir + fstatat (zero Foundation String/FileManager allocations in hot loop)
 //   using real allocated disk blocks (st_blocks * 512, matching `du` & Mole) with hardlink inode deduplication.
 // - Never follows symlinks, skips macOS TCC-protected sensitive directories, Trash-first reversible cleanup.
@@ -203,12 +203,12 @@ enum PulseBarDiskAnalyzer {
         ].map { ($0 as NSString).standardizingPath })
     }
 
-    /// Phase 0 (<0.5ms): Instantly lists direct children via POSIX readdir + fstatat (zero deep traversal).
-    /// Allows the UI to switch directories at 120fps immediately while sizes stream in.
+    /// Phase 0: Lists direct children via POSIX readdir and fstatat without recursive traversal.
     static func quickListDirectory(
         _ path: String,
         home: String = NSHomeDirectory(),
-        limit: Int = 20
+        limit: Int = 20,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> DirectoryReport {
         let stdRoot = (path as NSString).standardizingPath
         let protected = protectedRoots(home: home)
@@ -227,6 +227,9 @@ enum PulseBarDiskAnalyzer {
         var total: Int64 = 0
 
         while let ent = Darwin.readdir(dirp) {
+            if isCancelled?() == true {
+                return DirectoryReport(rootPath: stdRoot, totalBytes: 0, entries: [], elapsedMs: 0, isFinal: false)
+            }
             let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
                 ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
             }

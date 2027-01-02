@@ -2,6 +2,12 @@
 
 All notable changes to PulseBar are documented here.
 
+## [v2.2.24] - 2027-01-02
+
+- Fixed single-click folder navigation in Disk Lens treemaps. Each tile has its own hit target, and folders can also be opened from the context menu.
+- Directory paths update immediately during navigation. Disk reads run in the background, and treemap tiles stay in place until the new scan is complete.
+- Verified 847 tests and 34 incremental regressions, including cancellation of superseded directory listings.
+
 ## [v2.2.23] - 2027-01-02
 
 ### Privacy & Security

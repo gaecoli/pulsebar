@@ -173,7 +173,7 @@ enum ChromeShieldService {
         let place = placeParts.isEmpty ? tz : placeParts.joined(separator: " · ")
         let appVer = version
             ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
-            ?? "2.2.23"
+            ?? "2.2.24"
 
         let resp: [String: Any] = [
             "ok": true,

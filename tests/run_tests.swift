@@ -340,6 +340,8 @@ enum PulseBarTestRunner {
         try? fm.createSymbolicLink(atPath: symPath, withDestinationPath: "/etc")
         let quick = PulseBarDiskAnalyzer.quickListDirectory(tmpDir.path)
         expect(!quick.entries.contains(where: { $0.path == symPath }), "POSIX analyzer skips symlinks")
+        let cancelledQuick = PulseBarDiskAnalyzer.quickListDirectory(tmpDir.path, isCancelled: { true })
+        expect(!cancelledQuick.isFinal && cancelledQuick.entries.isEmpty, "Superseded shallow disk scan publishes no entries")
         let large = PulseBarDiskAnalyzer.scanTopLargeFiles(root: tmpDir.path, minBytes: 1024)
         expect(large.isEmpty, "Large file scan returns empty for symlink-only dir")
         let cancelled = PulseBarDiskAnalyzer.scanDirectory(tmpDir.path, home: tmpDir.path, isCancelled: { true })

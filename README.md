@@ -57,7 +57,7 @@ brew install --cask gaecoli/tap/pulsebar
 |---|---|
 | **Overview** | Real-time CPU (click for P/E cores & GPU), memory (`Active / Wired / Compressed / Swap`), disk, network (`LAN` / `WAN` IP + speed), SoC temp, battery, and Top 6 processes with one-click plain-language explanations. |
 | **AI Usage & Quotas** | Local incremental binary ledger (`0600`), 7d/30d Token & `$` trend charts, per-model & per-project attribution, calm Linear/Apple quota bars with 44 official icons, reset countdowns, DeepSeek balance, and CSV/Markdown export. |
-| **Disk Lens & Cleaner** | Pure POSIX (`AT_SYMLINK_NOFOLLOW`) directory scanner with interactive Treemap & Bar chart, Top 20 large files, 3-stage SHA-256 duplicate finder, safe cache cleaner (dry-run preview), and project build artifact purge. |
+| **Disk Lens & Cleaner** | Click a folder tile to drill down. Background POSIX scans keep navigation responsive. Also includes a bar chart, large files, duplicate detection, cache cleanup with preview, and build artifact purge. |
 | **Smart Uninstaller** | Multi-core parallel scan of apps and associated user data; reversible Trash removal with native macOS SecurityAgent admin authorization for root-owned `/Applications/*.app` bundles (no `rm -rf`). |
 | **Startup, Ports & Doctor** | Reversible `LaunchAgents` toggles, on-demand **Listening Ports & LAN Exposure Audit** (flags `0.0.0.0` / `*` LAN-exposed services vs `127.0.0.1` loopback, confirmed `SIGTERM`), Chrome Privacy Shield status, and a 9-point local system doctor running in **`~6.8 ms`**. |
 | **Chrome Privacy Shield** | Bundled MV3 extension (`chrome-ext/`) that blocks external websites from scanning `localhost` / `127.0.0.1` / `[::1]` / RFC1918 LAN ports, prevents WebRTC local IP leaks, and syncs via **zero-open-port Chrome Native Messaging** (no localhost HTTP port, zero `<html>` DOM attributes). |
@@ -103,7 +103,7 @@ Or build from source (macOS 14+ & Xcode CLI tools):
 
 ```bash
 git clone https://github.com/gaecoli/pulsebar.git && cd pulsebar
-make test              # 846 isolated regression tests + 34 incremental checks
+make test              # isolated regression suite
 make install-menubar   # builds & installs /Applications/PulseBar.app
 ```
 
@@ -138,7 +138,6 @@ Measured on Apple Silicon (macOS 14+, Release `-O -whole-module-optimization`, `
 | Sync telemetry tick (CPU + Mem + Net + Load + Idle) | **P50 `0.486 ms` · P99 `0.504 ms`** (`0/100 >5ms`) |
 | `pulsebar purge --dry-run` / `pulsebar doctor` (CLI cold) | **`3.9 ms`** / **`6.8 ms`** |
 | App bundle (`arm64` / `universal`) | **`5.6 MB`** / **`9.6 MB`** (incl. 88 Retina AI icons; `4.9 MB` ZIP) |
-| Automated regressions (`make test`) | **`846 passed, 0 failed`** + **`34/34`** incremental |
 
 ---
 

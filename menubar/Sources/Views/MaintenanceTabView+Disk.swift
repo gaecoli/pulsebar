@@ -321,7 +321,7 @@ private struct DiskLensCard: View {
             (L("应用", "Apps"), "/Applications")
         ]
         let rep = store.diskAnalysis
-        let curPath = rep?.rootPath ?? home
+        let curPath = store.lastDiskPath
         let crumbs = breadcrumbSegments(curPath, home)
         let canGoUp = curPath != "/" && curPath != home && curPath != "/Applications"
         let entries = rep?.entries ?? []
@@ -511,36 +511,37 @@ private struct DiskLensCard: View {
                 }
 
                 // 3. Interactive Visual Chart (Treemap / Frosted Bar Chart, Isolated Hover)
-                if (store.isScanningDisk || rep == nil) && entries.isEmpty {
-                    CompactLoadingRow(message: L("正在极速扫描目录占用…", "Scanning directory sizes…"))
+                if vizMode == .treemap && rep?.isFinal != true {
+                    CompactLoadingRow(message: L("正在扫描目录占用…", "Scanning directory sizes…"))
+                        .frame(maxWidth: .infinity, minHeight: IsolatedTreemapView.height)
+                } else if vizMode == .treemap && !chartItems.isEmpty {
+                    IsolatedTreemapView(
+                        items: chartItems,
+                        onExpandOthers: { showAllEntries = true },
+                        onNavigate: { p in navigate(to: p, fallback: home) },
+                        onReveal: { p in store.revealInFinder(path: p) },
+                        onOpenTerminal: { p in store.openInTerminal(path: p) },
+                        onCopyPath: { p in copyPath(p) },
+                        onRequestTrash: { e in pendingTrash = e }
+                    )
+                }
+
+                if rep == nil && vizMode == .bars {
+                    CompactLoadingRow(message: L("正在扫描目录占用…", "Scanning directory sizes…"))
                         .padding(.vertical, 12)
                 } else if !entries.isEmpty {
-                    if !chartItems.isEmpty && totalBytes > 0 {
-                        if vizMode == .treemap {
-                            IsolatedTreemapView(
-                                items: chartItems,
-                                onExpandOthers: {
-                                    withAnimation(.easeOut(duration: 0.14)) { showAllEntries = true }
-                                },
-                                onNavigate: { p in navigate(to: p, fallback: home) },
-                                onReveal: { p in store.revealInFinder(path: p) },
-                                onOpenTerminal: { p in store.openInTerminal(path: p) },
-                                onCopyPath: { p in copyPath(p) },
-                                onRequestTrash: { e in pendingTrash = e }
-                            )
-                        } else {
-                            IsolatedFrostedBarChartView(
-                                items: chartItems,
-                                onExpandOthers: {
-                                    withAnimation(.easeOut(duration: 0.14)) { showAllEntries = true }
-                                },
-                                onNavigate: { p in navigate(to: p, fallback: home) },
-                                onReveal: { p in store.revealInFinder(path: p) },
-                                onOpenTerminal: { p in store.openInTerminal(path: p) },
-                                onCopyPath: { p in copyPath(p) },
-                                onRequestTrash: { e in pendingTrash = e }
-                            )
-                        }
+                    if vizMode == .bars && !chartItems.isEmpty {
+                        IsolatedFrostedBarChartView(
+                            items: chartItems,
+                            onExpandOthers: {
+                                withAnimation(.easeOut(duration: 0.14)) { showAllEntries = true }
+                            },
+                            onNavigate: { p in navigate(to: p, fallback: home) },
+                            onReveal: { p in store.revealInFinder(path: p) },
+                            onOpenTerminal: { p in store.openInTerminal(path: p) },
+                            onCopyPath: { p in copyPath(p) },
+                            onRequestTrash: { e in pendingTrash = e }
+                        )
                     }
 
                     // 4. Clean Ranked Directory Breakdown
@@ -610,7 +611,7 @@ private struct DiskLensCard: View {
                             .buttonStyle(.plain)
                         }
                     }
-                } else {
+                } else if rep?.isFinal == true {
                     emptyFolderRow
                 }
             }
@@ -741,6 +742,8 @@ private struct DiskLensCard: View {
 // MARK: - Mode 1: Interactive 2D Squarified Treemap (per-tile local hover -> ZERO layout recompute on mouse scrub!)
 
 private struct IsolatedTreemapView: View {
+    static let height: CGFloat = 214
+
     let items: [DiskChartItem]
     let onExpandOthers: () -> Void
     let onNavigate: (String) -> Void
@@ -767,15 +770,17 @@ private struct IsolatedTreemapView: View {
                         onCopyPath: onCopyPath,
                         onRequestTrash: onRequestTrash
                     )
+                    .position(x: tile.rect.midX, y: tile.rect.midY)
                 }
             }
         }
-        .frame(height: 204)
         .padding(5)
+        .frame(height: Self.height)
         .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DS.Palette.hairline, lineWidth: 0.6)
+                .allowsHitTesting(false)
         )
     }
 }
@@ -793,17 +798,65 @@ private struct TreemapTileCell: View {
 
     var body: some View {
         let item = tile.item
-        let w = tile.rect.width
-        let h = tile.rect.height
         let pctStr = formatDiskPct(item.sharePct)
         let sizeStr = PulseBarHygiene.fmtBytes(item.bytes)
 
+        return Button {
+            if item.isOthers {
+                onExpandOthers()
+            } else if let path = item.path {
+                if item.isDirectory {
+                    onNavigate(path)
+                } else {
+                    onReveal(path)
+                }
+            }
+        } label: {
+            tileLabel(size: sizeStr, percent: pctStr)
+                .frame(width: tile.rect.width, height: tile.rect.height)
+                .clipped()
+                .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .transaction { $0.animation = nil }
+        .onHover { hovering in
+            if isHovered != hovering { isHovered = hovering }
+        }
+        .accessibilityLabel(Text("\(item.name) · \(sizeStr) (\(pctStr))"))
+        .accessibilityHint(Text(actionHint))
+        .help("\(item.name) · \(sizeStr) (\(pctStr))\n\(actionHint)")
+        .contextMenu {
+            if let entry = item.entry {
+                if entry.isDirectory {
+                    Button(L("进入目录", "Open Folder")) { onNavigate(entry.path) }
+                }
+                Button(L("在 Finder 中定位", "Reveal in Finder")) { onReveal(entry.path) }
+                Button(L("在终端中打开", "Open in Terminal")) { onOpenTerminal(entry.path) }
+                Button(L("复制路径", "Copy Path")) { onCopyPath(entry.path) }
+                if entry.canTrash {
+                    Divider()
+                    Button(L("移入废纸篓", "Move to Trash"), role: .destructive) { onRequestTrash(entry) }
+                }
+            }
+        }
+    }
+
+    private var actionHint: String {
+        if tile.item.isOthers { return L("展开目录与文件明细", "Expand contents list") }
+        if tile.item.isDirectory { return L("进入目录", "Open Folder") }
+        return L("在 Finder 中定位", "Reveal in Finder")
+    }
+
+    private func tileLabel(size sizeStr: String, percent pctStr: String) -> some View {
+        let item = tile.item
+        let w = tile.rect.width
+        let h = tile.rect.height
         let isWideFull = w >= 152 && h >= 62
         let isTallCard = !isWideFull && w >= 72 && h >= 68
         let isMedium = !isWideFull && !isTallCard && w >= 62 && h >= 36
         let isCompact = !isWideFull && !isTallCard && !isMedium && w >= 42 && h >= 22
 
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                 .fill(DS.Palette.cardFill)
                 .overlay(
@@ -916,34 +969,6 @@ private struct TreemapTileCell: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .padding(3)
-            }
-        }
-        .frame(width: w, height: h)
-        .position(x: tile.rect.midX, y: tile.rect.midY)
-        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .transaction { $0.animation = nil }
-        .onHover { hovering in
-            if isHovered != hovering { isHovered = hovering }
-        }
-        .onTapGesture {
-            if item.isOthers {
-                onExpandOthers()
-            } else if item.isDirectory, let p = item.path {
-                onNavigate(p)
-            } else if let p = item.path {
-                onReveal(p)
-            }
-        }
-        .help("\(item.name) · \(sizeStr) (\(pctStr))")
-        .contextMenu {
-            if let entry = item.entry {
-                Button(L("在 Finder 中定位", "Reveal in Finder")) { onReveal(entry.path) }
-                Button(L("在终端中打开", "Open in Terminal")) { onOpenTerminal(entry.path) }
-                Button(L("复制路径", "Copy Path")) { onCopyPath(entry.path) }
-                if entry.canTrash {
-                    Divider()
-                    Button(L("移入废纸篓", "Move to Trash"), role: .destructive) { onRequestTrash(entry) }
-                }
             }
         }
     }

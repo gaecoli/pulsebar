@@ -18,7 +18,7 @@ extension MonitorStore {
                 refreshUninstallApps(force: false)
             } else if selectedTab == .clean {
                 if purgeArtifacts.isEmpty { refreshPurgeArtifacts(force: false) }
-                if diskAnalysis == nil {
+                if diskAnalysis == nil && !isScanningDisk {
                     scanDiskSpace(path: lastDiskPath, force: false)
                     prewarmQuickDiskScopes()
                 }
@@ -33,8 +33,8 @@ extension MonitorStore {
         }
         if selectedTab == .clean || force {
             refreshPurgeArtifacts(force: force)
-            if force || diskAnalysis == nil {
-                scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: force)
+            if force || (diskAnalysis == nil && !isScanningDisk) {
+                scanDiskSpace(path: lastDiskPath, force: force)
                 prewarmQuickDiskScopes()
             }
         }
@@ -63,7 +63,8 @@ extension MonitorStore {
 
     func scanDiskSpace(path: String, force: Bool = false) {
         let target = (path as NSString).standardizingPath
-        lastDiskPath = target
+        if !force && isScanningDisk && lastDiskPath == target { return }
+        if lastDiskPath != target { lastDiskPath = target }
         let sessionGen = panelSessionGen
         diskLock.lock()
         diskScanGen &+= 1
@@ -71,41 +72,17 @@ extension MonitorStore {
         let cached = !force ? diskCache[target] : nil
         diskLock.unlock()
 
-        // Instant 0ms switch when directory was scanned within diskCacheTTLSec
+        // A fresh cached report can be shown without scheduling any disk work.
         if let cached, Date().timeIntervalSince(cached.ts) < PulseBarPolicy.diskCacheTTLSec {
-            DispatchQueue.main.async {
-                guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
-                self.diskLock.lock()
-                let isCurrent = (self.diskScanGen == myGen)
-                self.diskLock.unlock()
-                guard isCurrent else { return }
-                self.diskAnalysis = cached.report
-                self.isScanningDisk = false
-            }
+            diskAnalysis = cached.report
+            isScanningDisk = false
             return
         }
 
-        // Phase 0 (<0.5ms): Instantly render the target directory listing (Mole live_scan UX)
-        let shallow = PulseBarDiskAnalyzer.quickListDirectory(target)
-        DispatchQueue.main.async {
-            guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
-            self.diskLock.lock()
-            let isCurrent = (self.diskScanGen == myGen)
-            self.diskLock.unlock()
-            guard isCurrent else { return }
-            self.diskAnalysis = shallow
-            self.isScanningDisk = !shallow.isFinal
-        }
-        if shallow.isFinal {
-            diskLock.lock()
-            if self.diskScanGen == myGen && self.isPanelVisibleThreadSafe {
-                diskCache[target] = (shallow, Date())
-            }
-            diskLock.unlock()
-            return
-        }
+        if diskAnalysis?.rootPath != target { diskAnalysis = nil }
+        isScanningDisk = true
 
-        // Phase 1: Stream multi-core POSIX directory sizes without blocking UI
+        // Both directory listing and recursive sizing run off the main thread.
         final class WeakStoreBox: @unchecked Sendable {
             weak var store: MonitorStore?
             init(_ s: MonitorStore) { self.store = s }
@@ -120,17 +97,24 @@ extension MonitorStore {
                 s.diskLock.unlock()
                 return cancelled
             }
-            let report = PulseBarDiskAnalyzer.scanDirectory(
-                target,
-                isCancelled: isCancelledCheck,
-                onProgress: { partial in
-                    guard !isCancelledCheck() else { return }
-                    DispatchQueue.main.async {
-                        guard let s = storeBox.store, s.visiblePanels > 0, s.panelSessionGen == sessionGen, !isCancelledCheck() else { return }
-                        s.diskAnalysis = partial
-                    }
+            guard !isCancelledCheck() else { return }
+            let shallow = PulseBarDiskAnalyzer.quickListDirectory(target, isCancelled: isCancelledCheck)
+            guard !isCancelledCheck() else { return }
+
+            let publishPreview: @Sendable (PulseBarDiskAnalyzer.DirectoryReport) -> Void = { preview in
+                DispatchQueue.main.async {
+                    guard let s = storeBox.store, s.visiblePanels > 0, s.panelSessionGen == sessionGen,
+                          !isCancelledCheck(), s.diskAnalysis?.isFinal != true else { return }
+                    s.diskAnalysis = preview
                 }
-            )
+            }
+            let report: PulseBarDiskAnalyzer.DirectoryReport
+            if shallow.isFinal {
+                report = shallow
+            } else {
+                publishPreview(shallow)
+                report = PulseBarDiskAnalyzer.scanDirectory(target, isCancelled: isCancelledCheck, onProgress: publishPreview)
+            }
             self.diskLock.lock()
             let stillCurrent = (self.diskScanGen == myGen) && report.isFinal && self.isPanelVisibleThreadSafe
             if stillCurrent {
@@ -212,7 +196,7 @@ extension MonitorStore {
         guard !isMaintaining else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen
-        let curRoot = diskAnalysis?.rootPath ?? NSHomeDirectory()
+        let curRoot = lastDiskPath
         diskQueue.async { [weak self] in
             guard let self else { return }
             let res = PulseBarDiskAnalyzer.trashEntry(entry)
@@ -222,17 +206,11 @@ extension MonitorStore {
                 self.diskCache.removeAll()
                 self.diskLock.unlock()
             }
-            let updated = PulseBarDiskAnalyzer.scanDirectory(curRoot)
             let analysis = PulseBarHygiene.analyze()
-            self.diskLock.lock()
-            if self.isPanelVisibleThreadSafe && self.panelSessionGen == sessionGen {
-                self.diskCache[curRoot] = (updated, Date())
-            }
-            self.diskLock.unlock()
             DispatchQueue.main.async {
                 self.isMaintaining = false
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
-                self.diskAnalysis = updated
+                if self.lastDiskPath == curRoot { self.scanDiskSpace(path: curRoot, force: true) }
                 self.analyzeReport = analysis
                 self.showToast(res.message)
             }

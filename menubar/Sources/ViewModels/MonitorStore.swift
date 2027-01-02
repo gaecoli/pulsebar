@@ -464,7 +464,7 @@ final class MonitorStore {
         diskLock.lock()
         diskCache.removeAll()
         diskLock.unlock()
-        scanDiskSpace(path: diskAnalysis?.rootPath ?? lastDiskPath, force: true)
+        scanDiskSpace(path: lastDiskPath, force: true)
         refreshMaintenance(force: true)
         if granted {
             showToast(L("已获取完全磁盘访问权限", "Full Disk Access granted"))
