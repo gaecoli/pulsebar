@@ -64,16 +64,12 @@ struct PopoverView: View {
     var hw = HardwareController.shared
     var onClose: (() -> Void)? = nil
     @State var range: TokenRange = .today
+    @State var aiBreakdownMode: AIBreakdownMode = .models
     @State var showMemDetail: Bool = false
     @State var showCPUDetail: Bool = false
     @State var showNetInfo: Bool = false
     @State var confirmCleanCaches: Bool = false
     @State var hoveredNetID: Int?
-    @State var uninstallSearch: String = ""
-    @State var expandedAppID: String?
-    @State var showAllApps: Bool = false
-    @State var selectedUninstallAppIDs: Set<String> = []
-    @State var pendingUninstallApps: [PulseBarUninstaller.InstalledApp] = []
     @Namespace var tabNS
 
     var body: some View {

@@ -1,11 +1,11 @@
 import SwiftUI
 import AppKit
 
-// Lightweight bounded icon cache (~16KB per 32pt icon, cleared on panel hide for zero idle RSS).
+// Lightweight bounded icon cache (~20KB per 36pt @2x bitmap icon, cleared on panel hide for zero idle RSS).
 enum AppIconCache {
     static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 48
+        c.countLimit = 96
         return c
     }()
 
@@ -15,20 +15,45 @@ enum AppIconCache {
             return cached
         }
         let raw = NSWorkspace.shared.icon(forFile: path)
-        let target = NSSize(width: 32, height: 32)
-        let resized = NSImage(size: target, flipped: false) { rect in
-            raw.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            return true
+        let ptSize: CGFloat = 36
+        let pxSize = Int(ptSize * 2)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxSize,
+            pixelsHigh: pxSize,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return raw
         }
-        cache.setObject(resized, forKey: key)
-        return resized
+        rep.size = NSSize(width: ptSize, height: ptSize)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            raw.draw(
+                in: NSRect(x: 0, y: 0, width: ptSize, height: ptSize),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: NSSize(width: ptSize, height: ptSize))
+        img.addRepresentation(rep)
+        cache.setObject(img, forKey: key)
+        return img
     }
 
     static func clear() {
         cache.removeAllObjects()
     }
 }
-import AppKit
 
 extension PopoverView {
     // MARK: - 3 Dedicated Top-Level Mole Stages (清理优化 / 软件卸载 / 启动与自检)
@@ -44,9 +69,7 @@ extension PopoverView {
     }
 
     var uninstallStage: some View {
-        VStack(spacing: 8) {
-            maintenanceUninstallCard
-        }
+        UninstallStageView(store: store)
     }
 
     var startupDoctorStage: some View {

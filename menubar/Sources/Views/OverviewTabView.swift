@@ -591,6 +591,7 @@ enum ProcessIconCache {
 private struct TopProcessesCard: View {
     let store: MonitorStore
     @State private var procSort: ProcSort = .cpu
+    @State private var expandedProcKey: String?
 
     private func fmtMem(_ mb: Double) -> String {
         mb >= 1024 ? String(format: "%.1fG", mb / 1024.0) : String(format: "%.0fM", mb)
@@ -615,16 +616,16 @@ private struct TopProcessesCard: View {
                             .fixedSize()
                         Text({
                             switch store.systemProcessStatus {
-                            case .localOnly: return L("可访问", "Accessible")
+                            case .localOnly: return L("点击进程看说明", "Click row for info")
                             case .loading: return L("系统补采中", "Sampling system")
-                            case .sampled: return L("含系统快照", "Includes system snapshot")
+                            case .sampled: return L("点击进程看用途", "Click any row for info")
                             case .failed: return L("补采失败", "System sample failed")
                             case .identityUnavailable: return L("系统身份不可验证·列表可能不完整", "System identities unverifiable; list may be incomplete")
                             }
                         }())
                             .font(DS.Typography.meta)
                             .foregroundStyle(.secondary)
-                            .help(L("概览打开时约每 8–12 秒补采系统进程，可能仍有遗漏；系统身份快照失败时，系统/其他用户进程可能缺失。CPU 的 100% 相当于占满一个核心，可超过 100%；ps 的 CPU 是加权值，RSS 与其他进程的物理内存口径不同，排序仅供参考。", "System processes are sampled about every 8–12 seconds while Overview is open; some may remain unavailable, and system/other-user processes may be missing when the identity snapshot fails. CPU is per-core and can exceed 100%; ps CPU is weighted and RSS differs from other processes' physical footprint, so rankings are approximate."))
+                            .help(L("点击任意进程可展开查看它是做什么的、为什么会出现以及处理建议。概览打开时约每 8–12 秒补采系统进程；系统快照进程采用加权 CPU 与驻留内存（RSS），排序仅供参考。", "Click any process row to see what it does, why it's active, and safety guidance. System processes are sampled every 8–12s while Overview is open; snapshot processes use weighted CPU and RSS."))
                     }
                     if !store.activeAgents.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -684,7 +685,7 @@ private struct TopProcessesCard: View {
                 } else {
                     // Subtle aligned column headers
                     HStack(spacing: 8) {
-                        Text(L("进程", "Process"))
+                        Text(L("进程与用途", "Process & Role"))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(procSort == .cpu ? L("CPU 占比", "CPU Load") : L("内存占比", "Mem Share"))
                             .frame(width: 112, alignment: .leading)
@@ -696,12 +697,26 @@ private struct TopProcessesCard: View {
                     }
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 6)
 
-                    VStack(spacing: 4) {
+                    VStack(spacing: 4.5) {
                         ForEach(displayProcs) { p in
+                            let rowKey = "\(p.pid ?? -1)|\(p.name)"
+                            let isExpanded = expandedProcKey == rowKey
                             let isProt = p.systemSample == true || MachMetricsService.isProtectedProcess(pid: p.pid, name: p.name)
                             let resolvedIcon = ProcessIconCache.iconOrSymbol(pid: p.pid, name: p.name)
+                            let hasAppIcon = resolvedIcon.image != nil
+                            // Resolve executable path lazily ONLY when row is expanded (0 syscalls during ticks)
+                            let expandedPath: String? = (isExpanded && p.systemSample != true && p.pid != nil)
+                                ? MachMetricsService.processPath(pid: p.pid!)
+                                : nil
+                            let info = ProcessCatalog.describe(
+                                name: p.name,
+                                isSystemSample: p.systemSample == true,
+                                isProtected: isProt,
+                                hasAppIcon: hasAppIcon,
+                                resolvedPath: expandedPath
+                            )
                             let frac: Double = procSort == .cpu
                                 ? min(max(p.cpuPct / maxCPU, 0), 1)
                                 : min(max(p.memMB / maxMem, 0), 1)
@@ -723,121 +738,150 @@ private struct TopProcessesCard: View {
                                 return .primary
                             }()
 
-                            HStack(spacing: 8) {
-                                // 1. App icon or crisp semantic glyph
-                                if let nsImg = resolvedIcon.image {
-                                    Image(nsImage: nsImg)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .frame(width: 16, height: 16)
-                                } else {
-                                    Image(systemName: resolvedIcon.symbol)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 16, height: 16)
-                                        .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                }
-
-                                // 2. Process name + subtle protected badge
-                                HStack(spacing: 4) {
-                                    Text(p.name)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    if p.systemSample == true {
-                                        Text("ps")
-                                            .font(.system(size: 8, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .help(L("低频系统快照；CPU 为加权值，并非区间采样。", "Periodic system snapshot; CPU is weighted rather than interval-sampled."))
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 8) {
+                                    // 1. Real app icon OR semantic color-tinted glyph for system daemons
+                                    if let nsImg = resolvedIcon.image {
+                                        Image(nsImage: nsImg)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .frame(width: 18, height: 18)
+                                    } else {
+                                        Image(systemName: info.symbol)
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(info.tint)
+                                            .frame(width: 18, height: 18)
+                                            .background(info.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                                     }
-                                    if p.memoryIsRSS == true {
-                                        Text("RSS")
-                                            .font(.system(size: 8, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .help(L("驻留内存（RSS），与物理内存占用不是同一口径。", "Resident memory (RSS), not physical footprint."))
-                                    }
-                                    if isProt {
-                                        Image(systemName: "lock.fill")
-                                            .font(.system(size: 7.5))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
 
-                                // 3. Zero-GeometryReader proportional bar
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(DS.Palette.trackBg)
-                                    if frac > 0.005 {
-                                        Capsule()
-                                            .fill(barColor)
-                                            .scaleEffect(x: max(0.03, CGFloat(frac)), y: 1.0, anchor: .leading)
-                                    }
-                                }
-                                .frame(width: 112, height: 5.5)
-
-                                // 4. CPU metric (always visible, never jumps)
-                                Text(String(format: "%.1f%%", p.cpuPct))
-                                    .font(.system(size: 10.5, weight: procSort == .cpu ? .semibold : .regular))
-                                    .monospacedDigit()
-                                    .foregroundStyle(cpuTextCol)
-                                    .frame(width: 52, alignment: .trailing)
-
-                                // 5. Memory metric (always visible, never jumps)
-                                Text(fmtMem(p.memMB))
-                                    .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
-                                    .monospacedDigit()
-                                    .foregroundStyle(procSort == .mem ? .primary : .secondary)
-                                    .frame(width: 48, alignment: .trailing)
-
-                                // 6. Compact action menu (zero hover state churn, zero accidental 1-click kills)
-                                Menu {
-                                    if let pid = p.pid {
-                                        Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString("\(pid)", forType: .string)
-                                            store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
+                                    // 2. Process name + plain-language inline role tag + subtle lock
+                                    HStack(spacing: 5) {
+                                        Text(p.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .layoutPriority(1)
+                                        if let role = info.shortRole {
+                                            Text(role)
+                                                .font(.system(size: 9.5, weight: .regular))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 5.5)
+                                                .padding(.vertical, 1)
+                                                .background(DS.Palette.cardFill.opacity(0.75), in: Capsule())
+                                                .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
+                                                .lineLimit(1)
                                         }
-                                        if p.systemSample != true, let path = MachMetricsService.processPath(pid: pid) {
-                                            Button(L("显示在访达", "Reveal in Finder")) {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                            }
-                                            Button(L("复制路径", "Copy Path")) {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.setString(path, forType: .string)
-                                                store.showToast(L("已复制进程路径", "Copied path"))
-                                            }
-                                        }
-                                        Divider()
                                         if isProt {
-                                            Text(p.systemSample == true
-                                                 ? L("快照进程不可停止", "Snapshot process cannot be stopped")
-                                                 : L("系统保护进程", "Protected system process"))
-                                        } else if !p.hasCompleteStartIdentity {
-                                            Text(L("无法验证进程身份，请刷新后再试", "Cannot verify process identity; refresh and retry"))
-                                        } else {
-                                            Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
-                                                store.stopProcess(pid: pid, name: p.name,
-                                                                  startTimeSec: p.startTimeSec,
-                                                                  startTimeUsec: p.startTimeUsec)
-                                            }
+                                            Image(systemName: "lock.fill")
+                                                .font(.system(size: 7.5))
+                                                .foregroundStyle(.tertiary)
+                                                .help(L("系统保护进程", "Protected system process"))
                                         }
                                     }
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 20, height: 18)
-                                        .contentShape(Rectangle())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    // 3. Zero-GeometryReader proportional bar
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(DS.Palette.trackBg)
+                                        if frac > 0.005 {
+                                            Capsule()
+                                                .fill(barColor)
+                                                .scaleEffect(x: max(0.03, CGFloat(frac)), y: 1.0, anchor: .leading)
+                                        }
+                                    }
+                                    .frame(width: 112, height: 5.5)
+
+                                    // 4. CPU metric
+                                    Text(String(format: "%.1f%%", p.cpuPct))
+                                        .font(.system(size: 10.5, weight: procSort == .cpu ? .semibold : .regular))
+                                        .monospacedDigit()
+                                        .foregroundStyle(cpuTextCol)
+                                        .frame(width: 52, alignment: .trailing)
+
+                                    // 5. Memory metric
+                                    Text(fmtMem(p.memMB))
+                                        .font(.system(size: 10.5, weight: procSort == .mem ? .semibold : .regular))
+                                        .monospacedDigit()
+                                        .foregroundStyle(procSort == .mem ? .primary : .secondary)
+                                        .frame(width: 48, alignment: .trailing)
+
+                                    // 6. Compact action menu
+                                    Menu {
+                                        Button(isExpanded ? L("收起进程说明", "Hide Process Info") : L("查看进程说明", "What Is This?")) {
+                                            expandedProcKey = isExpanded ? nil : rowKey
+                                        }
+                                        if let pid = p.pid {
+                                            Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString("\(pid)", forType: .string)
+                                                store.showToast(L("已复制 PID \(pid)", "Copied PID \(pid)"))
+                                            }
+                                            if p.systemSample != true, let path = MachMetricsService.processPath(pid: pid) {
+                                                Button(L("显示在访达", "Reveal in Finder")) {
+                                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                                }
+                                                Button(L("复制路径", "Copy Path")) {
+                                                    NSPasteboard.general.clearContents()
+                                                    NSPasteboard.general.setString(path, forType: .string)
+                                                    store.showToast(L("已复制进程路径", "Copied path"))
+                                                }
+                                            }
+                                            Divider()
+                                            if isProt {
+                                                Text(p.systemSample == true
+                                                     ? L("快照进程不可停止", "Snapshot process cannot be stopped")
+                                                     : L("系统保护进程", "Protected system process"))
+                                            } else if !p.hasCompleteStartIdentity {
+                                                Text(L("无法验证进程身份，请刷新后再试", "Cannot verify process identity; refresh and retry"))
+                                            } else {
+                                                Button(L("停止 \(p.name)", "Stop \(p.name)"), role: .destructive) {
+                                                    store.stopProcess(pid: pid, name: p.name,
+                                                                      startTimeSec: p.startTimeSec,
+                                                                      startTimeUsec: p.startTimeUsec)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 20, height: 18)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .frame(width: 20, height: 18)
                                 }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .frame(width: 20, height: 18)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    expandedProcKey = isExpanded ? nil : rowKey
+                                }
+
+                                // Expandable Plain-Language Process Explainer
+                                if isExpanded {
+                                    processExplanationPanel(
+                                        p: p,
+                                        info: info,
+                                        resolvedPath: expandedPath
+                                    )
+                                }
                             }
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 3.5)
-                            .background(DS.Palette.surfaceSubtle.opacity(0.55), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(
+                                (isExpanded ? DS.Palette.accent.opacity(0.045) : DS.Palette.surfaceSubtle.opacity(0.62)),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isExpanded ? DS.Palette.accent.opacity(0.26) : DS.Palette.hairline.opacity(0.6), lineWidth: isExpanded ? 0.7 : 0.45)
+                            )
+                            .help("\(info.whatItDoes)\n\(L("点击展开详细说明", "Click to expand details"))")
                             .contextMenu {
+                                Button(isExpanded ? L("收起进程说明", "Hide Process Info") : L("查看进程说明", "What Is This?")) {
+                                    expandedProcKey = isExpanded ? nil : rowKey
+                                }
                                 if let pid = p.pid {
                                     Button(L("复制 PID (\(pid))", "Copy PID (\(pid))")) {
                                         NSPasteboard.general.clearContents()
@@ -870,6 +914,87 @@ private struct TopProcessesCard: View {
                 }
             }
             .transaction { $0.animation = nil }
+        }
+    }
+
+    private func processExplanationPanel(
+        p: ProcInfo,
+        info: ProcessExplanation,
+        resolvedPath: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6.5) {
+            Rectangle()
+                .fill(DS.Palette.hairline)
+                .frame(height: 0.5)
+
+            HStack(spacing: 6) {
+                Text(info.advice)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(info.adviceColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(info.adviceColor.opacity(0.11), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if let pid = p.pid {
+                    Text("PID \(pid)")
+                        .font(DS.Typography.code)
+                        .foregroundStyle(.secondary)
+                }
+
+                if p.systemSample == true || p.memoryIsRSS == true {
+                    Text(L("系统快照 · 驻留内存(RSS)", "System Snapshot · RSS"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(DS.Palette.cardFill.opacity(0.8), in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
+                        .help(L("约每 8–12 秒通过系统快照采样一次；CPU 为加权值，内存为驻留集大小（RSS）。",
+                                "Sampled every 8–12s via system snapshot; CPU is weighted and memory is Resident Set Size (RSS)."))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                explainerLine(title: L("它是啥", "Role"), body: info.whatItDoes)
+                explainerLine(title: L("为何出现", "Why now"), body: info.whyItAppears)
+            }
+
+            if let resolvedPath, !resolvedPath.isEmpty {
+                HStack(spacing: 6) {
+                    Text(resolvedPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(DS.Typography.code)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: resolvedPath)])
+                    } label: {
+                        Label(L("定位文件", "Reveal"), systemImage: "folder")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+    }
+
+    private func explainerLine(title: String, body: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 46, alignment: .leading)
+            Text(body)
+                .font(.system(size: 10))
+                .foregroundStyle(.primary.opacity(0.86))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

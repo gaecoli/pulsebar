@@ -104,5 +104,12 @@ enum DS {
         ) // Crisp Apple-native vibrant green
         static let warning = Color(red: 0.84, green: 0.52, blue: 0.12)      // Rich Warm Amber
         static let danger = Color(red: 0.80, green: 0.24, blue: 0.22)       // Rich Crimson Red
+        static let plum = Color(red: 0.56, green: 0.38, blue: 0.84)         // Muted Plum
+        static let sky = Color(red: 0.18, green: 0.58, blue: 0.78)          // Steel Sky
+
+        // Unified frosted-glass jewel palette shared across all charts (Disk Lens, AI Usage, Installed Apps)
+        static let chartSeries: [Color] = [
+            accent, indigo, teal, success, warning, danger, plum, sky
+        ]
     }
 }

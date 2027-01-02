@@ -84,6 +84,35 @@ final class MonitorStore {
     var live: LiveSnapshot?
     var summary: SummarySnapshot?
     var ledgerWriteStatus: AITokenLedgerService.LedgerWriteStatus?
+    var aiProjectUsages: [AIProjectUsage] = []
+    var aiProjectUsagesRange: TokenRange?
+    var isScanningAIProjects: Bool = false
+    private var aiProjectScanGen: UInt64 = 0
+    private var aiProjectCache: [TokenRange: (ts: Date, items: [AIProjectUsage])] = [:]
+
+    func refreshAIProjectUsage(range: TokenRange, force: Bool = false) {
+        if !force, let cached = aiProjectCache[range], Date().timeIntervalSince(cached.ts) < 30 {
+            aiProjectUsages = cached.items
+            aiProjectUsagesRange = range
+            isScanningAIProjects = false
+            return
+        }
+        aiProjectScanGen &+= 1
+        let myGen = aiProjectScanGen
+        let sessionGen = panelSessionGen
+        isScanningAIProjects = true
+        let tz = ledger.ledgerTimeZone
+        bgQueue.async { [weak self] in
+            let items = AIProjectAttributionService.scan(range: range, timeZone: tz)
+            DispatchQueue.main.async {
+                guard let self, self.panelSessionGen == sessionGen, self.aiProjectScanGen == myGen else { return }
+                self.aiProjectCache[range] = (Date(), items)
+                self.aiProjectUsages = items
+                self.aiProjectUsagesRange = range
+                self.isScanningAIProjects = false
+            }
+        }
+    }
 
     // 3. UI & Action states
     var isRefreshing = false
@@ -573,6 +602,11 @@ final class MonitorStore {
                 computeBreakdown = nil
                 localNetInfo = nil
                 AppIconCache.clear()
+                AIProjectAttributionService.clearCache()
+                aiProjectUsages.removeAll(keepingCapacity: false)
+                aiProjectUsagesRange = nil
+                aiProjectCache.removeAll(keepingCapacity: false)
+                isScanningAIProjects = false
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
                 topMemProcs.removeAll(keepingCapacity: false)
