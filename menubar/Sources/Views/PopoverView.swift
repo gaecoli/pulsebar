@@ -38,22 +38,6 @@ enum MonitorTab: String, CaseIterable {
     }
 }
 
-enum TokenRange: String, CaseIterable {
-    case today = "今日"
-    case d7 = "7天"
-    case d30 = "30天"
-    case all = "累计"
-
-    var title: String {
-        switch self {
-        case .today: return L("今日", "Today")
-        case .d7: return L("7天", "7d")
-        case .d30: return L("30天", "30d")
-        case .all: return L("累计", "All")
-        }
-    }
-}
-
 enum ProcSort {
     case cpu
     case mem
@@ -67,9 +51,8 @@ struct PopoverView: View {
     @State var aiBreakdownMode: AIBreakdownMode = .models
     @State var showMemDetail: Bool = false
     @State var showCPUDetail: Bool = false
-    @State var showNetInfo: Bool = false
     @State var confirmCleanCaches: Bool = false
-    @State var hoveredNetID: Int?
+    @State var pendingTrashLargeFile: PulseBarDiskAnalyzer.Entry? = nil
     @Namespace var tabNS
 
     var body: some View {
@@ -101,11 +84,11 @@ struct PopoverView: View {
                                     .font(.system(size: 9.5, design: .monospaced))
                                     .opacity(0.85)
                             }
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(DS.Palette.accent)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.blue.opacity(0.38), lineWidth: 0.8))
+                            .background(DS.Palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.32), lineWidth: 0.8))
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -116,7 +99,7 @@ struct PopoverView: View {
                         aiRangeBar
                     }
 
-                    ScrollView(.vertical, showsIndicators: false) {
+                    ScrollView(.vertical) {
                         Group {
                             switch store.selectedTab {
                             case .overview: overviewTab
@@ -128,9 +111,8 @@ struct PopoverView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                        .background(ZeroScrollbarHelper())
                     }
-                    .scrollIndicators(.hidden)
+                    .scrollIndicators(.automatic)
                     .frame(maxHeight: .infinity)
                 }
                 .padding(12)
@@ -143,7 +125,8 @@ struct PopoverView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
+                    .overlay(Capsule().strokeBorder(DS.Palette.cardBorder, lineWidth: 0.8))
+                    .shadow(color: DS.Palette.cardShadow, radius: 6, x: 0, y: 2)
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -163,14 +146,7 @@ struct PopoverView: View {
         .overlay(alignment: .trailing) { WindowDragArea().frame(width: 8) }
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.16)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
-                )
+                .strokeBorder(DS.Palette.cardBorder, lineWidth: 1.0)
         )
         .background(keyboardShortcutsLayer)
         .onAppear {
@@ -254,13 +230,10 @@ struct PopoverView: View {
             let cr = days.reduce(0) { $0 + $1.total.cacheRead }
             let tot = days.reduce(0) { $0 + $1.total.total }
             let hit = (inp + cr) > 0 ? Double(cr) * 100.0 / Double(inp + cr) : 0
-            let d30 = store.summary?.last30Days ?? []
-            let tot30 = max(d30.reduce(0) { $0 + $1.total.total }, 1)
-            let ratio = min(Double(tot) / Double(tot30), 1.0)
             return RangeStats(
                 total: tot, input: inp, output: out, cacheRead: cr, hitPct: hit,
-                usd: (store.summary?.cost?.last30dUSD ?? 0) * ratio,
-                savedUSD: (store.summary?.cost?.last30dCacheSavedUSD ?? 0) * ratio
+                usd: days.reduce(0) { $0 + ($1.estimatedUSD ?? 0) },
+                savedUSD: days.reduce(0) { $0 + ($1.savedUSD ?? 0) }
             )
         case .d30:
             let days = store.summary?.last30Days ?? []
@@ -294,37 +267,14 @@ struct PopoverView: View {
     }
 
     func gaugeColors(_ pct: Double, defaultPair: [Color]) -> [Color] {
-        if pct >= 88 { return [DS.Palette.warning, DS.Palette.danger] }
-        if pct >= 72 { return [DS.Palette.warning.opacity(0.75), DS.Palette.warning] }
+        if pct >= 88 { return [DS.Palette.quotaLow, DS.Palette.quotaCritical] }
+        if pct >= 75 { return [DS.Palette.quotaLow.opacity(0.75), DS.Palette.quotaLow] }
         return defaultPair
-    }
-
-    var presenceColor: Color {
-        switch store.hostPresence {
-        case "active": return DS.Palette.success
-        case "working": return DS.Palette.accent
-        case "idle": return DS.Palette.warning
-        default: return .secondary
-        }
-    }
-
-    var presenceText: String {
-        switch store.hostPresence {
-        case "active": return L("在线", "Active")
-        case "working": return L("后台运行", "Background")
-        case "idle": return L("闲置", "Idle")
-        default: return L("离开", "Away")
-        }
     }
 
     func fmtSpeed(_ kbps: Double) -> String {
         if kbps >= 1024 { return String(format: "%.1f MB/s", kbps / 1024.0) }
         return String(format: "%.0f KB/s", kbps)
-    }
-
-    func fmtSpeedShort(_ kbps: Double) -> String {
-        if kbps >= 1024 { return String(format: "%.1fM", kbps / 1024.0) }
-        return String(format: "%.0fK", kbps)
     }
 
     func fmtTok(_ n: Int64) -> String {
@@ -359,6 +309,7 @@ private struct SidebarRailView: View {
                 Spacer(minLength: 4)
                 Text(L("\(hs.score)分", "\(hs.score)"))
                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(hCol)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
@@ -376,42 +327,9 @@ private struct SidebarRailView: View {
                 ForEach(MonitorTab.allCases, id: \.self) { t in
                     let isSelected = store.selectedTab == t
                     let badgeText: String? = (t == .startup && warns > 0) ? "\(warns)!" : nil
-                    Button {
+                    SidebarNavRow(tab: t, isSelected: isSelected, badgeText: badgeText, tabNS: tabNS) {
                         store.selectedTab = t
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: t.icon)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 16)
-                                .foregroundStyle(isSelected ? DS.Palette.accent : .secondary)
-                            Text(t.title)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            Spacer(minLength: 2)
-                            if let b = badgeText {
-                                Text(b)
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background((b.hasSuffix("!") ? Color.orange : Color.white).opacity(0.16), in: Capsule())
-                                    .foregroundStyle(b.hasSuffix("!") ? .orange : .secondary)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.82))
-                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.6))
-                                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
-                                    .matchedGeometryEffect(id: "activeTab", in: tabNS)
-                            }
-                        }
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -421,45 +339,127 @@ private struct SidebarRailView: View {
 
             Divider().opacity(0.18)
 
-            HStack(spacing: 6) {
-                Button(action: { store.checkForUpdates(manual: true) }) {
-                    HStack(spacing: 4) {
-                        Label(store.hasUpdate ? L("更新 v\(store.latestVersion ?? "")", "v\(store.latestVersion ?? "")") : L("检查更新", "Updates"), systemImage: "arrow.down.circle")
-                            .font(.system(size: 10.5, weight: store.hasUpdate ? .semibold : .medium))
-                            .lineLimit(1)
-                        if store.hasUpdate {
-                            Circle().fill(DS.Palette.accent).frame(width: 5, height: 5)
+            VStack(spacing: 6) {
+                Button(action: {
+                    AppDelegate.sharedDelegate?.toggleQuickMenu()
+                }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(L("快捷设置", "Settings"))
+                            .font(.system(size: 10.5, weight: .medium))
+                        Spacer(minLength: 0)
+                        Text(L("外观 · 指标", "UI · Bar"))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5.5)
+                    .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("打开快捷设置", "Open quick settings"))
+                .help(L("外观、语言、状态栏指标与告警设置", "Appearance, language, menu bar & alert settings"))
+
+                HStack(spacing: 6) {
+                    Button(action: { store.checkForUpdates(manual: true) }) {
+                        HStack(spacing: 4) {
+                            Label(store.hasUpdate ? L("更新 v\(store.latestVersion ?? "")", "v\(store.latestVersion ?? "")") : L("检查更新", "Updates"), systemImage: "arrow.down.circle")
+                                .font(.system(size: 10.5, weight: store.hasUpdate ? .semibold : .medium))
+                                .lineLimit(1)
+                            if store.hasUpdate {
+                                Circle().fill(DS.Palette.accent).frame(width: 5, height: 5)
+                            }
                         }
                     }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
-
-                Spacer(minLength: 0)
-
-                Button(action: {
-                    if let url = URL(string: "https://github.com/gaecoli/pulsebar") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary.opacity(0.85))
-                }
-                .buttonStyle(.plain)
-                .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
-
-                Button(L("退出", "Quit")) { AppDelegate.sharedDelegate?.quitEntireApp() }
-                    .font(.system(size: 10.5))
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(store.hasUpdate ? DS.Palette.accent : Color.secondary)
+
+                    Spacer(minLength: 0)
+
+                    Button(action: {
+                        if let url = URL(string: "https://github.com/gaecoli/pulsebar") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("打开 GitHub 项目主页", "Open GitHub repository"))
+                    .help(L("打开 GitHub 项目主页", "Open GitHub Repository"))
+
+                    Button(L("退出", "Quit")) { AppDelegate.sharedDelegate?.quitEntireApp() }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 4)
         }
         .padding(10)
         .frame(width: DS.Size.sidebarWidth)
         .frame(maxHeight: .infinity)
         .background(DS.Palette.sidebarFill)
+    }
+}
+
+// Isolated Sidebar tab row: local hover state with zero parent re-render.
+private struct SidebarNavRow: View {
+    let tab: MonitorTab
+    let isSelected: Bool
+    let badgeText: String?
+    let tabNS: Namespace.ID
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .frame(width: 16)
+                    .foregroundStyle(isSelected ? DS.Palette.accent : (isHovered ? .primary : .secondary))
+                Text(tab.title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                Spacer(minLength: 2)
+                if let b = badgeText {
+                    Text(b)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(DS.Palette.warning.opacity(0.16), in: Capsule())
+                        .foregroundStyle(DS.Palette.warning)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(DS.Palette.accent.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(DS.Palette.accent.opacity(0.24), lineWidth: 0.7)
+                        )
+                        .matchedGeometryEffect(id: "activeTab", in: tabNS)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(DS.Palette.surfaceSubtle)
+                }
+            }
+            .foregroundStyle(isSelected ? DS.Palette.accent : (isHovered ? .primary : .secondary))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -498,6 +498,7 @@ private struct DashboardHeaderView: View {
                 let specPrefix = store.hostSpecText.isEmpty ? presenceText : store.hostSpecText
                 Text(L("\(specPrefix) · 已运行 \(store.hostUptimeText)", "\(specPrefix) · Up \(store.hostUptimeText)"))
                     .font(.system(size: 10))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -522,18 +523,10 @@ private struct DashboardHeaderView: View {
                 .background((store.cameraInUse ? DS.Palette.success : DS.Palette.warning).opacity(0.12), in: Capsule())
                 .help(store.cameraInUse && store.micInUse ? L("摄像头与麦克风使用中", "Camera and microphone in use") : (store.cameraInUse ? L("摄像头使用中", "Camera in use") : L("麦克风使用中", "Microphone in use")))
             }
-            Button(action: {
+            HeaderControlButton(systemName: "menubar.rectangle", label: L("图标", "Icons")) {
                 AppDelegate.sharedDelegate?.toggleMenuBarFinder()
-            }) {
-                Image(systemName: "menubar.rectangle")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel(L("查找和收纳菜单栏图标", "Find and organize menu bar icons"))
             .help(L("查找菜单栏图标 & 收纳 (⌘K)", "Menu Bar Icon Finder & Hidden Bar (⌘K)"))
 
             Menu {
@@ -548,70 +541,57 @@ private struct DashboardHeaderView: View {
                     Button(L("停止常亮", "Turn Off")) { store.stopKeepAwake() }
                 }
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Image(systemName: store.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
-                        .font(.system(size: 11, weight: .semibold))
-                    if let badge = store.keepAwakeBadge {
-                        Text(badge == "常亮" ? L("常亮", "ON") : badge)
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    }
+                        .font(.system(size: 10.5, weight: .semibold))
+                    let awakeText: String = {
+                        if let badge = store.keepAwakeBadge {
+                            return badge == "常亮" ? L("常亮", "ON") : badge
+                        }
+                        return L("常亮", "Awake")
+                    }()
+                    Text(awakeText)
+                        .font(.system(size: 10.5, weight: store.keepAwake ? .semibold : .medium))
+                        .monospacedDigit()
                 }
-                .foregroundStyle(store.keepAwake ? .orange : .primary)
-                .padding(.horizontal, store.keepAwake ? 7 : 0)
-                .frame(minWidth: 24, minHeight: 24)
-                .background(store.keepAwake ? Color.orange.opacity(0.22) : Color.white.opacity(0.12), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                .contentShape(Capsule())
+                .foregroundStyle(store.keepAwake ? DS.Palette.warning : Color.secondary)
+                .padding(.horizontal, 7.5)
+                .frame(minHeight: 25)
+                .background(store.keepAwake ? DS.Palette.warning.opacity(0.14) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(store.keepAwake ? DS.Palette.warning.opacity(0.32) : DS.Palette.hairline, lineWidth: 0.65))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel(L("设置保持常亮时长", "Set keep-awake duration"))
             .help(store.keepAwake ? L("常亮中 (\(store.keepAwakeBadge ?? "持续"))", "Keeping awake (\(store.keepAwakeBadge ?? "on"))") : L("保持常亮", "Keep awake"))
 
-            Button(action: {
+            HeaderControlButton(
+                systemName: store.pinWindow ? "pin.fill" : "pin",
+                activeTint: store.pinWindow ? DS.Palette.warning : nil
+            ) {
                 store.pinWindow.toggle()
                 store.showToast(store.pinWindow ? L("窗口已固定（点外部不关闭）", "Window pinned") : L("已取消固定", "Window unpinned"))
-            }) {
-                Image(systemName: store.pinWindow ? "pin.fill" : "pin")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(store.pinWindow ? .orange : .secondary)
-                    .frame(width: 24, height: 24)
-                    .background(store.pinWindow ? Color.orange.opacity(0.20) : Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel(store.pinWindow ? L("取消固定窗口", "Unpin window") : L("固定窗口", "Pin window"))
             .help(store.pinWindow ? L("窗口已固定（点击取消）", "Unpin window") : L("固定窗口（点外部不关闭）", "Pin window"))
 
-            Button(action: {
+            HeaderControlButton(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise") {
                 if store.selectedTab.isMaintenance {
                     store.refreshMaintenance(force: true)
                 } else {
                     hw.refreshBluetoothBatteriesFast()
                     store.triggerRefresh()
                 }
-            }) {
-                Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.12), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel(L("刷新监控数据", "Refresh metrics"))
             .help(L("刷新", "Refresh"))
 
             if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Color.white.opacity(0.08), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(L("收起", "Close"))
+                HeaderControlButton(systemName: "xmark", action: onClose)
+                    .accessibilityLabel(L("收起面板", "Close panel"))
+                    .help(L("收起", "Close"))
             }
         }
     }

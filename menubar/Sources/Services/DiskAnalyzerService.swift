@@ -103,8 +103,18 @@ enum PulseBarDiskAnalyzer {
         let rootPath: String
         let totalBytes: Int64
         let entries: [Entry]
+        let totalEntryCount: Int
         let elapsedMs: Int
         let isFinal: Bool
+
+        init(rootPath: String, totalBytes: Int64, entries: [Entry], totalEntryCount: Int? = nil, elapsedMs: Int, isFinal: Bool) {
+            self.rootPath = rootPath
+            self.totalBytes = totalBytes
+            self.entries = entries
+            self.totalEntryCount = totalEntryCount ?? entries.count
+            self.elapsedMs = elapsedMs
+            self.isFinal = isFinal
+        }
     }
 
     /// Silent, zero-popup Full Disk Access check (~0.05ms).
@@ -279,6 +289,7 @@ enum PulseBarDiskAnalyzer {
             rootPath: stdRoot,
             totalBytes: total,
             entries: Array(entries.prefix(limit)),
+            totalEntryCount: entries.count,
             elapsedMs: 0,
             isFinal: !entries.contains(where: { $0.isDirectory })
         )
@@ -484,6 +495,7 @@ enum PulseBarDiskAnalyzer {
             rootPath: stdRoot,
             totalBytes: total,
             entries: Array(entries.prefix(limit)),
+            totalEntryCount: entries.count,
             elapsedMs: elapsedMs,
             isFinal: true
         )

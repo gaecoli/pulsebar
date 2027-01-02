@@ -1,6 +1,13 @@
 import SwiftUI
 import AppKit
 
+private func stripAppSuffix(_ name: String) -> String {
+    if name.count > 4, name.lowercased().hasSuffix(".app") {
+        return String(name.dropLast(4))
+    }
+    return name
+}
+
 extension PopoverView {
     // MARK: - 1B. 磁盘空间透视（面积图 + 柱状图 + 下钻明细）
 
@@ -17,14 +24,14 @@ extension PopoverView {
             var acc = stdHome
             for part in rel.split(separator: "/") {
                 acc += "/\(part)"
-                segs.append((String(part), acc))
+                segs.append((stripAppSuffix(String(part)), acc))
             }
             return segs
         }
         var acc = ""
         for part in stdPath.split(separator: "/") {
             acc += "/\(part)"
-            segs.append((String(part), acc))
+            segs.append((stripAppSuffix(String(part)), acc))
         }
         return segs.isEmpty ? [("/", "/")] : segs
     }
@@ -36,12 +43,10 @@ extension PopoverView {
     // MARK: - 5. 大文件排行
 
     var maintenanceLargeFilesCard: some View {
-        LiquidGlassCard(padding: 11) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Image(systemName: "doc.badge.gearshape")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(DS.Palette.warning)
+        LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    CardIconBadge(systemName: "doc.badge.gearshape", tint: DS.Palette.warning)
                     Text(L("大文件排行（≥50 MB）", "Top Large Files (≥50 MB)"))
                         .font(DS.Typography.sectionTitle)
                     Spacer()
@@ -129,13 +134,15 @@ extension PopoverView {
                                 .buttonStyle(.plain)
                                 if f.canTrash {
                                     Button {
-                                        store.trashDiskEntry(f)
+                                        pendingTrashLargeFile = f
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(DS.Palette.danger)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(L("将 \(f.name) 移入废纸篓", "Move \(f.name) to Trash"))
+                                    .help(L("移入废纸篓（可从废纸篓还原）", "Move to Trash (reversible)"))
                                 }
                             }
                             .padding(.horizontal, 9)
@@ -147,6 +154,25 @@ extension PopoverView {
                     }
                 }
             }
+        }
+        .alert(
+            L("确认移入废纸篓？", "Move to Trash?"),
+            isPresented: Binding(
+                get: { pendingTrashLargeFile != nil },
+                set: { if !$0 { pendingTrashLargeFile = nil } }
+            ),
+            presenting: pendingTrashLargeFile
+        ) { entry in
+            Button(L("移入废纸篓", "Move to Trash"), role: .destructive) {
+                store.trashDiskEntry(entry)
+                pendingTrashLargeFile = nil
+            }
+            Button(L("取消", "Cancel"), role: .cancel) {
+                pendingTrashLargeFile = nil
+            }
+        } message: { entry in
+            Text(L("将「\(entry.name)」（\(PulseBarHygiene.fmtBytes(entry.bytes))）移入废纸篓，随时可从废纸篓还原。",
+                   "Move \"\(entry.name)\" (\(PulseBarHygiene.fmtBytes(entry.bytes))) to Trash. You can restore it anytime from Trash."))
         }
     }
 }
@@ -306,13 +332,16 @@ private struct DiskLensCard: View {
         let sizedEntries = entries.filter { $0.bytes > 0 }
         let topLimit = vizMode == .treemap ? 10 : 8
         let topEntries = Array(sizedEntries.prefix(topLimit))
-        let restEntries = sizedEntries.dropFirst(topLimit)
-        let restBytes = restEntries.reduce(Int64(0)) { $0 + $1.bytes }
+        let topBytesSum = topEntries.reduce(Int64(0)) { $0 + $1.bytes }
+        let totalEntryCount = max(rep?.totalEntryCount ?? entries.count, entries.count)
+        let restCount = max(0, totalEntryCount - topEntries.count)
+        // Close chart remainder directly against rep.totalBytes so shares always sum to 100%
+        let restBytes = max(Int64(0), totalBytes - topBytesSum)
 
         var chartItems: [DiskChartItem] = topEntries.enumerated().map { idx, e in
             DiskChartItem(
                 id: e.id,
-                name: e.name,
+                name: stripAppSuffix(e.name),
                 bytes: e.bytes,
                 sharePct: Double(e.bytes) * 100.0 / denom,
                 isDirectory: e.isDirectory,
@@ -322,10 +351,10 @@ private struct DiskLensCard: View {
                 entry: e
             )
         }
-        if restBytes > 0 && !restEntries.isEmpty {
+        if restBytes > 0 && restCount > 0 {
             chartItems.append(DiskChartItem(
                 id: "__others__",
-                name: L("其余 \(restEntries.count) 项", "\(restEntries.count) Others"),
+                name: L("其余 \(restCount) 项", "\(restCount) Others"),
                 bytes: restBytes,
                 sharePct: Double(restBytes) * 100.0 / denom,
                 isDirectory: false,
@@ -517,7 +546,9 @@ private struct DiskLensCard: View {
                     // 4. Clean Ranked Directory Breakdown
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(L("目录与文件明细 · \(entries.count) 项", "Contents · \(entries.count) items"))
+                            Text(totalEntryCount > entries.count
+                                 ? L("目录与文件明细 · 显示前 \(entries.count) / 共 \(totalEntryCount) 项", "Contents · Top \(entries.count) of \(totalEntryCount)")
+                                 : L("目录与文件明细 · \(entries.count) 项", "Contents · \(entries.count) items"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -1100,23 +1131,32 @@ private struct DiskEntryRow: View {
         }()
         let isTop = linkedColor != nil
 
+        let isAppBundle = item.isDirectory && item.name.lowercased().hasSuffix(".app")
+
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isTop ? barColor.opacity(0.12) : DS.Palette.cardFill.opacity(0.8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(isTop ? barColor.opacity(0.24) : DS.Palette.hairline, lineWidth: 0.5)
-                    )
-                Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isTop ? barColor : .secondary)
+            if isAppBundle {
+                Image(nsImage: AppIconCache.icon(forPath: item.path))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isTop ? barColor.opacity(0.12) : DS.Palette.cardFill.opacity(0.8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(isTop ? barColor.opacity(0.24) : DS.Palette.hairline, lineWidth: 0.5)
+                        )
+                    Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isTop ? barColor : .secondary)
+                }
+                .frame(width: 30, height: 30)
             }
-            .frame(width: 30, height: 30)
 
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 5.5) {
-                    Text(item.name)
+                    Text(stripAppSuffix(item.name))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

@@ -149,22 +149,30 @@ enum PulseBarUninstaller {
         return results
     }
 
+    private static func stripAppExtension(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count > 4, trimmed.lowercased().hasSuffix(".app") {
+            return String(trimmed.dropLast(4))
+        }
+        return trimmed
+    }
+
     private static func resolveLocalizedAppName(appPath: String, fallback: String, fm: FileManager) -> String {
         for lproj in ["zh-Hans.lproj", "zh_CN.lproj"] {
             let stringsPath = "\(appPath)/Contents/Resources/\(lproj)/InfoPlist.strings"
             if let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: Any] {
-                if let name = (dict["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                    return name
+                if let name = dict["CFBundleDisplayName"] as? String {
+                    let clean = stripAppExtension(name)
+                    if !clean.isEmpty { return clean }
                 }
-                if let name = (dict["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                    return name
+                if let name = dict["CFBundleName"] as? String {
+                    let clean = stripAppExtension(name)
+                    if !clean.isEmpty { return clean }
                 }
             }
         }
-        let sysName = fm.displayName(atPath: appPath)
-        let stripped = sysName.hasSuffix(".app") ? String(sysName.dropLast(4)) : sysName
-        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? fallback : trimmed
+        let cleanSys = stripAppExtension(fm.displayName(atPath: appPath))
+        return cleanSys.isEmpty ? stripAppExtension(fallback) : cleanSys
     }
 
     private static func isRealDirectory(_ path: String) -> Bool {
@@ -265,11 +273,24 @@ enum PulseBarUninstaller {
         return found
     }
 
+    static let adminAuthTimeoutSec: TimeInterval = 180.0
+
     enum PrivilegedMoveResult: Equatable {
         case succeeded
+        case partial(Int) // confirmed prefix of the ordered input
         case userCancelled
         case failed(String)
     }
+
+    #if PULSEBAR_TESTING
+    private static let testRunnerLock = NSLock()
+    nonisolated(unsafe) private static var _adminProcessRunner: ((String, [String], TimeInterval) -> (Int32, String))?
+    static func setAdminProcessRunnerForTesting(_ runner: ((String, [String], TimeInterval) -> (Int32, String))?) {
+        testRunnerLock.lock()
+        _adminProcessRunner = runner
+        testRunnerLock.unlock()
+    }
+    #endif
 
     static func isPermissionError(_ error: Error) -> Bool {
         var cur: NSError? = error as NSError
@@ -292,35 +313,112 @@ enum PulseBarUninstaller {
         return false
     }
 
-    // Native macOS SecurityAgent admin-authorized Trash move (reversible via ~/.Trash, zero shell interpolation).
+    /// Defense-in-depth gate for admin elevation: ONLY direct `/Applications/<Name>.app` bundles
+    /// that are real non-symlink directories owned by a non-current user (e.g. root:wheel), never PulseBar itself.
+    static func isEligibleForAdminElevation(_ path: String, currentUID: uid_t = getuid()) -> Bool {
+        let std = (path as NSString).standardizingPath
+        guard path == std,
+              std.hasPrefix("/Applications/"),
+              std.hasSuffix(".app"),
+              std != "/Applications/PulseBar.app" else { return false }
+        let parent = (std as NSString).deletingLastPathComponent
+        guard parent == "/Applications" else { return false }
+        var st = stat()
+        guard Darwin.lstat(std, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+        // Require non-current-user ownership (root/admin-installed bundle)
+        return st.st_uid != currentUID
+    }
+
+    /// Verifies (in unprivileged user context) that `<home>/.Trash` exists as a real non-symlink directory owned by current user.
+    private static func ensureSafeUserTrashDir(home: String, currentUID: uid_t = getuid()) -> String? {
+        let stdHome = (home as NSString).standardizingPath
+        var homeSt = stat()
+        guard Darwin.lstat(stdHome, &homeSt) == 0,
+              (homeSt.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        let trashDir = (stdHome as NSString).appendingPathComponent(".Trash")
+        var trashSt = stat()
+        if Darwin.lstat(trashDir, &trashSt) != 0 {
+            guard errno == ENOENT else { return nil }
+            try? FileManager.default.createDirectory(atPath: trashDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            guard Darwin.lstat(trashDir, &trashSt) == 0 else { return nil }
+        }
+        guard (trashSt.st_mode & S_IFMT) == S_IFDIR,
+              trashSt.st_uid == currentUID else { return nil }
+        return trashDir
+    }
+
+    // Native macOS SecurityAgent admin-authorized Trash move:
+    // - Strict minimal scope: direct /Applications/*.app owned by non-current user only
+    // - Zero root `mkdir`/`chown` on user home (eliminates ~/.Trash symlink chown escalation)
+    // - Validates ~/.Trash non-symlink & uid ownership both before and inside privileged shell
+    // - Interactive 180s timeout so SecurityAgent password/Touch ID dialog is never killed at 8s
     static func trashWithAdminPrivileges(paths: [String], home: String = NSHomeDirectory()) -> PrivilegedMoveResult {
         guard !paths.isEmpty else { return .succeeded }
-        let stdHome = (home as NSString).standardizingPath
-        let trashDir = (stdHome as NSString).appendingPathComponent(".Trash")
-        let owner = "\(getuid()):\(getgid())"
+        let uid = getuid()
+        guard paths.allSatisfy({ isEligibleForAdminElevation($0, currentUID: uid) }) else {
+            return .failed("目标不在允许管理员移入废纸篓的 /Applications 根目录范围内")
+        }
+        guard let trashDir = ensureSafeUserTrashDir(home: home, currentUID: uid) else {
+            return .failed("用户废纸篓目录状态异常（非本人目录或为符号链接），已中止提权")
+        }
+
         let promptText = L(
             "PulseBar 需要管理员权限以将受保护的应用移入废纸篓：",
             "PulseBar needs administrator privileges to move protected app(s) to Trash:"
         )
 
-        // All paths are passed strictly via argv + AppleScript `quoted form of` -> `/bin/sh -c ... _ "$@"` (zero injection).
+        // All arguments passed strictly via argv + AppleScript `quoted form of` -> `/bin/sh -c ... _ "$@"` (zero injection).
+        // Root script NEVER calls mkdir/chown on user home; it re-verifies $trash is a real dir owned by $uid,
+        // re-verifies each $src is a direct /Applications/*.app non-symlink dir, and moves with `mv -n`.
         let script = """
         on run argv
             set promptText to item 1 of argv
             set trashDir to item 2 of argv
-            set ownerSpec to item 3 of argv
-            set shBody to "trash=\\"$1\\"; owner=\\"$2\\"; shift 2; /bin/mkdir -p \\"$trash\\" && /usr/sbin/chown \\"$owner\\" \\"$trash\\" 2>/dev/null || true; n=0; for src in \\"$@\\"; do n=$((n+1)); [ ! -L \\"$src\\" ] || exit 21; base=$(/usr/bin/basename \\"$src\\"); dst=\\"$trash/$base\\"; if [ -e \\"$dst\\" ] || [ -L \\"$dst\\" ]; then dst=\\"$trash/$base $(/bin/date +%H%M%S)-$$-$n\\"; fi; /bin/mv -n \\"$src\\" \\"$dst\\" || exit 22; /usr/sbin/chown \\"$owner\\" \\"$dst\\" 2>/dev/null || true; done"
-            set cmd to "/bin/sh -c " & quoted form of shBody & " _ " & quoted form of trashDir & " " & quoted form of ownerSpec
+            set expectedUID to item 3 of argv
+            set shBody to "trash=\\"$1\\"; uid=\\"$2\\"; shift 2; [ ! -L \\"$trash\\" ] && [ -d \\"$trash\\" ] || exit 23; [ \\"$(/usr/bin/stat -f '%u' \\"$trash\\")\\" = \\"$uid\\" ] || exit 23; moved=0; n=0; for src in \\"$@\\"; do n=$((n+1)); ( case \\"$src\\" in /Applications/*.app) ;; *) exit 24 ;; esac; [ \\"$(/usr/bin/dirname \\"$src\\")\\" = \\"/Applications\\" ] || exit 24; [ ! -L \\"$src\\" ] && [ -d \\"$src\\" ] || exit 21; base=$(/usr/bin/basename \\"$src\\"); dst=\\"$trash/$base\\"; if [ -e \\"$dst\\" ] || [ -L \\"$dst\\" ]; then dst=\\"$trash/$base $(/bin/date +%H%M%S)-$$-$n\\"; fi; [ ! -e \\"$dst\\" ] && [ ! -L \\"$dst\\" ] || exit 25; /bin/mv -n \\"$src\\" \\"$dst\\" || exit 22; [ ! -e \\"$src\\" ] && [ -d \\"$dst\\" ] ) || break; moved=$n; done; echo moved=${moved:-0}"
+            set cmd to "/bin/sh -c " & quoted form of shBody & " _ " & quoted form of trashDir & " " & quoted form of expectedUID
             repeat with i from 4 to (count of argv)
                 set cmd to cmd & " " & quoted form of (item i of argv)
             end repeat
-            do shell script cmd with administrator privileges with prompt promptText
+            return do shell script cmd with administrator privileges with prompt promptText
         end run
         """
 
-        let args = ["-e", script, "--", promptText, trashDir, owner] + paths
-        let (code, output) = PulseBarSystemOps.runProcess(path: "/usr/bin/osascript", args: args, mergeStderr: true)
+        let args = ["-e", script, "--", promptText, trashDir, "\(uid)"] + paths
+        let code: Int32
+        let output: String
+        #if PULSEBAR_TESTING
+        testRunnerLock.lock()
+        let customRunner = _adminProcessRunner
+        testRunnerLock.unlock()
+        if let customRunner {
+            (code, output) = customRunner("/usr/bin/osascript", args, adminAuthTimeoutSec)
+        } else {
+            (code, output) = PulseBarSystemOps.runProcess(
+                path: "/usr/bin/osascript",
+                args: args,
+                mergeStderr: true,
+                timeoutSeconds: adminAuthTimeoutSec
+            )
+        }
+        #else
+        (code, output) = PulseBarSystemOps.runProcess(
+            path: "/usr/bin/osascript",
+            args: args,
+            mergeStderr: true,
+            timeoutSeconds: adminAuthTimeoutSec
+        )
+        #endif
+
         if code == 0 {
+            let marker = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard marker.hasPrefix("moved="), let count = Int(marker.dropFirst("moved=".count)),
+                  count > 0, count <= paths.count,
+                  paths.prefix(count).allSatisfy({ !FileManager.default.fileExists(atPath: $0) }) else {
+                return .failed("部分应用未能移出原目录")
+            }
+            if count < paths.count { return .partial(count) }
             return .succeeded
         }
         let low = output.lowercased()
@@ -374,6 +472,7 @@ enum PulseBarUninstaller {
         includeLeftovers: Bool,
         home: String,
         move: (String) throws -> Void,
+        eligible: (String) -> Bool = { _ in true },
         privilegedMove: ([String]) -> PrivilegedMoveResult
     ) -> (okCount: Int, reclaimedBytes: Int64, message: String) {
         performUninstallBatch(
@@ -381,7 +480,11 @@ enum PulseBarUninstaller {
             includeLeftovers: includeLeftovers,
             home: home,
             move: move,
-            privilegedMove: privilegedMove
+            eligible: eligible,
+            privilegedMove: { paths in
+                guard paths.allSatisfy(eligible) else { return .failed("ineligible batch") }
+                return privilegedMove(paths)
+            }
         )
     }
     #endif
@@ -499,7 +602,6 @@ enum PulseBarUninstaller {
         var trashed = 0
         var reclaimed: Int64 = 0
         var failed: [String] = []
-        var permBlockedLeftovers: [PreparedTarget] = []
         var cancelledByUser = false
 
         for t in plan.activeTargets {
@@ -516,58 +618,28 @@ enum PulseBarUninstaller {
                     failed.append(t.path)
                 }
             } catch {
-                if isPermissionError(error), let priv = privilegedMove {
-                    if t.isApp {
-                        // Escalate the app bundle immediately via native macOS admin dialog before touching leftovers
-                        guard validAppPath(app, home: home) else {
-                            failed.append(t.path)
-                            break
-                        }
-                        switch priv([t.path]) {
-                        case .succeeded:
-                            trashed += 1
-                            reclaimed += t.bytes
-                        case .userCancelled:
-                            cancelledByUser = true
-                            failed.append(t.path)
-                            break
-                        case .failed:
-                            failed.append(t.path)
-                            break
-                        }
-                        if !failed.isEmpty { break }
-                    } else {
-                        permBlockedLeftovers.append(t)
+                // Only app bundles may escalate via native macOS admin authorization; never run root on ~/Library leftovers
+                if t.isApp, isPermissionError(error), let priv = privilegedMove {
+                    guard validAppPath(app, home: home) else {
+                        failed.append(t.path)
+                        break
                     }
+                    switch priv([t.path]) {
+                    case .succeeded:
+                        trashed += 1
+                        reclaimed += t.bytes
+                    case .userCancelled:
+                        cancelledByUser = true
+                        failed.append(t.path)
+                    case .partial, .failed:
+                        failed.append(t.path)
+                    }
+                    if !failed.isEmpty { break }
                 } else {
                     failed.append(t.path)
                     if t.isApp { break }
                 }
             }
-        }
-
-        // Batch any permission-blocked leftovers into a single admin prompt
-        if !permBlockedLeftovers.isEmpty, let priv = privilegedMove {
-            let validBlocked = permBlockedLeftovers.filter { validLeftover($0.path, allowed: plan.allowed, home: home) }
-            if !validBlocked.isEmpty {
-                switch priv(validBlocked.map(\.path)) {
-                case .succeeded:
-                    for t in validBlocked {
-                        trashed += 1
-                        reclaimed += t.bytes
-                        if t.isLaunchAgent && !bootoutLaunchAgentIfLoaded(path: t.path, uid: uid) {
-                            failed.append(t.path)
-                        }
-                    }
-                case .userCancelled:
-                    cancelledByUser = true
-                    failed.append(contentsOf: validBlocked.map(\.path))
-                case .failed:
-                    failed.append(contentsOf: validBlocked.map(\.path))
-                }
-            }
-            let invalidBlocked = permBlockedLeftovers.filter { !validLeftover($0.path, allowed: plan.allowed, home: home) }
-            failed.append(contentsOf: invalidBlocked.map(\.path))
         }
 
         let ok = failed.isEmpty && plan.skippedWL.isEmpty
@@ -608,6 +680,7 @@ enum PulseBarUninstaller {
             move: { path in
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
             },
+            eligible: { isEligibleForAdminElevation($0) },
             privilegedMove: { paths in
                 trashWithAdminPrivileges(paths: paths, home: home)
             }
@@ -620,6 +693,7 @@ enum PulseBarUninstaller {
         includeLeftovers: Bool,
         home: String,
         move: (String) throws -> Void,
+        eligible: (String) -> Bool,
         privilegedMove: ([String]) -> PrivilegedMoveResult
     ) -> (okCount: Int, reclaimedBytes: Int64, message: String) {
         if apps.count <= 1 {
@@ -668,26 +742,37 @@ enum PulseBarUninstaller {
         // Phase 2: Elevate ALL permission-blocked app bundles in ONE native macOS admin prompt
         var anyCancelled = false
         if !permBlockedApps.isEmpty {
-            let validApps = permBlockedApps.filter { validAppPath(plans[$0.idx].app, home: home) }
+            var validApps: [(idx: Int, target: PreparedTarget)] = []
+            for item in permBlockedApps {
+                if validAppPath(plans[item.idx].app, home: home), eligible(item.target.path) {
+                    validApps.append(item)
+                } else {
+                    failedArr[item.idx].append(item.target.path)
+                }
+            }
             if !validApps.isEmpty {
+                let movedCount: Int
                 switch privilegedMove(validApps.map(\.target.path)) {
-                case .succeeded:
-                    for item in validApps {
-                        appMoved[item.idx] = true
-                        trashedCounts[item.idx] += 1
-                        reclaimedArr[item.idx] += item.target.bytes
-                    }
+                case .succeeded: movedCount = validApps.count
+                case .partial(let count): movedCount = count
                 case .userCancelled:
                     anyCancelled = true
-                    for item in validApps { failedArr[item.idx].append(item.target.path) }
-                case .failed:
-                    for item in validApps { failedArr[item.idx].append(item.target.path) }
+                    movedCount = 0
+                case .failed: movedCount = 0
+                }
+                for (index, item) in validApps.enumerated() {
+                    guard index < movedCount else {
+                        failedArr[item.idx].append(item.target.path)
+                        continue
+                    }
+                    appMoved[item.idx] = true
+                    trashedCounts[item.idx] += 1
+                    reclaimedArr[item.idx] += item.target.bytes
                 }
             }
         }
 
-        // Phase 3: Trash leftovers for every app whose bundle moved cleanly
-        var permBlockedLeftovers: [(idx: Int, target: PreparedTarget)] = []
+        // Phase 3: Trash user-space leftovers for every app whose bundle moved cleanly (never root-escalated)
         for (i, plan) in plans.enumerated() where appMoved[i] && reports[i] == nil {
             for t in plan.activeTargets where !t.isApp {
                 guard validLeftover(t.path, allowed: plan.allowed, home: home) else {
@@ -702,32 +787,7 @@ enum PulseBarUninstaller {
                         failedArr[i].append(t.path)
                     }
                 } catch {
-                    if isPermissionError(error) {
-                        permBlockedLeftovers.append((i, t))
-                    } else {
-                        failedArr[i].append(t.path)
-                    }
-                }
-            }
-        }
-
-        if !permBlockedLeftovers.isEmpty {
-            let validLeft = permBlockedLeftovers.filter { validLeftover($0.target.path, allowed: plans[$0.idx].allowed, home: home) }
-            if !validLeft.isEmpty {
-                switch privilegedMove(validLeft.map(\.target.path)) {
-                case .succeeded:
-                    for item in validLeft {
-                        trashedCounts[item.idx] += 1
-                        reclaimedArr[item.idx] += item.target.bytes
-                        if item.target.isLaunchAgent && !bootoutLaunchAgentIfLoaded(path: item.target.path, uid: uid) {
-                            failedArr[item.idx].append(item.target.path)
-                        }
-                    }
-                case .userCancelled:
-                    anyCancelled = true
-                    for item in validLeft { failedArr[item.idx].append(item.target.path) }
-                case .failed:
-                    for item in validLeft { failedArr[item.idx].append(item.target.path) }
+                    failedArr[i].append(t.path)
                 }
             }
         }
@@ -738,7 +798,7 @@ enum PulseBarUninstaller {
                 finalReports.append(early)
                 continue
             }
-            let ok = failedArr[i].isEmpty && plan.skippedWL.isEmpty
+            let ok = appMoved[i] && failedArr[i].isEmpty && plan.skippedWL.isEmpty
             let msg: String
             if ok {
                 msg = "已移入废纸篓"

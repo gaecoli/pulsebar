@@ -119,6 +119,7 @@ extension MonitorStore {
 
     func performSelfUpgrade() {
         guard !isUpdating else { return }
+        guard confirmAction(L("升级 PulseBar？", "Upgrade PulseBar?"), detail: L("将下载更新、清理旧缓存并重新启动应用。", "Downloads the update, cleans old caches and restarts the app.")) else { return }
         isUpdating = true
         let targetVer = latestVersion ?? "latest"
         let zipURL = updateAssetURL

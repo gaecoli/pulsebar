@@ -73,7 +73,7 @@ extension PopoverView {
     }
 
     var startupDoctorStage: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DS.Spacing.md) {
             maintenanceStartupCard
             maintenancePortsCard
             maintenanceDoctorCard
@@ -90,8 +90,8 @@ extension PopoverView {
         let instBytes = store.analyzeReport?.installerBytes ?? 0
         let purgeBytes = store.purgeArtifacts.reduce(Int64(0)) { $0 + $1.bytes }
 
-        return LiquidGlassCard(padding: 11) {
-            VStack(spacing: 9) {
+        return LiquidGlassCard(padding: 12) {
+            VStack(spacing: 10) {
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()
@@ -104,6 +104,7 @@ extension PopoverView {
                             .frame(width: 50, height: 50)
                         Text("\(hs.score)")
                             .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
                             .foregroundStyle(scoreColor)
                     }
 
@@ -221,18 +222,17 @@ extension PopoverView {
     // MARK: - 2A. 空间清理与分析（左栏）
 
     var maintenanceCleanCard: some View {
-        LiquidGlassCard(padding: 9) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.Palette.accent)
+        LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    CardIconBadge(systemName: "sparkles", tint: DS.Palette.accent)
                     Text(L("空间清理与分析", "Storage Cleaner"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(DS.Typography.sectionTitle)
                     Spacer()
                     if let rep = store.analyzeReport, rep.whitelistCount > 0 {
                         Text(L("白名单 \(rep.whitelistCount)", "Protected \(rep.whitelistCount)"))
-                            .font(.system(size: 9, design: .monospaced))
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     if let rep = store.analyzeReport, rep.safeCleanBytes > 0 {
@@ -245,7 +245,7 @@ extension PopoverView {
                             store.showToast(L("已复制清理预览清单（Dry-Run）", "Copied dry-run clean list"))
                         } label: {
                             Label(L("预览", "Dry-Run"), systemImage: "eye")
-                                .font(.system(size: 9, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(DS.Palette.accent)
                         }
                         .buttonStyle(.plain)
@@ -275,7 +275,7 @@ extension PopoverView {
     func cleanCategoryRow(_ cat: PulseBarHygiene.AnalyzeCategory) -> some View {
         let sizeStr = PulseBarHygiene.fmtBytes(cat.bytes) + (cat.truncated ? "+" : "")
         let badge = cat.cleanableByDefault ? L("可清", "Safe") : (cat.id == "installers" ? L("安装包", "Installer") : L("参考", "Info"))
-        let tint: Color = cat.cleanableByDefault ? .blue : (cat.id == "installers" ? .orange : .secondary)
+        let tint: Color = cat.cleanableByDefault ? DS.Palette.accent : (cat.id == "installers" ? DS.Palette.warning : .secondary)
         return HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
@@ -283,20 +283,22 @@ extension PopoverView {
                         .font(.system(size: 10.5, weight: .semibold))
                         .lineLimit(1)
                     Text(badge)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .padding(.horizontal, 4.5)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(tint.opacity(0.15), in: Capsule())
                         .foregroundStyle(tint)
                 }
                 Text(L("\(cat.itemCount) 项 · \(cat.detail)", "\(cat.itemCount) items · \(cat.detail)"))
-                    .font(.system(size: 9))
+                    .font(.system(size: 9.5))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 2)
             Text(sizeStr)
-                .font(.system(size: 9.8, weight: .bold, design: .monospaced))
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
                 .foregroundStyle(tint)
             if let openPath = cat.openPath {
                 Button {
@@ -306,7 +308,8 @@ extension PopoverView {
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
-                        .background(Color.white.opacity(0.08), in: Circle())
+                        .background(DS.Palette.surfaceSubtle, in: Circle())
+                        .overlay(Circle().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
                 .help(L("在 Finder 中打开", "Reveal in Finder"))
@@ -325,17 +328,16 @@ extension PopoverView {
         let items = store.purgeArtifacts
         let total = items.reduce(Int64(0)) { $0 + $1.bytes }
 
-        return LiquidGlassCard(padding: 9) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "shippingbox.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.Palette.indigo)
+        return LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    CardIconBadge(systemName: "shippingbox.fill", tint: DS.Palette.indigo)
                     Text(L("构建产物清理", "Build Artifact Purge"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(DS.Typography.sectionTitle)
                     if total > 0 {
                         Text(L("\(items.count) 项 · \(PulseBarHygiene.fmtBytes(total))", "\(items.count) items · \(PulseBarHygiene.fmtBytes(total))"))
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
                             .foregroundStyle(DS.Palette.indigo)
                     }
                     Spacer()
@@ -385,8 +387,8 @@ extension PopoverView {
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
-                                        .background(Color.red.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(.red)
+                                        .background(DS.Palette.danger.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(DS.Palette.danger)
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(store.isMaintaining)

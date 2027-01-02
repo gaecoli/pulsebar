@@ -8,9 +8,7 @@ extension PopoverView {
         LiquidGlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
-                    Image(systemName: "power.circle.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(DS.Palette.success)
+                    CardIconBadge(systemName: "power.circle.fill", tint: DS.Palette.success)
                     Text(L("开机启动项", "Login Items"))
                         .font(DS.Typography.sectionTitle)
                     Text("\(store.startupItems.count)")
@@ -93,9 +91,7 @@ extension PopoverView {
         LiquidGlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
-                    Image(systemName: "network")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DS.Palette.accent)
+                    CardIconBadge(systemName: "network", tint: DS.Palette.accent)
                     Text(L("本地监听端口", "Listening TCP Ports"))
                         .font(DS.Typography.sectionTitle)
                     if !store.listeningPorts.isEmpty {
@@ -136,7 +132,7 @@ extension PopoverView {
                     VStack(spacing: 4.5) {
                         ForEach(store.listeningPorts.prefix(15)) { p in
                             HStack(spacing: 8) {
-                                Text(":\(p.port)")
+                                Text(":\(String(p.port))")
                                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                     .foregroundStyle(DS.Palette.accent)
                                     .frame(width: 54, alignment: .leading)
@@ -184,9 +180,10 @@ extension PopoverView {
         return LiquidGlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
-                    Image(systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(warns == 0 ? DS.Palette.success : DS.Palette.warning)
+                    CardIconBadge(
+                        systemName: warns == 0 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill",
+                        tint: warns == 0 ? DS.Palette.success : DS.Palette.warning
+                    )
                     Text(warns == 0
                          ? L("系统自检 · 全部通过", "System Doctor · All Passed")
                          : L("系统自检 · \(warns) 项告警", "System Doctor · \(warns) Warning(s)"))

@@ -2,6 +2,39 @@ import Foundation
 import Darwin
 import SQLite3
 
+private final class InMemoryUserDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Any] = [:]
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }
+        return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }
+        if let value { storage[defaultName] = value } else { storage.removeValue(forKey: defaultName) }
+    }
+    override func set(_ value: Bool, forKey defaultName: String) {
+        set(value as Any, forKey: defaultName)
+    }
+    override func set(_ value: Double, forKey defaultName: String) {
+        set(value as Any, forKey: defaultName)
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }
+        storage.removeValue(forKey: defaultName)
+    }
+    override func bool(forKey defaultName: String) -> Bool {
+        (object(forKey: defaultName) as? Bool) ?? false
+    }
+    override func double(forKey defaultName: String) -> Double {
+        (object(forKey: defaultName) as? Double) ?? 0
+    }
+    override func string(forKey defaultName: String) -> String? {
+        object(forKey: defaultName) as? String
+    }
+}
+
 private final class LedgerTestDoneFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
@@ -40,7 +73,129 @@ enum PulseBarTestRunner {
         expect(abs(actual - expected) <= tol, "\(name) (got \(actual), expected \(expected))")
     }
 
+    // Run these deterministic cases alone with --incremental-regressions.
+    // Never instantiate MonitorStore, query network interfaces, or invoke an admin process.
+    static func incrementalRegressions() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        var requests = ProjectUsageRequests()
+        let first = requests.begin(.today, force: false, now: now)
+        expect(requests.complete(first, items: [], now: now), "A completes and seeds the project cache")
+        let slow = requests.begin(.d7, force: false, now: now)
+        let back = requests.begin(.today, force: false, now: now)
+        expect(back.cached != nil, "A to B to A reuses even an empty cached result")
+        expect(!requests.complete(slow, items: [], now: now), "Late B cannot replace a cached A")
+        let forced = requests.begin(.today, force: true, now: now)
+        expect(forced.cached == nil, "Forced refresh bypasses the project cache")
+        requests.clear()
+        expect(!requests.complete(forced, items: [], now: now), "Cleared project requests cannot repopulate the cache")
+
+        typealias Uninstaller = PulseBarUninstaller
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("pulsebar-batch-" + UUID().uuidString)
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: home) }
+        func fixture(_ name: String, bytes: Int64) throws -> Uninstaller.InstalledApp {
+            let url = home.appendingPathComponent("Applications/" + name + ".app")
+            let bundleID = "org.example." + name
+            try fm.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": bundleID],
+                                                          format: .xml, options: 0)
+            try data.write(to: url.appendingPathComponent("Contents/Info.plist"))
+            let path = (url.path as NSString).standardizingPath
+            return .init(id: path, name: name, bundleID: bundleID, version: "1", appPath: path,
+                         appBytes: bytes, appTruncated: false, leftovers: [], isRunning: false, isRemovable: true)
+        }
+        let a = try fixture("First", bytes: 128)
+        let b = try fixture("Second", bytes: 256)
+        func denied(_ path: String) throws { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES)) }
+        var prompts: [[String]] = []
+        let mixed = Uninstaller.uninstallBatchForTesting(
+            apps: [a, b], includeLeftovers: false, home: home.path, move: denied,
+            eligible: { $0 == a.appPath },
+            privilegedMove: { paths in
+                prompts.append(paths)
+                return paths == [a.appPath] ? .succeeded : .failed("ineligible")
+            })
+        expect(prompts == [[a.appPath]] && mixed.okCount == 1 && mixed.reclaimedBytes == a.appBytes,
+               "Ineligible sibling does not block an eligible batch member")
+        let partial = Uninstaller.uninstallBatchForTesting(
+            apps: [a, b], includeLeftovers: false, home: home.path, move: denied,
+            privilegedMove: { paths in
+                guard paths == [a.appPath, b.appPath] else { return .failed("unexpected batch") }
+                try? fm.moveItem(atPath: a.appPath, toPath: home.appendingPathComponent("moved").path)
+                return fm.fileExists(atPath: a.appPath) ? .failed("move failed") : .partial(1)
+            })
+        expect(partial.okCount == 1 && partial.reclaimedBytes == a.appBytes && fm.fileExists(atPath: b.appPath),
+               "Partial batch counts only the confirmed move")
+
+        for (weight, threshold, step) in [(0.35, 0.8, 2.0), (0.30, 0.5, 1.5)] {
+            var smoother = MetricSmoother(weight: weight, threshold: threshold)
+            _ = smoother.push(40)
+            expect(smoother.push(40 + step) == nil, "First small step stays throttled")
+            expect(smoother.push(40 + step) != nil, "Repeated step advances past threshold \(threshold)")
+            var quiet = MetricSmoother(weight: weight, threshold: threshold)
+            _ = quiet.push(40)
+            expect((0..<30).allSatisfy { quiet.push($0.isMultiple(of: 2) ? 40.2 : 39.8) == nil },
+                   "Sub-threshold jitter does not publish")
+        }
+        let disk = FinderDiskCache()
+        var device: dev_t = 1
+        var time: TimeInterval = 0
+        var reads = 0
+        var finish: ((MachMetricsService.DiskSample?) -> Void)?
+        var shown: Double?
+        func refresh() {
+            disk.refresh(deviceID: { device }, clock: { time }, schedule: { reads += 1; finish = $0 },
+                         publish: { shown = $0?.freeGB })
+        }
+        let full = MachMetricsService.DiskSample(freeGB: 0, totalGB: 100, usedPct: 100)
+        refresh(); refresh()
+        expect(reads == 1 && shown == nil, "First concurrent disk requests coalesce without fake zero")
+        device = 2; refresh(); finish?(full)
+        expect(reads == 2 && shown == nil, "Discard stale volume callback and refresh once")
+        finish?(full); time = 59; refresh()
+        expect(reads == 2 && shown == 0, "Actual full disk is available through the TTL")
+        time = 60; refresh(); finish?(nil); time = 69; refresh()
+        expect(reads == 3 && shown == nil, "Expired or failed disk reading cannot trigger a stale alert")
+        time = 70; refresh(); finish?(.init(freeGB: 50, totalGB: 100, usedPct: 50))
+        expect(reads == 4 && shown == 50, "Disk retries and recovers after backoff")
+        var rates = NetworkRateState()
+        func sample(_ second: Int, _ source: NetworkRateState.Source, _ name: String,
+                    _ rx: UInt64, _ tx: UInt64) -> (Double, Double) {
+            rates.sample([name: .init(rx: rx, tx: tx)], source: source, uptime: Double(second))
+        }
+        expect(sample(1, .route64, "en0", 0, 0) == (0, 0), "First sample establishes a baseline")
+        expect(sample(2, .route64, "en0", 1024, 2048) == (1, 2), "Stable interface yields KiB per second")
+        expect(sample(3, .route64, "en1", 8192, 8192) == (0, 0), "Interface replacement ignores historical bytes")
+        expect(sample(4, .link32, "en1", 16384, 16384) == (0, 0), "Switch to 32-bit counters rebases")
+        let modulus = UInt64(UInt32.max) + 1
+        rates = NetworkRateState()
+        _ = sample(1, .link32, "en0", modulus - 3072, 2048)
+        expect(sample(2, .link32, "en0", modulus - 2048, 4096) == (1, 2), "Host normal interval")
+        expect(sample(3, .link32, "en0", 2048, 6144) == (0, 2), "Ambiguous wrap clears stale RX and preserves TX")
+        expect(sample(4, .link32, "en0", 4096, 8192) == (2, 2), "Host recovers after wrap")
+        rates = NetworkRateState()
+        _ = sample(1, .route64, "en0", modulus + 1024, 2048)
+        expect(sample(2, .route64, "en0", modulus + 2048, 4096) == (1, 2), "Panel normal interval")
+        expect(sample(3, .link32, "en0", 3072, 6144) == (0, 0), "Panel falls back to 32-bit counters")
+        expect(sample(4, .route64, "en0", modulus + 4096, 8192) == (0, 0), "Panel returns to 64-bit without spike")
+        expect(sample(5, .route64, "en0", modulus + 5120, 10240) == (1, 2), "Panel resumes normal rates")
+        expect(sample(6, .route64, "en0", 0, 12288) == (0, 2), "RX reset preserves healthy TX")
+        expect(sample(7, .route64, "en0", 1024, 0) == (1, 0), "TX reset preserves healthy RX")
+        expect(sample(7, .route64, "en0", 2048, 2048) == (0, 0), "No division at duplicate uptime")
+        let joined = rates.sample(["en0": .init(rx: 3072, tx: 4096), "en1": .init(rx: modulus, tx: modulus)],
+                                  source: .route64, uptime: 8)
+        expect(joined == (1, 2), "New interface contributes no past traffic")
+        expect(sample(9, .route64, "en0", 4096, 6144) == (1, 2), "Removing a sibling keeps the active baseline")
+    }
+
     static func main() {
+        if CommandLine.arguments.contains("--incremental-regressions") {
+            do { try incrementalRegressions() }
+            catch { fputs("Fixture setup failed: \(error)\n", stderr); exit(1) }
+            print("Incremental regressions: \(passed) passed, \(failed) failed")
+            exit(failed == 0 ? 0 : 1)
+        }
         // 1. Localization
         let origLang = Lang.current
         Lang.set(.en)
@@ -359,6 +514,112 @@ enum PulseBarTestRunner {
         expect(batchRes.okCount == 2 && batchPrompts == 1 && batchPaths.count == 2,
                "Batch uninstall of multiple root-owned apps prompts for admin password only once")
 
+        // Batch uninstall: if an app becomes invalid between Phase 1 and Phase 2, it MUST fail (never ok=true)
+        let raceAppDir = fakeHome.appendingPathComponent("Applications/Race.app")
+        try? fm.createDirectory(at: raceAppDir.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try? "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.race</string></dict></plist>".write(
+            to: raceAppDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8
+        )
+        let raceApp = PulseBarUninstaller.InstalledApp(id: raceAppDir.path, name: "Race", bundleID: "com.example.race", version: "1.0", appPath: raceAppDir.path, appBytes: 64, appTruncated: false, leftovers: [], isRunning: false, isRemovable: true)
+        let raceApp2Dir = fakeHome.appendingPathComponent("Applications/Race2.app")
+        try? fm.createDirectory(at: raceApp2Dir.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try? "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.race2</string></dict></plist>".write(
+            to: raceApp2Dir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8
+        )
+        let raceApp2 = PulseBarUninstaller.InstalledApp(id: raceApp2Dir.path, name: "Race2", bundleID: "com.example.race2", version: "1.0", appPath: raceApp2Dir.path, appBytes: 64, appTruncated: false, leftovers: [], isRunning: false, isRemovable: true)
+        var racePrivCalled = false
+        let raceBatch = PulseBarUninstaller.uninstallBatchForTesting(
+            apps: [raceApp, raceApp2],
+            includeLeftovers: false,
+            home: fakeHome.path,
+            move: { p in
+                // Tamper with raceApp right when Phase 1 throws EACCES
+                if p == raceApp.appPath {
+                    try? fm.removeItem(atPath: raceApp.appPath)
+                }
+                throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+            },
+            privilegedMove: { paths in
+                racePrivCalled = true
+                for p in paths { try? fm.removeItem(atPath: p) }
+                return .succeeded
+            }
+        )
+        expect(racePrivCalled && raceBatch.okCount == 1 && !raceBatch.message.contains("已将 2 个应用"),
+               "Batch uninstall records intermediate validation failure instead of reporting ok=true")
+
+        // Security checks on real trashWithAdminPrivileges: scope restriction, symlink ~/.Trash rejection, 180s timeout, -128 cancel
+        expect(!PulseBarUninstaller.isEligibleForAdminElevation("\(fakeHome.path)/Applications/Foo.app"),
+               "Admin elevation rejects ~/Applications paths")
+        expect(!PulseBarUninstaller.isEligibleForAdminElevation("/Applications/PulseBar.app"),
+               "Admin elevation rejects PulseBar itself")
+        expect(!PulseBarUninstaller.isEligibleForAdminElevation("/Applications/Nested/Foo.app"),
+               "Admin elevation rejects nested subdirectories under /Applications")
+        let symTrashHome = tmpDir.appendingPathComponent("sym_trash_home")
+        try? fm.createDirectory(at: symTrashHome, withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(atPath: symTrashHome.appendingPathComponent(".Trash").path, withDestinationPath: "/tmp")
+        var symTrashInvoked = false
+        PulseBarUninstaller.setAdminProcessRunnerForTesting { _, _, _ in
+            symTrashInvoked = true
+            return (0, "")
+        }
+        defer { PulseBarUninstaller.setAdminProcessRunnerForTesting(nil) }
+        // Test against a real root-owned app in /Applications if one exists, or verify rejection on symlink .Trash
+        let rootOwnedApps = (try? fm.contentsOfDirectory(atPath: "/Applications"))?
+            .map { "/Applications/\($0)" }
+            .filter { PulseBarUninstaller.isEligibleForAdminElevation($0) } ?? []
+        if let rootApp = rootOwnedApps.first {
+            let symRes = PulseBarUninstaller.trashWithAdminPrivileges(paths: [rootApp], home: symTrashHome.path)
+            expect(!symTrashInvoked && symRes != .succeeded,
+                   "trashWithAdminPrivileges refuses symlinked ~/.Trash before invoking osascript")
+
+            let okTrashHome = tmpDir.appendingPathComponent("ok_trash_home")
+            try? fm.createDirectory(at: okTrashHome, withIntermediateDirectories: true)
+            var seenTimeout: TimeInterval = 0
+            var seenScript = ""
+            PulseBarUninstaller.setAdminProcessRunnerForTesting { _, args, timeout in
+                seenTimeout = timeout
+                seenScript = args.count > 1 ? args[1] : ""
+                return (1, "execution error: User canceled. (-128)")
+            }
+            let cancelRes = PulseBarUninstaller.trashWithAdminPrivileges(paths: [rootApp], home: okTrashHome.path)
+            expect(cancelRes == .userCancelled && seenTimeout >= 180.0 && !seenScript.contains("chown") && !seenScript.contains("mkdir"),
+                   "trashWithAdminPrivileges uses >=180s timeout, has zero root mkdir/chown, and detects -128 cancel")
+        }
+        PulseBarUninstaller.setAdminProcessRunnerForTesting(nil)
+
+        // AIProjectAttributionService & ProcessCatalog tests
+        let attrHome = tmpDir.appendingPathComponent("attr_home")
+        let projRepo = attrHome.appendingPathComponent("projects/my-demo")
+        try? fm.createDirectory(at: projRepo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let copDir = attrHome.appendingPathComponent(".copilot/session-state/s1")
+        try? fm.createDirectory(at: copDir, withIntermediateDirectories: true)
+        try? "cwd: \(projRepo.path)\nname: Demo Session\n".write(to: copDir.appendingPathComponent("workspace.yaml"), atomically: true, encoding: .utf8)
+        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let copLine = "{\"id\":\"u1\",\"type\":\"session.usage_record\",\"timestamp\":\"\(nowISO)\",\"data\":{\"usage\":{\"model\":\"gpt-5\",\"inputTokens\":1000,\"outputTokens\":200,\"cacheReadTokens\":300}}}\n"
+        try? copLine.write(to: copDir.appendingPathComponent("events.jsonl"), atomically: true, encoding: .utf8)
+        // Claude session with /tmp cwd (must NOT become a project named "tmp") + <synthetic> zero-IO skip
+        let attrClaudeDir = attrHome.appendingPathComponent(".claude/projects/tmp-slug")
+        try? fm.createDirectory(at: attrClaudeDir, withIntermediateDirectories: true)
+        let claudeLines = """
+        {"type":"assistant","cwd":"/tmp/scratch-dir","timestamp":"\(nowISO)","requestId":"r0","message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":500}}}
+        {"type":"assistant","cwd":"/tmp/scratch-dir","timestamp":"\(nowISO)","requestId":"r1","message":{"model":"claude-sonnet-4","usage":{"input_tokens":400,"output_tokens":100,"cache_read_input_tokens":0}}}
+        """
+        try? (claudeLines + "\n").write(to: attrClaudeDir.appendingPathComponent("s.jsonl"), atomically: true, encoding: .utf8)
+        AIProjectAttributionService.clearCache()
+        let attributed = AIProjectAttributionService.scan(range: .today, home: attrHome.path, timeZone: .current)
+        let demoProj = attributed.first { $0.name == "my-demo" }
+        let tmpProj = attributed.first { $0.path?.contains("/tmp") == true || $0.name == "scratch-dir" }
+        let claudeVirtual = attributed.first { $0.name == "Claude" && $0.path == nil }
+        expect(demoProj != nil && demoProj?.totalTokens == 1200 && tmpProj == nil && claudeVirtual?.totalTokens == 500,
+               "AIProjectAttributionService attributes real repos, rejects /tmp as project, and skips Claude <synthetic> zero-IO")
+        AIProjectAttributionService.clearCache()
+
+        let sysmondInfo = ProcessCatalog.describe(name: "sysmond", isSystemSample: true, isProtected: true, hasAppIcon: false)
+        let helperInfo = ProcessCatalog.describe(name: "Google Chrome Helper (Renderer)", isSystemSample: false, isProtected: false, hasAppIcon: true)
+        expect(sysmondInfo.shortRole != nil && helperInfo.shortRole != nil && !sysmondInfo.whatItDoes.isEmpty,
+               "ProcessCatalog resolves known system daemons and app helper sub-processes")
+
         let day = DaySummary(date: "2027-01-01", total: TokenBucket(), cacheHitRatePct: 0)
         func summary(quota: Double, country: String, checkedAt: String) -> SummarySnapshot {
             let q = QuotaInfo(provider: "test", account: "user", status: "active", fiveHourUsed: quota)
@@ -510,16 +771,15 @@ enum PulseBarTestRunner {
         let egressCache = tmpDir.appendingPathComponent("egress/cache.json").path
         let cachedPayload = "{\"info\":{\"country\":\"US\",\"city\":\"Test\",\"tz\":\"America/Los_Angeles\",\"ip\":\"1.2.3.4\"},\"savedAt\":\(Date().timeIntervalSince1970)}"
         expect(PulseBarPolicy.writePrivateFileAtomic(data: Data(cachedPayload.utf8), to: egressCache), "Seeded private egress cache")
-        let egressSvc = EgressGeoService(cachePath: egressCache)
+        let egressDefaults = InMemoryUserDefaults()
+        let egressSvc = EgressGeoService(cachePath: egressCache, defaults: egressDefaults)
         let egressEnteredHook = DispatchSemaphore(value: 0)
         let egressReleaseHook = DispatchSemaphore(value: 0)
         egressSvc.setDiskLoadHookForTesting {
             egressEnteredHook.signal()
             _ = egressReleaseHook.wait(timeout: .now() + 2.0)
         }
-        let prevDisable = UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey)
-        defer { UserDefaults.standard.set(prevDisable, forKey: PulseBarPolicy.disableEgressProbeKey) }
-        UserDefaults.standard.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
+        egressDefaults.set(false, forKey: PulseBarPolicy.disableEgressProbeKey)
         let concurrentGroup = DispatchGroup()
         let concurrentLock = NSLock()
         var concurrentMatches = 0
@@ -551,10 +811,9 @@ enum PulseBarTestRunner {
         expect(firstEntered && egressWaitOK && concurrentMatches == 8 && egressLoads == 1, "EgressGeoService barrier 8-thread .loading wait loads disk once and shares cached IP (entered=\(firstEntered), ok=\(egressWaitOK), matches=\(concurrentMatches)/8, loads=\(egressLoads))")
         let cachedOnlySnap = egressSvc.cachedSnapshotOnly()
         expect(cachedOnlySnap.aiExitTZ?.ip == "1.2.3.4", "EgressGeoService.cachedSnapshotOnly returns cached IP immediately without probing")
-        UserDefaults.standard.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
+        egressDefaults.set(true, forKey: PulseBarPolicy.disableEgressProbeKey)
         let snapDisabled = egressSvc.collectSnapshot(force: true)
         expect(snapDisabled.aiExitTZ == nil, "EgressGeoService respects PulseBarDisableEgressProbe privacy toggle")
-        UserDefaults.standard.set(prevDisable, forKey: PulseBarPolicy.disableEgressProbeKey)
 
         // 15. Real PrivacyMonitorService balanced start/stop & AlertPolicy battery charging/onAC matrix
         PrivacyMonitorService.shared.startEventMonitoring()
@@ -3109,18 +3368,8 @@ enum PulseBarTestRunner {
                 forceQuotasAndGeo: true, hasSameContent: true, priorBlocked: false, priorValid: true),
                 "Publish transition: forced quota/geo refresh bypasses skip")
 
-            let suiteName = "dev.gaecoli.pulsebar.tests.ledgerui.\(UUID().uuidString)"
-            if let defaults = UserDefaults(suiteName: suiteName) {
-                defer {
-                    let plistURL = URL(fileURLWithPath: NSHomeDirectory())
-                        .appendingPathComponent("Library/Preferences/\(suiteName).plist")
-                    defaults.removePersistentDomain(forName: suiteName)
-                    // Force the empty domain flush before removing the plist, otherwise cfprefsd recreates an empty file after exit.
-                    CFPreferencesAppSynchronize(suiteName as CFString)
-                    Thread.sleep(forTimeInterval: 0.2)
-                    try? FileManager.default.removeItem(at: plistURL)
-                }
-                defaults.removePersistentDomain(forName: suiteName)
+            let defaults: UserDefaults? = InMemoryUserDefaults()
+            if let defaults {
                 expect(defaults.object(forKey: PulseBarAICacheKeys.cachedTodayUSD) == nil,
                        "Temp defaults suite starts clean")
                 let initial = PulseBarAICacheState.read(from: defaults)

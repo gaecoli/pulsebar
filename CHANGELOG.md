@@ -2,6 +2,19 @@
 
 All notable changes to PulseBar are documented here.
 
+## [v2.2.22] - 2027-01-02
+
+### Design & UX
+- **Nordic Slate & Sapphire UI Overhaul**: Unified 6-tab visual rhythm (`10pt` card spacing, `12pt` padding, `26×26` `CardIconBadge` headers), light/dark adaptive semantic palette, hoverable rounded header controls & sidebar tabs (isolated child views, zero parent re-render), and native auto-hiding scrollbars.
+- **Calm Linear/Apple AI Quota Cards**: Bundled **44 official AI brand icons** (light + dark 64px Retina PNGs, plus automatic local `.app` and monogram fallbacks), equal-height 2-column quota rows, calm neutral card surfaces (zero pink/red alert boxes), and macOS-style sapphire/amber/muted-coral quota bars.
+- **Installed Apps & Disk Lens Polish**: Stripped `.app` suffixes from display names in Disk Lens (Treemap, Bar Chart, breadcrumbs, rows) and App Uninstaller, added real macOS app icons in Disk Lens, and replaced Bluetooth battery bars with macOS Control-Center style proportional mini battery glyphs.
+- **Safety & Controls**: Added default-Cancel confirmations across high-risk actions (stop process/port, purge artifacts, clean installers, large file trash, screen wipe, optimize, startup toggle, self-upgrade, quit menu bar app), ESC clears search before closing, sidebar quick-settings button, QuickMenu inline feedback strip, and fixed QuickMenu downward anchor drift.
+
+### Performance & Reliability
+- **Sub-Millisecond Sync Tick (`P99 0.504 ms`)**: Moved Finder disk capacity (`FinderDiskCache` async single-flight), process scanning (`processQueue`), and SoC temperature (`temperatureQueue`) off synchronous ticks; cached `mach_host_self()` host port to eliminate Mach send-right accumulation.
+- **Accurate Telemetry & Attribution**: Unified 64/32-bit per-interface `NetworkRateState` (zero wraparound/switch spikes), `MetricSmoother`, `ProjectUsageRequests` ordering, `weekByModel` / `monthByModel` daily cost rollups, and separated native RSS fallback labels from system snapshot labels.
+- **Security & Testing**: Hardened admin-elevated app uninstall (restricted to direct non-symlink `/Applications/*.app`, `180s` auth timeout, zero root `mkdir`/`chown`, accurate partial-batch accounting) and expanded isolated zero-pollution regression tests to **824 passed + 34 incremental regressions**.
+
 ## [v2.2.11] - 2026-12-31
 
 ### Performance & Security

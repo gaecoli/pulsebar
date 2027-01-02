@@ -3,8 +3,10 @@ import Darwin
 import SQLite3
 
 // MARK: - On-Demand High-Performance AI Project Usage Attribution
-// Zero background cost: scans strictly on demand, caches compact per-file summaries keyed by (mtimeNS, size),
-// uses SIMD `Darwin.memmem` pre-filtering + multi-core `concurrentPerform` on cold scans, and clears on panel hide.
+// Zero background cost: scans strictly on demand on a dedicated utility queue,
+// caches compact per-file summaries keyed by (path, home, tz, mtimeNS, size, depMtimeNS),
+// guards write-back with a generation counter so panel-hide `clearCache()` can never race with an in-flight scan,
+// and aligns Antigravity/Claude/Copilot/OpenCode parsing rules with AITokenLedgerService.
 
 struct AIProjectUsage: Identifiable {
     struct ModelBreakdown: Identifiable {
@@ -32,6 +34,38 @@ struct AIProjectUsage: Identifiable {
     let lastActiveDay: String
 }
 
+// Owned by MonitorStore on the main queue. Scans return a ticket to the same owner.
+struct ProjectUsageRequests {
+    struct Request {
+        let range: TokenRange
+        let generation: UInt64
+        let cached: [AIProjectUsage]?
+    }
+    private static let lifetime: TimeInterval = 3
+    private var generation: UInt64 = 0
+    private var cache: [TokenRange: (ts: Date, items: [AIProjectUsage])] = [:]
+
+    mutating func begin(_ range: TokenRange, force: Bool, now: Date) -> Request {
+        // A cache hit also supersedes any outstanding scan.
+        generation &+= 1
+        if !force, let hit = cache[range], now.timeIntervalSince(hit.ts) < Self.lifetime {
+            return Request(range: range, generation: generation, cached: hit.items)
+        }
+        return Request(range: range, generation: generation, cached: nil)
+    }
+
+    mutating func complete(_ request: Request, items: [AIProjectUsage], now: Date) -> Bool {
+        guard request.generation == generation else { return false }
+        cache[request.range] = (now, items)
+        return true
+    }
+
+    mutating func clear() {
+        generation &+= 1
+        cache.removeAll(keepingCapacity: false)
+    }
+}
+
 enum AIProjectAttributionService {
     private static let projectMarkers = [
         ".git", "package.json", "Package.swift", "Cargo.toml",
@@ -42,7 +76,6 @@ enum AIProjectAttributionService {
         "home", "tmp", "temp", "var", "users", "library", "applications", "desktop", "downloads", "documents"
     ]
 
-    // Compact per-file cached summary (~500B per file, cleared on panel hide -> 0 idle RAM, <2ms warm P99!)
     private struct FileDayRecord {
         let day: String
         let model: String
@@ -52,6 +85,7 @@ enum AIProjectAttributionService {
     private struct CachedFileSummary {
         let mtimeNS: Int64
         let size: Int64
+        let depMtimeNS: Int64
         let projectPath: String?
         let fallbackName: String
         let title: String?
@@ -60,14 +94,27 @@ enum AIProjectAttributionService {
         let records: [FileDayRecord]
     }
 
+    private struct CacheKey: Hashable {
+        let path: String
+        let home: String
+        let tzID: String
+    }
+
+    private struct OpenCodeCacheKey: Hashable {
+        let dbPath: String
+        let tzID: String
+    }
+
     private static let cacheLock = NSLock()
-    nonisolated(unsafe) private static var fileCache: [String: CachedFileSummary] = [:]
-    nonisolated(unsafe) private static var openCodeCache: (mtimeNS: Int64, records: [(projectPath: String?, fallbackName: String, sessionKey: String, record: FileDayRecord)])?
+    nonisolated(unsafe) private static var cacheGeneration: UInt64 = 0
+    nonisolated(unsafe) private static var fileCache: [CacheKey: CachedFileSummary] = [:]
+    nonisolated(unsafe) private static var openCodeCache: [OpenCodeCacheKey: (mtimeNS: Int64, walMtimeNS: Int64, records: [(projectPath: String?, fallbackName: String, sessionKey: String, record: FileDayRecord)])] = [:]
 
     static func clearCache() {
         cacheLock.lock()
+        cacheGeneration &+= 1
         fileCache.removeAll(keepingCapacity: false)
-        openCodeCache = nil
+        openCodeCache.removeAll(keepingCapacity: false)
         cacheLock.unlock()
     }
 
@@ -88,6 +135,12 @@ enum AIProjectAttributionService {
         }
     }
 
+    private static func fileMtimeNS(_ path: String) -> Int64 {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else { return 0 }
+        return Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+    }
+
     private final class MutableProject {
         let id: String
         let name: String
@@ -102,7 +155,7 @@ enum AIProjectAttributionService {
         var sessionKeys: Set<String> = []
         var toolTokens: [String: Int64] = [:]
         var modelStats: [String: (tool: String, model: String, tokens: Int64, usd: Double)] = [:]
-        var titles: [(day: String, title: String)] = []
+        var titleDays: [String: String] = [:]
         var lastDay: String = ""
 
         init(id: String, name: String, path: String?) {
@@ -145,8 +198,10 @@ enum AIProjectAttributionService {
                 lastDay = day
             }
             if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-                if !titles.contains(where: { $0.title == t }) {
-                    titles.append((day, t))
+                if let prevDay = titleDays[t] {
+                    if day > prevDay { titleDays[t] = day }
+                } else {
+                    titleDays[t] = day
                 }
             }
         }
@@ -158,10 +213,10 @@ enum AIProjectAttributionService {
                 .sorted { $0.tokens > $1.tokens }
                 .prefix(4)
                 .map { AIProjectUsage.ModelBreakdown(id: "\($0.tool)|\($0.model)", tool: $0.tool, model: $0.model, tokens: $0.tokens, usd: $0.usd) }
-            let sortedTitles = titles
-                .sorted { $0.day > $1.day }
+            let sortedTitles = titleDays
+                .sorted { $0.value > $1.value }
                 .prefix(3)
-                .map(\.title)
+                .map(\.key)
             return AIProjectUsage(
                 id: id,
                 name: name,
@@ -185,8 +240,14 @@ enum AIProjectAttributionService {
     static func scan(
         range: TokenRange,
         home: String = NSHomeDirectory(),
-        timeZone: TimeZone = AITokenLedgerService.shared.ledgerTimeZone
+        timeZone: TimeZone = .current
     ) -> [AIProjectUsage] {
+        cacheLock.lock()
+        let startGen = cacheGeneration
+        cacheLock.unlock()
+
+        let stdHome = (home as NSString).standardizingPath
+        let tzID = timeZone.identifier
         let now = Date()
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
@@ -221,23 +282,23 @@ enum AIProjectAttributionService {
             return day >= minDay && day != "unknown"
         }
 
-        // 1. Discover candidate files with stat metadata
         enum SourceKind { case antigravity, copilot, claude, codex }
         struct Candidate {
             let kind: SourceKind
             let path: String
             let mtimeNS: Int64
             let size: Int64
+            let depMtimeNS: Int64
         }
 
         var candidates: [Candidate] = []
         let agyRoots = [
-            "\(home)/Library/Application Support/orca/agy-sessions",
-            "\(home)/.gemini/antigravity/brain",
-            "\(home)/.gemini/antigravity-cli/brain"
+            "\(stdHome)/Library/Application Support/orca/agy-sessions",
+            "\(stdHome)/.gemini/antigravity/brain",
+            "\(stdHome)/.gemini/antigravity-cli/brain"
         ]
-        // Fast direct-probe for Orca agy-sessions: avoids walking thousands of unrelated cache/media_cas/builtin files!
-        func probeBrainDir(_ brainDir: String) {
+
+        func probeBrainDir(_ brainDir: String, summaryDBMtime: Int64) {
             guard let dp = Darwin.opendir(brainDir) else { return }
             defer { Darwin.closedir(dp) }
             while let ep = Darwin.readdir(dp) {
@@ -251,10 +312,11 @@ enum AIProjectAttributionService {
                 if Darwin.lstat(logPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG {
                     if let minMtime, Double(st.st_mtimespec.tv_sec) < minMtime { continue }
                     let mns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-                    candidates.append(Candidate(kind: .antigravity, path: logPath, mtimeNS: mns, size: st.st_size))
+                    candidates.append(Candidate(kind: .antigravity, path: logPath, mtimeNS: mns, size: st.st_size, depMtimeNS: summaryDBMtime))
                 }
             }
         }
+
         if let dp = Darwin.opendir(agyRoots[0]) {
             defer { Darwin.closedir(dp) }
             while let ep = Darwin.readdir(dp) {
@@ -263,40 +325,49 @@ enum AIProjectAttributionService {
                     $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.d_namlen) + 1) { String(cString: $0) }
                 }
                 if sess.hasPrefix(".") { continue }
-                probeBrainDir("\(agyRoots[0])/\(sess)/brain")
+                let sessPath = "\(agyRoots[0])/\(sess)"
+                let dbMtime = max(
+                    fileMtimeNS("\(sessPath)/conversation_summaries.db"),
+                    fileMtimeNS("\(sessPath)/conversation_summaries.db-wal")
+                )
+                probeBrainDir("\(sessPath)/brain", summaryDBMtime: dbMtime)
             }
         }
-        probeBrainDir(agyRoots[1])
-        probeBrainDir(agyRoots[2])
-        walkFiles(root: "\(home)/.copilot/session-state", maxDepth: 4) { path, st in
+        probeBrainDir(agyRoots[1], summaryDBMtime: 0)
+        probeBrainDir(agyRoots[2], summaryDBMtime: 0)
+
+        walkFiles(root: "\(stdHome)/.copilot/session-state", maxDepth: 4) { path, st in
             guard path.hasSuffix(".jsonl") else { return }
             if let minMtime, Double(st.st_mtimespec.tv_sec) < minMtime { return }
             let mns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-            candidates.append(Candidate(kind: .copilot, path: path, mtimeNS: mns, size: st.st_size))
+            let yamlMtime = fileMtimeNS("\((path as NSString).deletingLastPathComponent)/workspace.yaml")
+            candidates.append(Candidate(kind: .copilot, path: path, mtimeNS: mns, size: st.st_size, depMtimeNS: yamlMtime))
         }
-        walkFiles(root: "\(home)/.claude/projects", maxDepth: 4) { path, st in
+        walkFiles(root: "\(stdHome)/.claude/projects", maxDepth: 4) { path, st in
             guard path.hasSuffix(".jsonl") else { return }
             if let minMtime, Double(st.st_mtimespec.tv_sec) < minMtime { return }
             let mns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-            candidates.append(Candidate(kind: .claude, path: path, mtimeNS: mns, size: st.st_size))
+            candidates.append(Candidate(kind: .claude, path: path, mtimeNS: mns, size: st.st_size, depMtimeNS: 0))
         }
-        for r in ["\(home)/.codex/sessions", "\(home)/.codex/archived_sessions"] {
+        for r in ["\(stdHome)/.codex/sessions", "\(stdHome)/.codex/archived_sessions"] {
             walkFiles(root: r, maxDepth: 5) { path, st in
                 guard path.hasSuffix(".jsonl") else { return }
                 if let minMtime, Double(st.st_mtimespec.tv_sec) < minMtime { return }
                 let mns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-                candidates.append(Candidate(kind: .codex, path: path, mtimeNS: mns, size: st.st_size))
+                candidates.append(Candidate(kind: .codex, path: path, mtimeNS: mns, size: st.st_size, depMtimeNS: 0))
             }
         }
 
-        // 2. Partition cache hits vs cache misses (O(1) stat validation!)
+        // Partition cache hits vs misses (keyed by path + home + tz + mtimeNS + size + depMtimeNS)
         var cachedHits: [CachedFileSummary] = []
         var misses: [Candidate] = []
         cachedHits.reserveCapacity(candidates.count)
 
         cacheLock.lock()
         for c in candidates {
-            if let hit = fileCache[c.path], hit.mtimeNS == c.mtimeNS && hit.size == c.size {
+            let key = CacheKey(path: c.path, home: stdHome, tzID: tzID)
+            if let hit = fileCache[key],
+               hit.mtimeNS == c.mtimeNS && hit.size == c.size && hit.depMtimeNS == c.depMtimeNS {
                 cachedHits.append(hit)
             } else {
                 misses.append(c)
@@ -304,7 +375,6 @@ enum AIProjectAttributionService {
         }
         cacheLock.unlock()
 
-        // 3. Parse ONLY cache misses in parallel across cores!
         if !misses.isEmpty {
             var agySummaries: [String: (workspace: String?, title: String?)] = [:]
             if misses.contains(where: { $0.kind == .antigravity }) {
@@ -356,39 +426,46 @@ enum AIProjectAttributionService {
                     switch c.kind {
                     case .antigravity:
                         slotResults[idx] = parseAntigravityFile(
-                            path: c.path, mtimeNS: c.mtimeNS, size: c.size,
-                            home: home, summaryMap: summariesSnapshot, parseISODay: parseDay
+                            path: c.path, mtimeNS: c.mtimeNS, size: c.size, depMtimeNS: c.depMtimeNS,
+                            home: stdHome, summaryMap: summariesSnapshot, parseISODay: parseDay
                         )
                     case .copilot:
                         slotResults[idx] = parseCopilotFile(
-                            path: c.path, mtimeNS: c.mtimeNS, size: c.size,
-                            home: home, parseISODay: parseDay
+                            path: c.path, mtimeNS: c.mtimeNS, size: c.size, depMtimeNS: c.depMtimeNS,
+                            home: stdHome, parseISODay: parseDay
                         )
                     case .claude:
                         slotResults[idx] = parseClaudeFile(
-                            path: c.path, mtimeNS: c.mtimeNS, size: c.size,
-                            home: home, parseISODay: parseDay
+                            path: c.path, mtimeNS: c.mtimeNS, size: c.size, depMtimeNS: c.depMtimeNS,
+                            home: stdHome, parseISODay: parseDay
                         )
                     case .codex:
                         slotResults[idx] = parseCodexFile(
-                            path: c.path, mtimeNS: c.mtimeNS, size: c.size,
-                            home: home, parseISODay: parseDay
+                            path: c.path, mtimeNS: c.mtimeNS, size: c.size, depMtimeNS: c.depMtimeNS,
+                            home: stdHome, parseISODay: parseDay
                         )
                     }
                 }
             }
 
+            // Guard cache write-back with cacheGeneration so panel-hide `clearCache()` is never undone!
             cacheLock.lock()
+            let canWriteCache = (cacheGeneration == startGen)
+            if canWriteCache && fileCache.count > 512 {
+                fileCache.removeAll(keepingCapacity: true)
+            }
             for i in 0..<missCount {
                 if let parsed = slotResults[i] {
-                    fileCache[misses[i].path] = parsed
+                    if canWriteCache {
+                        fileCache[CacheKey(path: misses[i].path, home: stdHome, tzID: tzID)] = parsed
+                    }
                     cachedHits.append(parsed)
                 }
             }
             cacheLock.unlock()
         }
 
-        // 4. Aggregate all matched summaries into project buckets (<0.3ms)
+        // Aggregate matched summaries into project buckets
         var projects: [String: MutableProject] = [:]
         func bucketFor(_ projectPath: String?, _ fallbackName: String) -> MutableProject {
             if let rawPath = projectPath, !rawPath.isEmpty {
@@ -426,8 +503,7 @@ enum AIProjectAttributionService {
             }
         }
 
-        // 5. OpenCode SQLite (mtime-cached)
-        for item in loadOpenCodeRecords(home: home, df: df) where dayMatches(item.record.day) {
+        for item in loadOpenCodeRecords(home: stdHome, tzID: tzID, df: df, startGen: startGen) where dayMatches(item.record.day) {
             let proj = bucketFor(item.projectPath, item.fallbackName)
             proj.add(
                 sessionKey: item.sessionKey,
@@ -470,7 +546,7 @@ enum AIProjectAttributionService {
         return genericFolderNames.contains(last)
     }
 
-    private static func inferProjectRoot(fromFileOrDir rawPath: String, home: String, fm: FileManager) -> String? {
+    static func inferProjectRoot(fromFileOrDir rawPath: String, home: String, fm: FileManager = .default) -> String? {
         let std = (rawPath as NSString).standardizingPath
         guard std.hasPrefix("/"), !isScratchOrInternal(std) else { return nil }
         let stdHome = (home as NSString).standardizingPath
@@ -482,7 +558,10 @@ enum AIProjectAttributionService {
                 cur = (cur as NSString).deletingLastPathComponent
             }
         } else {
-            cur = (cur as NSString).deletingLastPathComponent
+            // If path doesn't exist on disk, only trim last component when it looks like a file with extension
+            if !(cur as NSString).pathExtension.isEmpty {
+                cur = (cur as NSString).deletingLastPathComponent
+            }
         }
 
         var probe = cur
@@ -521,21 +600,16 @@ enum AIProjectAttributionService {
         return uri.hasPrefix("/") ? uri : nil
     }
 
-    // MARK: - Antigravity Parser
+    // MARK: - Antigravity Parser (step_index ?? 0 matches AITokenLedgerService)
 
     private static func loadAntigravitySummaries(dbPath: String) -> [String: (workspace: String?, title: String?)] {
         var out: [String: (String?, String?)] = [:]
         guard FileManager.default.fileExists(atPath: dbPath) else { return out }
         var db: OpaquePointer?
-        let uri = "file:\(dbPath)?mode=ro&immutable=1"
-        if sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) != SQLITE_OK {
-            if db != nil { sqlite3_close(db); db = nil }
-            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-                if db != nil { sqlite3_close(db) }
-                return out
-            }
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if db != nil { sqlite3_close(db) }
+            return out
         }
-        guard let db else { return out }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 300)
 
@@ -565,10 +639,11 @@ enum AIProjectAttributionService {
         path: String,
         mtimeNS: Int64,
         size: Int64,
+        depMtimeNS: Int64,
         home: String,
         summaryMap: [String: (workspace: String?, title: String?)],
         parseISODay: (String?) -> String
-    ) -> CachedFileSummary {
+    ) -> CachedFileSummary? {
         struct AgyLine: Decodable {
             let step_index: Int?
             let source: String?
@@ -596,50 +671,47 @@ enum AIProjectAttributionService {
         var projectVotes: [String: Int] = [:]
         var totalVoteCount = 0
 
-        forEachLineRaw(in: path) { ptr, len in
+        let opened = forEachLineRaw(in: path) { ptr, len in
             let hasModel = containsNeedle(ptr, len, needleModel)
             let needsVote = totalVoteCount < 6 && containsNeedle(ptr, len, needleTools)
             guard hasModel || needsVote else { return }
 
-            let lineData = Data(bytes: ptr, count: len)
-            if needsVote, let regex = pathRegex, let text = String(data: lineData, encoding: .utf8) {
-                let ns = text as NSString
-                let matches = regex.matches(in: text, range: NSRange(location: 0, length: min(ns.length, 4096)))
-                for m in matches.prefix(5) {
-                    let candidate = ns.substring(with: m.range)
-                    if let root = inferProjectRoot(fromFileOrDir: candidate, home: home, fm: fm) {
-                        projectVotes[root, default: 0] += 1
-                        totalVoteCount += 1
+            autoreleasepool {
+                let lineData = Data(bytes: ptr, count: len)
+                if needsVote, let regex = pathRegex, let text = String(data: lineData, encoding: .utf8) {
+                    let ns = text as NSString
+                    let matches = regex.matches(in: text, range: NSRange(location: 0, length: min(ns.length, 4096)))
+                    for m in matches.prefix(5) {
+                        let candidate = ns.substring(with: m.range)
+                        if let root = inferProjectRoot(fromFileOrDir: candidate, home: home, fm: fm) {
+                            projectVotes[root, default: 0] += 1
+                            totalVoteCount += 1
+                        }
                     }
                 }
+
+                guard hasModel, let rec = try? dec.decode(AgyLine.self, from: lineData), rec.source == "MODEL" else { return }
+                let inp = rec.input_tokens ?? 0
+                let out = rec.output_tokens ?? 0
+                let cr = rec.cache_read_tokens ?? 0
+                let cw = rec.cache_write_tokens ?? 0
+                guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
+                let day = parseISODay(rec.created_at)
+                let mdl = (rec.model?.isEmpty == false) ? rec.model! : "antigravity-default"
+                let b = TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)
+                stepBuckets[rec.step_index ?? 0] = FileDayRecord(day: day, model: mdl, bucket: b)
             }
-
-            guard hasModel, let rec = try? dec.decode(AgyLine.self, from: lineData), rec.source == "MODEL" else { return }
-            let inp = rec.input_tokens ?? 0
-            let out = rec.output_tokens ?? 0
-            let cr = rec.cache_read_tokens ?? 0
-            let cw = rec.cache_write_tokens ?? 0
-            guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
-            let day = parseISODay(rec.created_at)
-            let mdl = (rec.model?.isEmpty == false) ? rec.model! : "antigravity-default"
-            let b = TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)
-            stepBuckets[rec.step_index ?? stepBuckets.count] = FileDayRecord(day: day, model: mdl, bucket: b)
         }
+        guard opened else { return nil }
 
-        let metaWS = meta?.workspace
+        let metaRoot = meta?.workspace.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) }
         let votedProject = projectVotes.max(by: { $0.value < $1.value })?.key
-        let chosenPath: String?
-        if let ws = metaWS, !isGenericWorkspace(ws, home: home) {
-            chosenPath = ws
-        } else if let votedProject {
-            chosenPath = votedProject
-        } else {
-            chosenPath = metaWS
-        }
+        let chosenPath = metaRoot ?? votedProject
 
         return CachedFileSummary(
             mtimeNS: mtimeNS,
             size: size,
+            depMtimeNS: depMtimeNS,
             projectPath: chosenPath,
             fallbackName: L("未归类会话", "General Chats"),
             title: meta?.title,
@@ -649,15 +721,16 @@ enum AIProjectAttributionService {
         )
     }
 
-    // MARK: - Copilot Parser
+    // MARK: - Copilot Parser (matches AITokenLedgerService first-seen legacy vs usage_record precedence)
 
     private static func parseCopilotFile(
         path: String,
         mtimeNS: Int64,
         size: Int64,
+        depMtimeNS: Int64,
         home: String,
         parseISODay: (String?) -> String
-    ) -> CachedFileSummary {
+    ) -> CachedFileSummary? {
         struct CopEntry: Decodable {
             struct Metric: Decodable {
                 struct U: Decodable {
@@ -710,74 +783,83 @@ enum AIProjectAttributionService {
         }
 
         var seenIDs = Set<String>()
-        var hasUsageRecord = false
-        var hasAssistantUsage = false
-        var usageRecords: [FileDayRecord] = []
-        var assistantRecords: [FileDayRecord] = []
-        var shutdownRecords: [FileDayRecord] = []
+        var sawUsageRecord = false
+        var sawLegacy = false
+        var sawAssistant = false
+        var records: [FileDayRecord] = []
 
-        forEachLineRaw(in: path) { ptr, len in
+        let opened = forEachLineRaw(in: path) { ptr, len in
             let interesting = containsNeedle(ptr, len, needleUsage)
                 || containsNeedle(ptr, len, needleToken)
                 || (cwd == nil && containsNeedle(ptr, len, needleCwd))
             guard interesting else { return }
-            let lineData = Data(bytes: ptr, count: len)
-            guard let rec = try? dec.decode(CopEntry.self, from: lineData), let d = rec.data else { return }
-            if rec.type == "session.context_changed", let c = d.cwd, !c.isEmpty, cwd == nil {
-                cwd = c
-            }
-            if let id = rec.id, !id.isEmpty, !seenIDs.insert(id).inserted { return }
-            let day = parseISODay(rec.timestamp)
+            autoreleasepool {
+                let lineData = Data(bytes: ptr, count: len)
+                guard let rec = try? dec.decode(CopEntry.self, from: lineData), let d = rec.data else { return }
+                if rec.type == "session.context_changed", let c = d.cwd, !c.isEmpty, cwd == nil {
+                    cwd = c
+                }
+                if let id = rec.id, !id.isEmpty, !seenIDs.insert(id).inserted { return }
+                let day = parseISODay(rec.timestamp)
 
-            if rec.type == "session.usage_record", let u = d.usage, let model = u.model, !model.isEmpty {
-                let cr = max(0, u.cacheReadTokens ?? 0), cw = max(0, u.cacheWriteTokens ?? 0)
-                let totalIn = max(0, u.inputTokens ?? 0)
-                guard cr <= totalIn, cw <= totalIn - cr else { return }
-                let inp = totalIn - cr - cw, out = max(0, u.outputTokens ?? 0)
-                if inp > 0 || out > 0 || cr > 0 || cw > 0 {
-                    hasUsageRecord = true
-                    usageRecords.append(FileDayRecord(day: day, model: model, bucket: TokenBucket(input: inp, output: out, reasoningOutput: u.reasoningTokens, cacheRead: cr, cacheWrite: cw, events: 1)))
-                }
-            } else if rec.type == "assistant.usage" {
-                let inp = d.inputTokens ?? 0, out = d.outputTokens ?? 0, cr = d.cacheReadTokens ?? 0, cw = d.cacheWriteTokens ?? 0
-                if inp > 0 || out > 0 || cr > 0 || cw > 0 {
-                    hasAssistantUsage = true
-                    assistantRecords.append(FileDayRecord(day: day, model: d.model ?? "copilot-default", bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)))
-                }
-            } else if rec.type == "session.shutdown", let mm = d.modelMetrics {
-                for (mdl, m) in mm {
-                    guard let u = m.usage else { continue }
-                    let inp = u.inputTokens ?? 0, out = u.outputTokens ?? 0, cr = u.cacheReadTokens ?? 0, cw = u.cacheWriteTokens ?? 0
+                if rec.type == "session.usage_record", let u = d.usage {
+                    guard rec.id?.isEmpty == false, !sawLegacy, let model = u.model, !model.isEmpty else { return }
+                    let cr = max(0, u.cacheReadTokens ?? 0), cw = max(0, u.cacheWriteTokens ?? 0)
+                    let totalIn = max(0, u.inputTokens ?? 0)
+                    guard cr <= totalIn, cw <= totalIn - cr else { return }
+                    let inp = totalIn - cr - cw, out = max(0, u.outputTokens ?? 0)
                     if inp > 0 || out > 0 || cr > 0 || cw > 0 {
-                        shutdownRecords.append(FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)))
+                        sawUsageRecord = true
+                        records.append(FileDayRecord(day: day, model: model, bucket: TokenBucket(input: inp, output: out, reasoningOutput: u.reasoningTokens, cacheRead: cr, cacheWrite: cw, events: 1)))
+                    }
+                } else if rec.type == "assistant.usage" {
+                    guard !sawUsageRecord else { return }
+                    let inp = d.inputTokens ?? 0, out = d.outputTokens ?? 0, cr = d.cacheReadTokens ?? 0, cw = d.cacheWriteTokens ?? 0
+                    if inp > 0 || out > 0 || cr > 0 || cw > 0 {
+                        sawLegacy = true
+                        sawAssistant = true
+                        records.append(FileDayRecord(day: day, model: d.model ?? "copilot-default", bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)))
+                    }
+                } else if rec.type == "session.shutdown", let mm = d.modelMetrics {
+                    guard !sawUsageRecord, !sawAssistant else { return }
+                    sawLegacy = true
+                    for (mdl, m) in mm {
+                        guard let u = m.usage else { continue }
+                        let inp = u.inputTokens ?? 0, out = u.outputTokens ?? 0, cr = u.cacheReadTokens ?? 0, cw = u.cacheWriteTokens ?? 0
+                        if inp > 0 || out > 0 || cr > 0 || cw > 0 {
+                            records.append(FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1)))
+                        }
                     }
                 }
             }
         }
+        guard opened else { return nil }
 
-        let chosen = hasUsageRecord ? usageRecords : (hasAssistantUsage ? assistantRecords : shutdownRecords)
-        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) ?? $0 }
+        // Never fall back to raw /tmp or home cwd when inferProjectRoot rejects it!
+        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) }
         return CachedFileSummary(
             mtimeNS: mtimeNS,
             size: size,
+            depMtimeNS: depMtimeNS,
             projectPath: resolved,
             fallbackName: "Copilot",
             title: title,
             tool: "copilot",
             sessionKey: "cop:\(path)",
-            records: compactDayRecords(chosen)
+            records: compactDayRecords(records)
         )
     }
 
-    // MARK: - Claude Code Parser
+    // MARK: - Claude Code Parser (skips <synthetic> zero-IO matching AITokenLedgerService)
 
     private static func parseClaudeFile(
         path: String,
         mtimeNS: Int64,
         size: Int64,
+        depMtimeNS: Int64,
         home: String,
         parseISODay: (String?) -> String
-    ) -> CachedFileSummary {
+    ) -> CachedFileSummary? {
         struct ClaudeLine: Decodable {
             struct Msg: Decodable {
                 struct U: Decodable {
@@ -803,29 +885,33 @@ enum AIProjectAttributionService {
         var byReq: [String: FileDayRecord] = [:]
         var anonIdx = 0
 
-        forEachLineRaw(in: path) { ptr, len in
+        let opened = forEachLineRaw(in: path) { ptr, len in
             guard containsNeedle(ptr, len, needleAssistant) || (cwd == nil && containsNeedle(ptr, len, needleCwd)) else { return }
-            let lineData = Data(bytes: ptr, count: len)
-            guard let rec = try? dec.decode(ClaudeLine.self, from: lineData) else { return }
-            if cwd == nil, let c = rec.cwd, !c.isEmpty { cwd = c }
-            guard rec.type == "assistant", let msg = rec.message, let u = msg.usage else { return }
-            let inp = u.input_tokens ?? 0, out = u.output_tokens ?? 0
-            let cr = u.cache_read_input_tokens ?? 0, cw = u.cache_creation_input_tokens ?? 0
-            guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
-            let day = parseISODay(rec.timestamp)
-            let mdl = (msg.model?.isEmpty == false) ? msg.model! : "claude-unknown"
-            let reqID = (rec.requestId?.isEmpty == false) ? rec.requestId! : (msg.id ?? "anon:\(anonIdx)")
-            anonIdx += 1
-            byReq[reqID] = FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1))
+            autoreleasepool {
+                let lineData = Data(bytes: ptr, count: len)
+                guard let rec = try? dec.decode(ClaudeLine.self, from: lineData) else { return }
+                if cwd == nil, let c = rec.cwd, !c.isEmpty { cwd = c }
+                guard rec.type == "assistant", let msg = rec.message, let u = msg.usage else { return }
+                let inp = u.input_tokens ?? 0, out = u.output_tokens ?? 0
+                let cr = u.cache_read_input_tokens ?? 0, cw = u.cache_creation_input_tokens ?? 0
+                if msg.model == "<synthetic>" && inp == 0 && out == 0 { return }
+                guard inp > 0 || out > 0 || cr > 0 || cw > 0 else { return }
+                let day = parseISODay(rec.timestamp)
+                let mdl = (msg.model?.isEmpty == false) ? msg.model! : "claude-unknown"
+                let reqID = (rec.requestId?.isEmpty == false) ? rec.requestId! : (msg.id ?? "anon:\(anonIdx)")
+                anonIdx += 1
+                byReq[reqID] = FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: cw, events: 1))
+            }
         }
+        guard opened else { return nil }
 
-        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) ?? $0 }
-        let slugFallback = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) }
         return CachedFileSummary(
             mtimeNS: mtimeNS,
             size: size,
+            depMtimeNS: depMtimeNS,
             projectPath: resolved,
-            fallbackName: slugFallback.isEmpty ? "Claude" : slugFallback,
+            fallbackName: "Claude",
             title: nil,
             tool: "claude",
             sessionKey: "claude:\(path)",
@@ -839,9 +925,10 @@ enum AIProjectAttributionService {
         path: String,
         mtimeNS: Int64,
         size: Int64,
+        depMtimeNS: Int64,
         home: String,
         parseISODay: (String?) -> String
-    ) -> CachedFileSummary {
+    ) -> CachedFileSummary? {
         struct CodexLine: Decodable {
             struct PL: Decodable {
                 struct Info: Decodable {
@@ -874,33 +961,37 @@ enum AIProjectAttributionService {
         var lastTotal: Int64 = 0
         var records: [FileDayRecord] = []
 
-        forEachLineRaw(in: path) { ptr, len in
+        let opened = forEachLineRaw(in: path) { ptr, len in
             guard containsNeedle(ptr, len, needleToken) || (cwd == nil && containsNeedle(ptr, len, needleSessionMeta)) else { return }
-            let lineData = Data(bytes: ptr, count: len)
-            guard let rec = try? dec.decode(CodexLine.self, from: lineData), let pl = rec.payload else { return }
-            if rec.type == "session_meta", let c = pl.cwd, !c.isEmpty { cwd = c }
-            if let m = pl.model, !m.isEmpty { lastModel = m }
-            guard rec.type == "event_msg", pl.type == "token_count", let info = pl.info, let u = info.last_token_usage else { return }
-            if let tot = info.total_token_usage?.total_tokens, tot > 0 {
-                if tot <= lastTotal { return }
-                lastTotal = tot
+            autoreleasepool {
+                let lineData = Data(bytes: ptr, count: len)
+                guard let rec = try? dec.decode(CodexLine.self, from: lineData), let pl = rec.payload else { return }
+                if rec.type == "session_meta", let c = pl.cwd, !c.isEmpty { cwd = c }
+                if let m = pl.model, !m.isEmpty { lastModel = m }
+                guard rec.type == "event_msg", pl.type == "token_count", let info = pl.info, let u = info.last_token_usage else { return }
+                if let tot = info.total_token_usage?.total_tokens, tot > 0 {
+                    if tot <= lastTotal { return }
+                    lastTotal = tot
+                }
+                let day = parseISODay(rec.timestamp)
+                let cached = u.cached_input_tokens ?? 0
+                var uncached = u.input_tokens ?? 0
+                if cached > 0 && uncached >= cached { uncached -= cached }
+                let out = u.output_tokens ?? 0, cw = u.cache_write_input_tokens ?? 0
+                if uncached == 0 && out == 0 && cached == 0 && cw == 0 {
+                    guard let tt = u.total_tokens, tt > 0 else { return }
+                    uncached = tt
+                }
+                records.append(FileDayRecord(day: day, model: lastModel, bucket: TokenBucket(input: uncached, output: out, reasoningOutput: u.reasoning_output_tokens, cacheRead: cached, cacheWrite: cw, events: 1)))
             }
-            let day = parseISODay(rec.timestamp)
-            let cached = u.cached_input_tokens ?? 0
-            var uncached = u.input_tokens ?? 0
-            if cached > 0 && uncached >= cached { uncached -= cached }
-            let out = u.output_tokens ?? 0, cw = u.cache_write_input_tokens ?? 0
-            if uncached == 0 && out == 0 && cached == 0 && cw == 0 {
-                guard let tt = u.total_tokens, tt > 0 else { return }
-                uncached = tt
-            }
-            records.append(FileDayRecord(day: day, model: lastModel, bucket: TokenBucket(input: uncached, output: out, reasoningOutput: u.reasoning_output_tokens, cacheRead: cached, cacheWrite: cw, events: 1)))
         }
+        guard opened else { return nil }
 
-        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) ?? $0 }
+        let resolved = cwd.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) }
         return CachedFileSummary(
             mtimeNS: mtimeNS,
             size: size,
+            depMtimeNS: depMtimeNS,
             projectPath: resolved,
             fallbackName: "Codex",
             title: nil,
@@ -910,7 +1001,6 @@ enum AIProjectAttributionService {
         )
     }
 
-    // Compact per-file records by (day, model) so cached memory & aggregation stay tiny (~1-4 items per file!)
     private static func compactDayRecords(_ raw: [FileDayRecord]) -> [FileDayRecord] {
         var map: [String: FileDayRecord] = [:]
         for r in raw {
@@ -932,44 +1022,72 @@ enum AIProjectAttributionService {
         return Array(map.values)
     }
 
-    // MARK: - OpenCode SQLite (mtime-cached)
+    // MARK: - OpenCode SQLite (WAL-aware read-only, schema-probed, only caches on SQLITE_DONE)
+
+    private static func sqliteHasColumn(_ db: OpaquePointer, table: String, column: String) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let namePtr = sqlite3_column_text(stmt, 1), String(cString: namePtr) == column {
+                return true
+            }
+        }
+        return false
+    }
 
     private static func loadOpenCodeRecords(
         home: String,
-        df: DateFormatter
+        tzID: String,
+        df: DateFormatter,
+        startGen: UInt64
     ) -> [(projectPath: String?, fallbackName: String, sessionKey: String, record: FileDayRecord)] {
         let dbPath = "\(home)/.local/share/opencode/opencode.db"
-        var st = stat()
-        guard Darwin.lstat(dbPath, &st) == 0 else { return [] }
-        let mns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+        let mns = fileMtimeNS(dbPath)
+        guard mns > 0 else { return [] }
+        let walMns = fileMtimeNS("\(dbPath)-wal")
+        let cacheKey = OpenCodeCacheKey(dbPath: dbPath, tzID: tzID)
 
         cacheLock.lock()
-        if let cached = openCodeCache, cached.mtimeNS == mns {
+        if let cached = openCodeCache[cacheKey], cached.mtimeNS == mns && cached.walMtimeNS == walMns {
             cacheLock.unlock()
             return cached.records
         }
         cacheLock.unlock()
 
         var db: OpaquePointer?
-        let uri = "file:\(dbPath)?mode=ro&immutable=1"
-        if sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) != SQLITE_OK {
-            if db != nil { sqlite3_close(db); db = nil }
-            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-                if db != nil { sqlite3_close(db) }
-                return []
-            }
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if db != nil { sqlite3_close(db) }
+            return []
         }
-        guard let db else { return [] }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 300)
+        sqlite3_busy_timeout(db, 400)
 
-        let sql = """
-        SELECT m.session_id, m.time_created, m.data, COALESCE(NULLIF(p.worktree, ''), s.directory), p.name
-        FROM session_message m
-        LEFT JOIN session_v2 s ON m.session_id = s.id
-        LEFT JOIN project p ON s.project_id = p.id
-        WHERE m.data LIKE '%tokens%';
-        """
+        let hasSessionV2 = sqliteHasColumn(db, table: "session_v2", column: "id")
+        let hasProjectTable = sqliteHasColumn(db, table: "project", column: "worktree")
+        let hasSessionDir = hasSessionV2 && sqliteHasColumn(db, table: "session_v2", column: "directory")
+
+        let sql: String
+        if hasSessionV2 && hasProjectTable && hasSessionDir {
+            sql = """
+            SELECT m.session_id, m.time_created, m.data, COALESCE(NULLIF(p.worktree, ''), s.directory), p.name
+            FROM session_message m
+            LEFT JOIN session_v2 s ON m.session_id = s.id
+            LEFT JOIN project p ON s.project_id = p.id
+            WHERE m.data LIKE '%tokens%';
+            """
+        } else if hasSessionV2 && hasProjectTable {
+            sql = """
+            SELECT m.session_id, m.time_created, m.data, p.worktree, p.name
+            FROM session_message m
+            LEFT JOIN session_v2 s ON m.session_id = s.id
+            LEFT JOIN project p ON s.project_id = p.id
+            WHERE m.data LIKE '%tokens%';
+            """
+        } else {
+            sql = "SELECT session_id, time_created, data, NULL, NULL FROM session_message WHERE data LIKE '%tokens%';"
+        }
+
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
         defer { sqlite3_finalize(stmt) }
@@ -987,39 +1105,52 @@ enum AIProjectAttributionService {
             let tokens: Tok?
         }
 
+        let fm = FileManager.default
         let dec = JSONDecoder()
         var out: [(String?, String, String, FileDayRecord)] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var stepRC: Int32 = SQLITE_OK
+
+        while true {
+            stepRC = sqlite3_step(stmt)
+            if stepRC != SQLITE_ROW { break }
             let sid = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? "oc"
             let tsRaw = sqlite3_column_int64(stmt, 1)
             guard let cPtr = sqlite3_column_text(stmt, 2) else { continue }
             let len = Int(sqlite3_column_bytes(stmt, 2))
             guard len > 2 else { continue }
-            let worktree = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
+            let rawWorktree = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
             let pName = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
 
-            let data = Data(bytes: cPtr, count: len)
-            guard let msg = try? dec.decode(OCMsg.self, from: data), let t = msg.tokens else { continue }
-            let inp = t.input ?? 0, outTok = t.output ?? 0, cr = t.cache?.read ?? 0, cw = t.cache?.write ?? 0
-            guard inp > 0 || outTok > 0 || cr > 0 || cw > 0 else { continue }
+            autoreleasepool {
+                let data = Data(bytes: cPtr, count: len)
+                guard let msg = try? dec.decode(OCMsg.self, from: data), let t = msg.tokens else { return }
+                let inp = t.input ?? 0, outTok = t.output ?? 0, cr = t.cache?.read ?? 0, cw = t.cache?.write ?? 0
+                guard inp > 0 || outTok > 0 || cr > 0 || cw > 0 else { return }
 
-            var day = "unknown"
-            if tsRaw > 0 {
-                let sec = tsRaw > 1_000_000_000_000 ? Double(tsRaw) / 1000.0 : Double(tsRaw)
-                day = df.string(from: Date(timeIntervalSince1970: sec))
+                var day = "unknown"
+                if tsRaw > 0 {
+                    let sec = tsRaw > 1_000_000_000_000 ? Double(tsRaw) / 1000.0 : Double(tsRaw)
+                    day = df.string(from: Date(timeIntervalSince1970: sec))
+                }
+                let mdl = msg.modelID ?? msg.model ?? "opencode-default"
+                let resolved = rawWorktree.flatMap { inferProjectRoot(fromFileOrDir: $0, home: home, fm: fm) }
+                out.append((
+                    resolved,
+                    (pName?.isEmpty == false) ? pName! : "OpenCode",
+                    "oc:\(sid)",
+                    FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: outTok, reasoningOutput: t.reasoning, cacheRead: cr, cacheWrite: cw, events: 1))
+                ))
             }
-            let mdl = msg.modelID ?? msg.model ?? "opencode-default"
-            out.append((
-                worktree,
-                (pName?.isEmpty == false) ? pName! : "OpenCode",
-                "oc:\(sid)",
-                FileDayRecord(day: day, model: mdl, bucket: TokenBucket(input: inp, output: outTok, reasoningOutput: t.reasoning, cacheRead: cr, cacheWrite: cw, events: 1))
-            ))
         }
 
-        cacheLock.lock()
-        openCodeCache = (mns, out)
-        cacheLock.unlock()
+        // Only cache on clean SQLITE_DONE + matching cacheGeneration
+        if stepRC == SQLITE_DONE {
+            cacheLock.lock()
+            if cacheGeneration == startGen {
+                openCodeCache[cacheKey] = (mns, walMns, out)
+            }
+            cacheLock.unlock()
+        }
         return out
     }
 
@@ -1048,9 +1179,10 @@ enum AIProjectAttributionService {
         }
     }
 
-    private static func forEachLineRaw(in path: String, body: (UnsafeRawPointer, Int) -> Void) {
+    @discardableResult
+    private static func forEachLineRaw(in path: String, body: (UnsafeRawPointer, Int) -> Void) -> Bool {
         let fd = Darwin.open(path, O_RDONLY)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
 
         var carry = [UInt8]()
@@ -1098,5 +1230,6 @@ enum AIProjectAttributionService {
                 }
             }
         }
+        return true
     }
 }

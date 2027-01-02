@@ -34,6 +34,104 @@ struct ProcessSamplingState {
     }
 }
 
+// Keep one snapshot per sampler. Counters from different interfaces or widths
+// are not comparable, even when the new cumulative value is larger.
+struct NetworkRateState {
+    enum Source { case route64, link32 }
+    struct Bytes {
+        let rx: UInt64
+        let tx: UInt64
+    }
+    private static let minimumInterval: TimeInterval = 0.05
+    private var previous: (source: Source, uptime: TimeInterval, values: [String: Bytes])?
+
+    mutating func sample(_ values: [String: Bytes], source: Source, uptime: TimeInterval) -> (Double, Double) {
+        defer { previous = (source, uptime, values) }
+        guard let old = previous, old.source == source else { return (0, 0) }
+        let elapsed = uptime - old.uptime
+        guard elapsed >= Self.minimumInterval else { return (0, 0) }
+        var rx = 0.0, tx = 0.0
+        for (name, current) in values {
+            guard let prior = old.values[name] else { continue }
+            // A decrease can mean a reset or a wrap. Rebase only that direction.
+            if current.rx >= prior.rx { rx += Double(current.rx - prior.rx) }
+            if current.tx >= prior.tx { tx += Double(current.tx - prior.tx) }
+        }
+        return (rx / 1024 / elapsed, tx / 1024 / elapsed)
+    }
+
+    mutating func read() -> (Double, Double) {
+        if let values = Self.readInterfaceBytes64() {
+            return sample(values, source: .route64, uptime: ProcessInfo.processInfo.systemUptime)
+        }
+        if let values = Self.readInterfaceBytes32() {
+            return sample(values, source: .link32, uptime: ProcessInfo.processInfo.systemUptime)
+        }
+        previous = nil
+        return (0, 0)
+    }
+
+    // Direct 64-bit kernel interface byte counters via `sysctl(NET_RT_IFLIST2)` (~0.015ms, zero 4GB UInt32 wraparound, zero subprocesses).
+    private static func readInterfaceBytes64() -> [String: Bytes]? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var len: size_t = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &len, nil, 0) == 0, len > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: len)
+        guard sysctl(&mib, UInt32(mib.count), &buf, &len, nil, 0) == 0 else { return nil }
+
+        var result: [String: Bytes] = [:]
+        var offset = 0
+        buf.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while offset + MemoryLayout<if_msghdr>.size <= len {
+                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
+                let msgLen = Int(hdr.ifm_msglen)
+                guard msgLen > 0, offset + msgLen <= len else { break }
+                if Int32(hdr.ifm_type) == RTM_IFINFO2,
+                   msgLen >= MemoryLayout<if_msghdr2>.size {
+                    let hdr2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    let flags = hdr2.ifm_flags
+                    let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+                    let isLoopback = (flags & IFF_LOOPBACK) != 0
+                    if isUp && !isLoopback {
+                        var nameBuf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                        if let cstr = if_indextoname(UInt32(hdr2.ifm_index), &nameBuf) {
+                            let name = String(cString: cstr)
+                            // Count physical Ethernet/Wi-Fi/Thunderbolt interfaces (en*), avoiding utun/lo double-counting.
+                            if name.hasPrefix("en") {
+                                result[name] = Bytes(rx: hdr2.ifm_data.ifi_ibytes, tx: hdr2.ifm_data.ifi_obytes)
+                            }
+                        }
+                    }
+                }
+                offset += msgLen
+            }
+        }
+        return result
+    }
+
+    private static func readInterfaceBytes32() -> [String: Bytes]? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(first) }
+        var result: [String: Bytes] = [:]
+        var cur: UnsafeMutablePointer<ifaddrs>? = first
+        let active = UInt32(IFF_UP | IFF_RUNNING)
+        while let p = cur {
+            let entry = p.pointee
+            defer { cur = entry.ifa_next }
+            guard entry.ifa_flags & active == active, entry.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
+                  let addr = entry.ifa_addr, Int32(addr.pointee.sa_family) == AF_LINK,
+                  let data = entry.ifa_data else { continue }
+            let name = String(cString: entry.ifa_name)
+            guard name.hasPrefix("en") else { continue }
+            let counts = data.assumingMemoryBound(to: if_data.self).pointee
+            result[name] = Bytes(rx: UInt64(counts.ifi_ibytes), tx: UInt64(counts.ifi_obytes))
+        }
+        return result
+    }
+}
+
 final class MachMetricsService {
     struct MemorySample {
         let usedGB: Double
@@ -131,12 +229,8 @@ final class MachMetricsService {
     let memTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
 
     private var prevCPUTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
-    private var cachedDisk: DiskSample?
-    private var lastDiskAt: Date = .distantPast
 
-    private var prevNetRx: UInt64 = 0
-    private var prevNetTx: UInt64 = 0
-    private var prevNetUptime: TimeInterval = 0
+    private var networkRates = NetworkRateState()
 
     private var batteryMissCount = 0
     private var lastBatteryMissAt: Date = .distantPast
@@ -257,12 +351,15 @@ final class MachMetricsService {
         return max(0, num.int64Value / 1_000_000_000)
     }
 
+    // Cached once for process lifetime so periodic Mach sampling never leaks host port send-right references.
+    private static let hostPort: mach_port_t = mach_host_self()
+
     // Matches macOS Activity Monitor CPU% (user + sys + nice delta across all cores).
     func sampleCPUPercent() -> Double? {
         var cpuCount: natural_t = 0
         var cpuInfo: processor_info_array_t?
         var numCPUInfo: mach_msg_type_number_t = 0
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &numCPUInfo)
+        let kr = host_processor_info(Self.hostPort, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &numCPUInfo)
         guard kr == KERN_SUCCESS, let info = cpuInfo else { return nil }
         defer {
             let size = vm_size_t(numCPUInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
@@ -297,7 +394,7 @@ final class MachMetricsService {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &vm) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { iptr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, iptr, &count)
+                host_statistics64(Self.hostPort, HOST_VM_INFO64, iptr, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return nil }
@@ -319,7 +416,7 @@ final class MachMetricsService {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &vm) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { iptr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, iptr, &count)
+                host_statistics64(Self.hostPort, HOST_VM_INFO64, iptr, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return nil }
@@ -412,105 +509,24 @@ final class MachMetricsService {
         return DiskSample(freeGB: avGB, totalGB: totGB, usedPct: usedPct)
     }
 
-    func sampleFinderDisk(force: Bool = false) -> DiskSample? {
-        if !force, let c = cachedDisk, Date().timeIntervalSince(lastDiskAt) < PulseBarPolicy.hostDiskCacheTTLSec {
-            return c
-        }
+    // Synchronous for one-shot CLI requests only.
+    func sampleFinderDisk(force: Bool = false) -> DiskSample? { Self.readFinderDisk() }
+
+    static func readFinderDisk() -> DiskSample? {
         guard let rv = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
               let tot = rv.volumeTotalCapacity, tot > 0,
               let avail = rv.volumeAvailableCapacityForImportantUsage, avail >= 0 else {
-            return cachedDisk
+            return nil
         }
         let totGB = Double(tot) / 1_000_000_000.0
         let avGB = Double(avail) / 1_000_000_000.0
         let usedPct = max(0, min(100, (totGB - avGB) * 100.0 / totGB))
         let sample = DiskSample(freeGB: avGB, totalGB: totGB, usedPct: usedPct)
-        cachedDisk = sample
-        lastDiskAt = Date()
         return sample
     }
 
-    // Direct 64-bit kernel interface byte counters via `sysctl(NET_RT_IFLIST2)` (~0.015ms, zero 4GB UInt32 wraparound, zero subprocesses).
-    private func readInterfaceBytes64() -> (rx: UInt64, tx: UInt64)? {
-        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
-        var len: size_t = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &len, nil, 0) == 0, len > 0 else { return nil }
-        var buf = [UInt8](repeating: 0, count: len)
-        guard sysctl(&mib, UInt32(mib.count), &buf, &len, nil, 0) == 0 else { return nil }
-
-        var rx: UInt64 = 0
-        var tx: UInt64 = 0
-        var offset = 0
-        buf.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            while offset + MemoryLayout<if_msghdr>.size <= len {
-                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
-                let msgLen = Int(hdr.ifm_msglen)
-                guard msgLen > 0, offset + msgLen <= len else { break }
-                if Int32(hdr.ifm_type) == RTM_IFINFO2,
-                   offset + MemoryLayout<if_msghdr2>.size <= len {
-                    let hdr2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
-                    let flags = hdr2.ifm_flags
-                    let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
-                    let isLoopback = (flags & IFF_LOOPBACK) != 0
-                    if isUp && !isLoopback {
-                        var nameBuf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
-                        if let cstr = if_indextoname(UInt32(hdr2.ifm_index), &nameBuf) {
-                            let name = String(cString: cstr)
-                            // Count physical Ethernet/Wi-Fi/Thunderbolt interfaces (en*), avoiding utun/lo double-counting.
-                            if name.hasPrefix("en") {
-                                rx &+= hdr2.ifm_data.ifi_ibytes
-                                tx &+= hdr2.ifm_data.ifi_obytes
-                            }
-                        }
-                    }
-                }
-                offset += msgLen
-            }
-        }
-        return (rx, tx)
-    }
-
     func sampleNetSpeedKBps() -> (rxKBps: Double, txKBps: Double) {
-        let totals: (rx: UInt64, tx: UInt64)
-        if let t64 = readInterfaceBytes64() {
-            totals = t64
-        } else {
-            var ifaddr: UnsafeMutablePointer<ifaddrs>?
-            guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
-            defer { freeifaddrs(first) }
-            var rx: UInt64 = 0
-            var tx: UInt64 = 0
-            var cur: UnsafeMutablePointer<ifaddrs>? = first
-            while let p = cur {
-                let entry = p.pointee
-                if let addr = entry.ifa_addr,
-                   Int32(addr.pointee.sa_family) == AF_LINK,
-                   let dataPtr = entry.ifa_data {
-                    let name = String(cString: entry.ifa_name)
-                    if name.hasPrefix("en") {
-                        let ifd = dataPtr.assumingMemoryBound(to: if_data.self).pointee
-                        rx &+= UInt64(ifd.ifi_ibytes)
-                        tx &+= UInt64(ifd.ifi_obytes)
-                    }
-                }
-                cur = entry.ifa_next
-            }
-            totals = (rx, tx)
-        }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        defer {
-            prevNetRx = totals.rx
-            prevNetTx = totals.tx
-            prevNetUptime = now
-        }
-        guard prevNetUptime > 0 else { return (0, 0) }
-        let dt = now - prevNetUptime
-        guard dt >= 0.05, totals.rx >= prevNetRx, totals.tx >= prevNetTx else { return (0, 0) }
-        let rxKBps = Double(totals.rx - prevNetRx) / 1024.0 / dt
-        let txKBps = Double(totals.tx - prevNetTx) / 1024.0 / dt
-        return (rxKBps, txKBps)
+        networkRates.read()
     }
 
     // Native IOPowerSources + AppleSmartBattery IORegistry reader (15s cached; retries missing battery every 5m in case of transient IOKit errors).
@@ -1070,6 +1086,61 @@ final class MachMetricsService {
             }
             let err = errno
             return (false, err == ESRCH ? "\(expectedName) 已退出" : "无法停止 \(expectedName)")
+        }
+    }
+}
+
+// Calls and completions run on the owning sampler queue. Only capacity XPC
+// runs on the reader queue. No queued refreshes accumulate during a slow read.
+final class FinderDiskCache {
+    typealias Sample = MachMetricsService.DiskSample
+    private let reader = DispatchQueue(label: "dev.gaecoli.pulsebar.capacity", qos: .utility)
+    private var device: dev_t?
+    private var generation: UInt64 = 0
+    private var busy = false
+    private var nextRead: TimeInterval = 0
+    private var cached: Sample?
+
+    static func rootDevice() -> dev_t? {
+        var info = stat()
+        return Darwin.lstat("/", &info) == 0 ? info.st_dev : nil
+    }
+
+    func request(on owner: DispatchQueue, publish: @escaping (Sample?) -> Void) {
+        refresh(deviceID: Self.rootDevice, clock: { ProcessInfo.processInfo.systemUptime }, schedule: { finish in
+            self.reader.async {
+                let sample = MachMetricsService.readFinderDisk()
+                owner.async { finish(sample) }
+            }
+        }, publish: publish)
+    }
+
+    func refresh(deviceID: @escaping () -> dev_t?, clock: @escaping () -> TimeInterval,
+                 schedule: @escaping (@escaping (Sample?) -> Void) -> Void, publish: @escaping (Sample?) -> Void) {
+        let id = deviceID()
+        if device != id {
+            generation &+= 1
+            device = id
+            cached = nil
+            nextRead = 0
+        }
+        guard id != nil else { publish(nil); return }
+        guard clock() >= nextRead else { publish(cached); return }
+        cached = nil
+        publish(nil)
+        guard !busy else { return }
+        busy = true
+        let ticket = generation
+        schedule { [weak self] sample in
+            guard let self else { return }
+            self.busy = false
+            guard self.generation == ticket, deviceID() == id else {
+                self.refresh(deviceID: deviceID, clock: clock, schedule: schedule, publish: publish)
+                return
+            }
+            self.cached = sample
+            self.nextRead = clock() + (sample == nil ? PulseBarPolicy.hostMetricRetryBackoffSec : PulseBarPolicy.hostDiskCacheTTLSec)
+            publish(sample)
         }
     }
 }

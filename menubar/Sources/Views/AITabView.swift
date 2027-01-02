@@ -43,13 +43,19 @@ enum AIViewHelpers {
 
     static func providerColor(_ raw: String) -> Color {
         switch raw.lowercased() {
-        case "claude", "claude-code": return DS.Palette.warning
-        case "codex": return DS.Palette.success
+        case "claude", "claude-code": return Color(red: 0.85, green: 0.47, blue: 0.34) // Anthropic warm terracotta
+        case "codex", "openai": return Color(nsColor: NSColor(name: nil) { app in
+            let dark = app.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .darkAqua
+                || app.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .vibrantDark
+            return dark ? NSColor(calibratedWhite: 0.88, alpha: 1.0) : NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.20, alpha: 1.0)
+        })
         case "antigravity": return DS.Palette.accent
         case "copilot": return DS.Palette.indigo
-        case "gemini", "gemini-cli": return DS.Palette.teal
-        case "deepseek": return Color.cyan
-        case "cursor": return DS.Palette.indigo
+        case "gemini", "gemini-cli": return DS.Palette.accentSoft
+        case "deepseek": return DS.Palette.sky
+        case "cursor": return DS.Palette.plum
+        case "windsurf": return DS.Palette.teal
+        case "opencode": return DS.Palette.teal
         default: return DS.Palette.accent
         }
     }
@@ -164,12 +170,156 @@ private struct ZeroGRBar: View {
             Capsule().fill(DS.Palette.trackBg)
             if clamped > 0 {
                 Capsule()
-                    .fill(color)
+                    .fill(
+                        LinearGradient(
+                            colors: [color.opacity(0.84), color],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .scaleEffect(x: max(0.03, CGFloat(clamped)), y: 1.0, anchor: .leading)
             }
         }
         .frame(height: height)
         .clipShape(Capsule())
+    }
+}
+
+// MARK: - Official Bundled AI Brand Icons (40+ Built-in Light/Dark 64px PNGs + Local App Fallback + Monogram)
+
+@MainActor
+private enum AIProviderIconCache {
+    private static var cache: [String: NSImage] = [:]
+    private static var missing: Set<String> = []
+
+    // Maps any provider name, CLI alias, or model prefix to its bundled official icon key.
+    static func canonicalKey(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.contains("antigravity") { return "antigravity" }
+        if s.contains("claude") || s.contains("anthropic") { return "claude" }
+        if s.contains("copilot") { return "copilot" }
+        if s.contains("codex") || s.contains("openai") || s.hasPrefix("gpt") || s.hasPrefix("o1") || s.hasPrefix("o3") || s.hasPrefix("o4") { return "openai" }
+        if s.contains("gemini") { return "gemini" }
+        if s.contains("deepseek") { return "deepseek" }
+        if s.contains("cursor") { return "cursor" }
+        if s.contains("windsurf") || s.contains("codeium") { return "windsurf" }
+        if s.contains("cline") || s.contains("roo") { return "cline" }
+        if s.contains("opencode") { return "opencode" }
+        if s.contains("kiro") { return "kiro" }
+        if s.contains("trae") { return "trae" }
+        if s.contains("qwen") || s.contains("tongyi") { return "qwen" }
+        if s.contains("kimi") { return "kimi" }
+        if s.contains("moonshot") { return "moonshot" }
+        if s.contains("zhipu") || s.contains("glm") { return "zhipu" }
+        if s.contains("minimax") || s.contains("abab") { return "minimax" }
+        if s.contains("doubao") || s.contains("ark") { return "doubao" }
+        if s.contains("grok") { return "grok" }
+        if s == "xai" { return "xai" }
+        if s.contains("llama") || s.contains("meta") { return "meta" }
+        if s.contains("mistral") || s.contains("mixtral") || s.contains("codestral") { return "mistral" }
+        if s.contains("perplexity") || s.contains("sonar") { return "perplexity" }
+        if s.contains("cohere") || s.contains("command-") { return "cohere" }
+        if s.contains("ollama") { return "ollama" }
+        if s.contains("openrouter") { return "openrouter" }
+        if s.contains("lmstudio") || s.contains("lm-studio") { return "lmstudio" }
+        if s.contains("groq") { return "groq" }
+        if s.contains("together") { return "together" }
+        if s.contains("fireworks") { return "fireworks" }
+        if s.contains("silicon") { return "siliconcloud" }
+        if s.contains("bedrock") { return "bedrock" }
+        if s.contains("vertex") { return "vertexai" }
+        if s.contains("azure") { return "azure" }
+        if s.contains("hugging") { return "huggingface" }
+        if s == "v0" { return "v0" }
+        if s.contains("replit") { return "replit" }
+        if s.contains("poe") { return "poe" }
+        if s.contains("stepfun") || s.hasPrefix("step-") { return "stepfun" }
+        if s.contains("baichuan") { return "baichuan" }
+        if s == "yi" || s.hasPrefix("yi-") { return "yi" }
+        return s
+    }
+
+    static func image(for provider: String, dark: Bool) -> NSImage? {
+        let key = canonicalKey(provider)
+        let theme = dark ? "dark" : "light"
+        let cacheKey = "\(theme)/\(key)"
+        if let hit = cache[cacheKey] { return hit }
+        if missing.contains(cacheKey) { return nil }
+
+        // Layer 1: Built-in official brand PNG (light/dark matched)
+        if let resURL = Bundle.main.resourceURL {
+            let fileURL = resURL.appendingPathComponent("providers/\(theme)/\(key).png")
+            if let img = NSImage(contentsOf: fileURL) {
+                cache[cacheKey] = img
+                return img
+            }
+            let altTheme = dark ? "light" : "dark"
+            let altURL = resURL.appendingPathComponent("providers/\(altTheme)/\(key).png")
+            if let img = NSImage(contentsOf: altURL) {
+                cache[cacheKey] = img
+                return img
+            }
+        }
+
+        // Layer 2: Automatic fallback to installed local macOS desktop app icon (e.g., Muse.app, Zed.app, future tools)
+        let display = AIViewHelpers.prettyProviderName(provider)
+        let home = NSHomeDirectory()
+        for candidate in ["/Applications/\(display).app", "\(home)/Applications/\(display).app"] {
+            if FileManager.default.fileExists(atPath: candidate) {
+                let appIcon = AppIconCache.icon(forPath: candidate)
+                cache[cacheKey] = appIcon
+                return appIcon
+            }
+        }
+
+        missing.insert(cacheKey)
+        return nil
+    }
+}
+
+private struct AIProviderBadge: View {
+    let provider: String
+    var size: CGFloat = 18
+    var showContainer: Bool = true
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var tint: Color { AIViewHelpers.providerColor(provider) }
+
+    var body: some View {
+        let img = AIProviderIconCache.image(for: provider, dark: colorScheme == .dark)
+        let glyphSize = showContainer ? size * 0.68 : size
+        if showContainer {
+            ZStack {
+                RoundedRectangle(cornerRadius: max(5, size * 0.28), style: .continuous)
+                    .fill(DS.Palette.cardFill.opacity(0.95))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(5, size * 0.28), style: .continuous)
+                            .strokeBorder(DS.Palette.hairline, lineWidth: 0.6)
+                    )
+                iconContent(img: img, glyphSize: glyphSize)
+            }
+            .frame(width: size, height: size)
+        } else {
+            iconContent(img: img, glyphSize: glyphSize)
+                .frame(width: size, height: size)
+        }
+    }
+
+    @ViewBuilder
+    private func iconContent(img: NSImage?, glyphSize: CGFloat) -> some View {
+        if let img {
+            Image(nsImage: img)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: glyphSize, height: glyphSize)
+        } else {
+            // Layer 3: Crisp typographic monogram fallback for any future unknown provider
+            let label = String(AIViewHelpers.prettyProviderName(provider).prefix(1)).uppercased()
+            Text(label.isEmpty ? "A" : label)
+                .font(.system(size: max(8, glyphSize * 0.78), weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
+        }
     }
 }
 
@@ -217,7 +367,7 @@ extension PopoverView {
                               systemImage: "exclamationmark.triangle")
                             .font(DS.Typography.meta)
                             .foregroundStyle(DS.Palette.warning)
-                        Text(store.ledger.writeStatusSnapshot().detail)
+                        Text(status.detail)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -256,8 +406,7 @@ extension PopoverView {
                 if range == .d7 || range == .d30 {
                     AITrendChartCard(
                         range: range,
-                        summary: store.summary,
-                        rangeUSD: stats.usd
+                        summary: store.summary
                     )
                 }
 
@@ -383,7 +532,7 @@ extension PopoverView {
                         ForEach(balanceQuotas) { q in
                             let bal = q.balanceCNY ?? 0
                             HStack(spacing: 5) {
-                                Circle().fill(bal < 5 ? DS.Palette.danger : DS.Palette.teal).frame(width: 5.5, height: 5.5)
+                                AIProviderBadge(provider: q.provider, size: 15, showContainer: false)
                                 Text(AIViewHelpers.prettyProviderName(q.provider))
                                     .font(.system(size: 10, weight: .semibold))
                                 Text(String(format: "¥%.2f", bal))
@@ -415,7 +564,6 @@ extension PopoverView {
 private struct AITrendChartCard: View {
     let range: TokenRange
     let summary: SummarySnapshot?
-    let rangeUSD: Double
 
     @State private var aiChartUSD: Bool = false
     @State private var hoveredIdx: Int?
@@ -426,9 +574,8 @@ private struct AITrendChartCard: View {
             guard let idx = hoveredIdx, idx >= 0, idx < days.count else { return nil }
             return days[idx]
         }()
-        let totalSum = max(1.0, days.reduce(0.0) { $0 + Double($1.total.total) })
         let values: [Double] = days.map { d in
-            aiChartUSD ? (rangeUSD * (Double(d.total.total) / totalSum)) : Double(d.total.total)
+            aiChartUSD ? (d.estimatedUSD ?? 0) : Double(d.total.total)
         }
         let fmtVal: (Double) -> String = { v in
             aiChartUSD ? String(format: "$%.2f", v) : AIViewHelpers.fmtTok(Int64(v))
@@ -447,9 +594,10 @@ private struct AITrendChartCard: View {
         let avgTok: Double = activeCount > 0 ? (activeSum / Double(activeCount)) : 0
         let yMax = maxTot * 1.18
 
-        return LiquidGlassCard(padding: 11) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
+        return LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
+                    CardIconBadge(systemName: "chart.xyaxis.line", tint: DS.Palette.accent)
                     Text(range == .d7 ? L("近 7 天趋势", "7-Day Trend") : L("近 30 天趋势", "30-Day Trend"))
                         .font(DS.Typography.sectionTitle)
                     HStack(spacing: 2) {
@@ -457,10 +605,10 @@ private struct AITrendChartCard: View {
                             aiChartUSD = false
                         } label: {
                             Text("Token")
-                                .font(.system(size: 8.5, weight: !aiChartUSD ? .semibold : .regular))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(!aiChartUSD ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
+                                .font(.system(size: 9.5, weight: !aiChartUSD ? .semibold : .regular))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(!aiChartUSD ? DS.Palette.accent.opacity(0.16) : Color.clear, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         Button {
@@ -798,16 +946,16 @@ private struct AIQuotasCard: View {
         }
 
         accountCards.sort { a, b in
-            let aHigh = a.peakUsedPct >= 80
-            let bHigh = b.peakUsedPct >= 80
+            let aHigh = a.peakUsedPct >= AlertPolicy.quotaCritical
+            let bHigh = b.peakUsedPct >= AlertPolicy.quotaCritical
             if aHigh != bHigh { return aHigh }
             if a.isActive != b.isActive { return a.isActive }
             if abs(a.peakUsedPct - b.peakUsedPct) >= 1 { return a.peakUsedPct > b.peakUsedPct }
             return a.displayProvider < b.displayProvider
         }
 
-        let criticalCount = accountCards.filter { $0.peakUsedPct >= 85 }.count
-        let elevatedCount = accountCards.filter { $0.peakUsedPct >= 65 && $0.peakUsedPct < 85 }.count
+        let criticalCount = accountCards.filter { $0.peakUsedPct >= AlertPolicy.quotaCritical }.count
+        let elevatedCount = accountCards.filter { $0.peakUsedPct >= AlertPolicy.quotaElevated && $0.peakUsedPct < AlertPolicy.quotaCritical }.count
         // Soonest upcoming reset across all active/used windows for instant glanceability in the header
         let soonestReset: (provider: String, window: String, reset: AIViewHelpers.ResetDisplay)? = {
             var best: (provider: String, window: String, reset: AIViewHelpers.ResetDisplay)?
@@ -821,8 +969,11 @@ private struct AIQuotasCard: View {
             }
             return best
         }()
-        let leftCards = accountCards.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? $0.element : nil }
-        let rightCards = accountCards.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? nil : $0.element }
+        let quotaRows: [(id: String, left: QuotaAccountCard, right: QuotaAccountCard?)] = stride(from: 0, to: accountCards.count, by: 2).map { idx in
+            let left = accountCards[idx]
+            let right = (idx + 1 < accountCards.count) ? accountCards[idx + 1] : nil
+            return (id: left.id, left: left, right: right)
+        }
 
         return Group {
             if summary == nil {
@@ -834,32 +985,34 @@ private struct AIQuotasCard: View {
                     }
                 }
             } else if !accountCards.isEmpty || !idleQuotas.isEmpty {
-                LiquidGlassCard(padding: 11) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
+                LiquidGlassCard(padding: 12) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 7) {
+                            CardIconBadge(systemName: "gauge.with.dots.needle.67percent", tint: DS.Palette.accent)
                             Text(L("配额水位", "Quotas"))
                                 .font(DS.Typography.sectionTitle)
+                                .help(L("已用 65% 起偏高，85% 起告急。开启告警后，5 小时配额达到 90% 时通知。", "Elevated at 65%, critical at 85%. Alerts notify at 90% of the 5-hour quota."))
                             if criticalCount > 0 {
-                                Text(L("\(criticalCount) 项告急", "\(criticalCount) Critical"))
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(DS.Palette.danger)
-                                    .padding(.horizontal, 6)
+                                Text(L("\(criticalCount) 项偏紧", "\(criticalCount) Low"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.quotaCriticalText)
+                                    .padding(.horizontal, 6.5)
                                     .padding(.vertical, 1.5)
-                                    .background(DS.Palette.danger.opacity(0.13), in: Capsule())
+                                    .background(DS.Palette.quotaCritical.opacity(0.10), in: Capsule())
                             } else if elevatedCount > 0 {
-                                Text(L("\(elevatedCount) 项偏高", "\(elevatedCount) Elevated"))
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(DS.Palette.warning)
-                                    .padding(.horizontal, 6)
+                                Text(L("\(elevatedCount) 项注意", "\(elevatedCount) Moderate"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.quotaLowText)
+                                    .padding(.horizontal, 6.5)
                                     .padding(.vertical, 1.5)
-                                    .background(DS.Palette.warning.opacity(0.14), in: Capsule())
+                                    .background(DS.Palette.quotaLow.opacity(0.12), in: Capsule())
                             } else if !accountCards.isEmpty {
                                 Text(L("充裕", "Healthy"))
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(DS.Palette.success)
-                                    .padding(.horizontal, 6)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.accent)
+                                    .padding(.horizontal, 6.5)
                                     .padding(.vertical, 1.5)
-                                    .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                                    .background(DS.Palette.accent.opacity(0.10), in: Capsule())
                             }
                             if let sr = soonestReset {
                                 let clockPart = sr.reset.clock.isEmpty ? "" : " (\(sr.reset.clock))"
@@ -886,9 +1039,9 @@ private struct AIQuotasCard: View {
                                         quotaShowRemaining = true
                                     } label: {
                                         Text(L("剩%", "Left"))
-                                            .font(.system(size: 8.5, weight: quotaShowRemaining ? .semibold : .regular))
-                                            .padding(.horizontal, 5.5)
-                                            .padding(.vertical, 1.5)
+                                            .font(.system(size: 9.5, weight: quotaShowRemaining ? .semibold : .regular))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
                                             .background(quotaShowRemaining ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
                                     }
                                     .buttonStyle(.plain)
@@ -896,9 +1049,9 @@ private struct AIQuotasCard: View {
                                         quotaShowRemaining = false
                                     } label: {
                                         Text(L("用%", "Used"))
-                                            .font(.system(size: 8.5, weight: !quotaShowRemaining ? .semibold : .regular))
-                                            .padding(.horizontal, 5.5)
-                                            .padding(.vertical, 1.5)
+                                            .font(.system(size: 9.5, weight: !quotaShowRemaining ? .semibold : .regular))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
                                             .background(!quotaShowRemaining ? DS.Palette.accent.opacity(0.18) : Color.clear, in: Capsule())
                                     }
                                     .buttonStyle(.plain)
@@ -912,20 +1065,19 @@ private struct AIQuotasCard: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        if !accountCards.isEmpty {
-                            HStack(alignment: .top, spacing: 7) {
-                                VStack(spacing: 7) {
-                                    ForEach(leftCards) { card in
-                                        quotaTile(card)
+                        if !quotaRows.isEmpty {
+                            VStack(spacing: 7) {
+                                ForEach(quotaRows, id: \.id) { row in
+                                    if let right = row.right {
+                                        HStack(alignment: .top, spacing: 7) {
+                                            quotaTile(row.left)
+                                            quotaTile(right)
+                                        }
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    } else {
+                                        quotaTile(row.left)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .top)
-                                VStack(spacing: 7) {
-                                    ForEach(rightCards) { card in
-                                        quotaTile(card)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .top)
                             }
                         }
 
@@ -938,14 +1090,17 @@ private struct AIQuotasCard: View {
                                     ForEach(idleQuotas) { q in
                                         let acct = AIViewHelpers.shortAccountName(q.account, planType: q.planType)
                                         let label = acct.isEmpty ? AIViewHelpers.prettyProviderName(q.provider) : "\(AIViewHelpers.prettyProviderName(q.provider)) · \(acct)"
-                                        Text(label)
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 6.5)
-                                            .padding(.vertical, 2)
-                                            .background(DS.Palette.surfaceSubtle, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
-                                            .help(q.account.isEmpty ? q.provider : q.account)
+                                        HStack(spacing: 4) {
+                                            AIProviderBadge(provider: q.provider, size: 12, showContainer: false)
+                                            Text(label)
+                                                .font(.system(size: 9.5))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                                        .help(q.account.isEmpty ? q.provider : q.account)
                                     }
                                 }
                             }
@@ -957,30 +1112,24 @@ private struct AIQuotasCard: View {
     }
 
     private func quotaTile(_ card: QuotaAccountCard) -> some View {
-        let isCritical = card.peakUsedPct >= 85
-        let borderCol: Color = isCritical
-            ? DS.Palette.danger.opacity(0.45)
-            : (card.isActive ? DS.Palette.accent.opacity(0.28) : DS.Palette.hairline)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 4.5) {
-                Circle()
-                    .fill(AIViewHelpers.providerColor(card.provider))
-                    .frame(width: 6, height: 6)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                AIProviderBadge(provider: card.provider, size: 19, showContainer: true)
                 Text(card.displayProvider)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 if card.isActive {
                     Text(L("当前", "Now"))
-                        .font(.system(size: 7.8, weight: .semibold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 0.5)
-                        .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(DS.Palette.accent.opacity(0.11), in: Capsule())
                         .foregroundStyle(DS.Palette.accent)
                 }
                 Spacer(minLength: 2)
                 if !card.shortAccount.isEmpty {
                     Text(card.shortAccount)
-                        .font(.system(size: 8.8))
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -988,19 +1137,25 @@ private struct AIQuotasCard: View {
             }
             .help(card.fullAccount)
 
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 ForEach(card.windows) { w in
                     let clampedUsed = min(max(w.usedPct, 0), 100)
                     let remainPct = max(0, 100 - clampedUsed)
-                    let col: Color = clampedUsed >= 85 ? DS.Palette.danger : (clampedUsed >= 60 ? DS.Palette.warning : DS.Palette.success)
+                    // Calm Linear / macOS Usage spectrum: neutral sapphire for normal, soft amber for low, muted coral only when critical
+                    let barCol: Color = clampedUsed >= AlertPolicy.quotaCritical
+                        ? DS.Palette.quotaCritical
+                        : (clampedUsed >= AlertPolicy.quotaElevated ? DS.Palette.quotaLow : DS.Palette.quotaNormal)
+                    let textCol: Color = clampedUsed >= AlertPolicy.quotaCritical
+                        ? DS.Palette.quotaCriticalText
+                        : (clampedUsed >= AlertPolicy.quotaElevated ? DS.Palette.quotaLowText : Color.primary.opacity(0.82))
                     let barFrac = quotaShowRemaining ? (remainPct / 100.0) : (clampedUsed / 100.0)
                     let valLabel = quotaShowRemaining
                         ? String(format: L("剩 %.0f%%", "%.0f%% left"), remainPct)
                         : String(format: L("用 %.0f%%", "%.0f%% used"), clampedUsed)
-                    VStack(alignment: .leading, spacing: 2.5) {
+                    VStack(alignment: .leading, spacing: 3.5) {
                         HStack(spacing: 4) {
                             Text(w.windowLabel)
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.primary.opacity(0.88))
                                 .lineLimit(1)
                             Spacer(minLength: 4)
@@ -1013,9 +1168,9 @@ private struct AIQuotasCard: View {
                                 }()
                                 HStack(spacing: 2.5) {
                                     Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 7.8, weight: .medium))
+                                        .font(.system(size: 8.5, weight: .medium))
                                     Text(resetText)
-                                        .font(.system(size: 8.6, weight: .medium))
+                                        .font(.system(size: 9.5, weight: .medium))
                                         .monospacedDigit()
                                         .lineLimit(1)
                                 }
@@ -1023,21 +1178,23 @@ private struct AIQuotasCard: View {
                                 .fixedSize()
                             }
                             Text(valLabel)
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .monospacedDigit()
-                                .foregroundStyle(col)
+                                .foregroundStyle(textCol)
                                 .fixedSize()
+                                .frame(minWidth: 44, alignment: .trailing)
                         }
-                        ZeroGRBar(fraction: barFrac, color: col, height: 5)
+                        ZeroGRBar(fraction: barFrac, color: barCol, height: 5)
                     }
                     .help(w.reset?.full ?? w.windowLabel)
                 }
             }
+            Spacer(minLength: 0)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(isCritical ? DS.Palette.danger.opacity(0.05) : DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(borderCol, lineWidth: isCritical ? 0.9 : 0.5))
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
     }
 }
 
@@ -1053,12 +1210,16 @@ private struct AIModelBreakdownCard: View {
     let onExportCSV: () -> Void
 
     @State private var showAllModels: Bool = false
+    @State private var showAllProjects: Bool = false
     @State private var expandedProjectID: String?
 
     var body: some View {
-        let rawItems: [ModelUsageItem] = range == .today
-            ? (live?.todayByModel ?? summary?.todayByModel ?? [])
-            : (summary?.allByModel ?? [])
+        let rawItems: [ModelUsageItem] = switch range {
+        case .today: live?.todayByModel ?? summary?.todayByModel ?? []
+        case .d7: summary?.weekByModel ?? []
+        case .d30: summary?.monthByModel ?? []
+        case .all: summary?.allByModel ?? []
+        }
         let items = rawItems.sorted { $0.totalTokens > $1.totalTokens }
 
         LiquidGlassCard(padding: 12) {
@@ -1265,11 +1426,11 @@ private struct AIModelBreakdownCard: View {
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Text(AIViewHelpers.prettyProviderName(m.tool))
-                                    .font(.system(size: 8.8, weight: .medium))
+                                    .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1)
-                                    .background(DS.Palette.cardFill.opacity(0.8), in: Capsule())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Palette.cardFill.opacity(0.85), in: Capsule())
                                     .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
                                     .fixedSize()
                             }
@@ -1422,7 +1583,7 @@ private struct AIModelBreakdownCard: View {
             }
 
             VStack(spacing: 6) {
-                ForEach(Array(projects.prefix(12).enumerated()), id: \.element.id) { idx, proj in
+                ForEach(Array((showAllProjects ? projects : Array(projects.prefix(12))).enumerated()), id: \.element.id) { idx, proj in
                     let col = palette[idx % palette.count]
                     let ratio = min(1.0, max(0.05, Double(proj.totalTokens) / Double(maxTok)))
                     let sharePct = Double(proj.totalTokens) * 100.0 / totalTok
@@ -1431,18 +1592,22 @@ private struct AIModelBreakdownCard: View {
 
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 9) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                    .fill(col.opacity(0.14))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                            .strokeBorder(col.opacity(0.28), lineWidth: 0.5)
-                                    )
-                                Image(systemName: proj.path != nil ? "folder.fill" : "bubble.left.and.bubble.right.fill")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(col)
+                            if proj.path == nil, let soleTool = proj.tools.first {
+                                AIProviderBadge(provider: soleTool, size: 28, showContainer: true)
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .fill(col.opacity(0.14))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                .strokeBorder(col.opacity(0.28), lineWidth: 0.5)
+                                        )
+                                    Image(systemName: proj.path != nil ? "folder.fill" : "bubble.left.and.bubble.right.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(col)
+                                }
+                                .frame(width: 28, height: 28)
                             }
-                            .frame(width: 28, height: 28)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
@@ -1452,10 +1617,10 @@ private struct AIModelBreakdownCard: View {
                                         .lineLimit(1)
                                     ForEach(proj.tools.prefix(2), id: \.self) { t in
                                         Text(AIViewHelpers.prettyProviderName(t))
-                                            .font(.system(size: 8.8, weight: .medium))
+                                            .font(.system(size: 9.5, weight: .medium))
                                             .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5.5)
-                                            .padding(.vertical, 1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
                                             .background(DS.Palette.cardFill.opacity(0.85), in: Capsule())
                                             .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
                                             .fixedSize()
@@ -1530,6 +1695,29 @@ private struct AIModelBreakdownCard: View {
                     )
                 }
             }
+
+            if projects.count > 12 {
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { showAllProjects.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(showAllProjects ? L("收起项目列表", "Show Top 12") : L("展开全部 \(projects.count) 个项目", "Show all \(projects.count) projects"))
+                        Image(systemName: showAllProjects ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DS.Palette.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(L("基于本地会话归因（Antigravity / Copilot / Claude / Codex / OpenCode），无路径会话归入虚拟项目，占比按这五类来源计算", "Attributed from local sessions (Antigravity / Copilot / Claude / Codex / OpenCode); pathless sessions use virtual projects. Shares use these five sources"))
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 1)
         }
     }
 

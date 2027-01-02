@@ -4,23 +4,21 @@ extension PopoverView {
     // MARK: - Tab 6: 设备控制（显示器 / 音频 / 蓝牙与散热）
 
     var devicesTab: some View {
-        VStack(spacing: DS.Spacing.lg) {
+        VStack(spacing: DS.Spacing.md) {
             // 1. Displays & Brightness (External DDC/CI + Built-in DisplayServices + Software fallback)
             LiquidGlassCard {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        HStack(spacing: 5) {
-                            Image(systemName: hw.hasExternalDisplay ? "display.2" : "sun.max.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.orange)
+                        HStack(spacing: 7) {
+                            CardIconBadge(systemName: hw.hasExternalDisplay ? "display.2" : "sun.max.fill", tint: DS.Palette.warning)
                             Text(L("显示器", "Displays"))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(DS.Typography.sectionTitle)
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
                         Button {
                             hw.refreshOnOpen(forceCapabilities: true)
-                            store.showToast(L("硬件已重检", "Hardware rescanned"))
+                            store.showToast(L("正在重新检测硬件…", "Rescanning hardware…"))
                         } label: {
                             Label(L("重检", "Rescan"), systemImage: "arrow.clockwise")
                                 .font(.system(size: 10, weight: .medium))
@@ -61,9 +59,9 @@ extension PopoverView {
                                         .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.22), lineWidth: 0.5))
                                     }
                                     Text(disp.mode.rawValue)
-                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(disp.mode == .ddcHardware ? DS.Palette.success : Color.secondary)
-                                        .padding(.horizontal, 5)
+                                        .padding(.horizontal, 5.5)
                                         .padding(.vertical, 1.5)
                                         .background(DS.Palette.surfaceSubtle, in: Capsule())
                                     if let ms = disp.modeSummary {
@@ -120,7 +118,7 @@ extension PopoverView {
                                                             .foregroundStyle(active ? Color.white : Color.primary)
                                                             .padding(.horizontal, 7)
                                                             .padding(.vertical, 2.5)
-                                                            .background(active ? Color.blue : Color.primary.opacity(0.08), in: Capsule())
+                                                            .background(active ? DS.Palette.accent : DS.Palette.surfaceSubtle, in: Capsule())
                                                     }
                                                     .buttonStyle(.plain)
                                                 }
@@ -175,18 +173,18 @@ extension PopoverView {
                                             .font(.system(size: 10.5, weight: .bold))
                                             .monospacedDigit()
                                         Text(label)
-                                            .font(.system(size: 8.5, weight: .medium))
-                                            .foregroundStyle(isActive ? Color.blue : Color.secondary)
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(isActive ? DS.Palette.accent : Color.secondary)
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 4.5)
                                     .background(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isActive ? Color.blue.opacity(0.16) : Color.primary.opacity(0.07))
+                                            .fill(isActive ? DS.Palette.accent.opacity(0.15) : DS.Palette.surfaceSubtle)
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(isActive ? Color.blue.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                                            .strokeBorder(isActive ? DS.Palette.accent.opacity(0.42) : Color.clear, lineWidth: 0.8)
                                     )
                                     .contentShape(Rectangle())
                                 }
@@ -200,19 +198,18 @@ extension PopoverView {
 
             // 2. Audio Output Switcher (CoreAudio, one-click switch)
             LiquidGlassCard {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        HStack(spacing: 5) {
-                            Image(systemName: "speaker.wave.2.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.blue)
+                        HStack(spacing: 7) {
+                            CardIconBadge(systemName: "speaker.wave.2.fill", tint: DS.Palette.accent)
                             Text(L("音频", "Audio"))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(DS.Typography.sectionTitle)
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
                         Text(L("\(hw.audioOutputs.count) 个", "\(hw.audioOutputs.count)"))
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
 
@@ -234,16 +231,16 @@ extension PopoverView {
                                             HStack(spacing: 7) {
                                                 Image(systemName: dev.isDefault ? "checkmark.circle.fill" : "circle")
                                                     .font(.system(size: 11, weight: .semibold))
-                                                    .foregroundStyle(dev.isDefault ? Color.blue : Color.secondary)
+                                                    .foregroundStyle(dev.isDefault ? DS.Palette.accent : Color.secondary)
                                                 Text(dev.name)
                                                     .font(.system(size: 11, weight: dev.isDefault ? .semibold : .regular))
                                                     .lineLimit(1)
+                                                Spacer(minLength: 4)
                                             }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-
-                                        Spacer()
 
                                         if dev.canControlVolume {
                                             Button {
@@ -251,7 +248,7 @@ extension PopoverView {
                                             } label: {
                                                 Image(systemName: dev.isMuted || dev.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                                     .font(.system(size: 10, weight: .medium))
-                                                    .foregroundStyle(dev.isMuted ? Color.orange : Color.secondary)
+                                                    .foregroundStyle(dev.isMuted ? DS.Palette.warning : Color.secondary)
                                                     .frame(width: 18, height: 18)
                                                     .contentShape(Rectangle())
                                             }
@@ -261,7 +258,7 @@ extension PopoverView {
                                             Text(dev.isMuted ? L("静音", "Muted") : "\(Int(round(dev.volume * 100)))%")
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .monospacedDigit()
-                                                .foregroundStyle(dev.isMuted ? Color.orange : Color.primary)
+                                                .foregroundStyle(dev.isMuted ? DS.Palette.warning : Color.primary)
                                                 .frame(width: 32, alignment: .trailing)
                                         } else {
                                             Text(L("固定", "Fixed"))
@@ -285,7 +282,7 @@ extension PopoverView {
                                 .padding(.vertical, 6)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(dev.isDefault ? Color.blue.opacity(0.14) : Color.primary.opacity(0.05))
+                                        .fill(dev.isDefault ? DS.Palette.accent.opacity(0.13) : DS.Palette.surfaceSubtle)
                                 )
                             }
                         }
@@ -338,14 +335,12 @@ extension PopoverView {
 
             // 3. Bluetooth Connected Devices & Batteries
             LiquidGlassCard {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        HStack(spacing: 5) {
-                            Image(systemName: "dot.radiowaves.right")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(DS.Palette.success)
+                        HStack(spacing: 7) {
+                            CardIconBadge(systemName: "dot.radiowaves.right", tint: DS.Palette.success)
                             Text(L("蓝牙", "Bluetooth"))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(DS.Typography.sectionTitle)
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
@@ -389,14 +384,14 @@ extension PopoverView {
                                 }()
                                 let pctColor: Color = {
                                     guard let p = bt.percent else { return DS.Palette.success }
-                                    if p <= 10 { return DS.Palette.danger }
-                                    if p <= 20 { return DS.Palette.warning }
+                                    if p <= 10 { return DS.Palette.quotaCritical }
+                                    if p <= 20 { return DS.Palette.quotaLow }
                                     return DS.Palette.success
                                 }()
                                 HStack(spacing: 8) {
                                     Image(systemName: iconName)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(pctColor)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
                                         .frame(width: 16)
                                     VStack(alignment: .leading, spacing: 1) {
                                         HStack(spacing: 4) {
@@ -406,32 +401,37 @@ extension PopoverView {
                                             if bt.isCharging {
                                                 Image(systemName: "bolt.fill")
                                                     .font(.system(size: 8.5))
-                                                    .foregroundStyle(DS.Palette.warning)
+                                                    .foregroundStyle(DS.Palette.success)
                                             }
                                         }
                                         if let detail = bt.detail {
                                             Text(detail)
-                                                .font(.system(size: 9, design: .monospaced))
+                                                .font(.system(size: 9.5))
+                                                .monospacedDigit()
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
                                     Spacer()
                                     if let pct = bt.percent {
-                                        ProgressView(value: Double(pct), total: 100)
-                                            .tint(pctColor)
-                                            .frame(width: 68)
-                                        Text("\(pct)%")
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .monospacedDigit()
-                                            .foregroundStyle(pct <= 20 ? pctColor : .primary)
-                                            .frame(width: 34, alignment: .trailing)
+                                        HStack(spacing: 5) {
+                                            MiniBatteryGlyph(percent: pct, fillColor: pctColor, isCharging: bt.isCharging)
+                                            Text("\(pct)%")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .monospacedDigit()
+                                                .foregroundStyle(pct <= 20 ? pctColor : .primary)
+                                                .frame(minWidth: 32, alignment: .trailing)
+                                        }
                                     } else {
-                                        Text(L("已连接", "Connected"))
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(DS.Palette.success)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(DS.Palette.success.opacity(0.12), in: Capsule())
+                                        HStack(spacing: 4) {
+                                            Circle().fill(DS.Palette.success).frame(width: 5, height: 5)
+                                            Text(L("已连接", "Connected"))
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                                     }
                                 }
                             }
@@ -440,5 +440,31 @@ extension PopoverView {
                 }
             }
         }
+    }
+}
+
+// Crisp macOS Control-Center style proportional mini battery glyph
+private struct MiniBatteryGlyph: View {
+    let percent: Int
+    let fillColor: Color
+    var isCharging: Bool = false
+
+    var body: some View {
+        let frac = min(max(Double(percent) / 100.0, 0), 1)
+        HStack(spacing: 1) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.28), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                    .fill(fillColor)
+                    .frame(width: max(2, 18 * CGFloat(frac)), height: 7.5)
+                    .padding(.horizontal, 1.8)
+            }
+            .frame(width: 21.6, height: 11)
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(Color.primary.opacity(0.30))
+                .frame(width: 1.8, height: 4.5)
+        }
+        .accessibilityHidden(true)
     }
 }

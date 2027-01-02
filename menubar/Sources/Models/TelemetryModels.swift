@@ -1,5 +1,21 @@
 import Foundation
 
+enum TokenRange: String, CaseIterable {
+    case today = "今日"
+    case d7 = "7天"
+    case d30 = "30天"
+    case all = "累计"
+
+    var title: String {
+        switch self {
+        case .today: return L("今日", "Today")
+        case .d7: return L("7天", "7d")
+        case .d30: return L("30天", "30d")
+        case .all: return L("累计", "All")
+        }
+    }
+}
+
 // MARK: - Schema v2 Native Value-Type Models (Zero IPC Serialization Overhead)
 
 struct LiveSnapshot: Codable {
@@ -28,6 +44,8 @@ struct SummarySnapshot: Codable {
     let today: DaySummary
     let todayByModel: [ModelUsageItem]?
     let allByModel: [ModelUsageItem]?
+    var weekByModel: [ModelUsageItem]? = nil
+    var monthByModel: [ModelUsageItem]? = nil
     let last7Days: [DaySummary]?
     let last30Days: [DaySummary]?
     let providerHealth: [ProviderHealthItem]?
@@ -39,6 +57,7 @@ struct SummarySnapshot: Codable {
             && cost == other.cost && alerts == other.alerts
             && grandTotal == other.grandTotal && today == other.today
             && todayByModel == other.todayByModel && allByModel == other.allByModel
+            && weekByModel == other.weekByModel && monthByModel == other.monthByModel
             && last7Days == other.last7Days && last30Days == other.last30Days
             && providerHealth == other.providerHealth
     }
@@ -148,6 +167,9 @@ struct DaySummary: Codable, Identifiable, Equatable {
     var total: TokenBucket
     var cacheHitRatePct: Double
 
+    var estimatedUSD: Double? = nil
+    var savedUSD: Double? = nil
+
     var shortDate: String {
         date.count >= 10 ? String(date.suffix(5)) : date
     }
@@ -179,7 +201,8 @@ struct ModelUsageItem: Codable, Identifiable, Equatable {
     let usd: Double
     let cacheSavedUSD: Double
 
-    var totalTokens: Int64 { input + output + cacheRead }
+    var cacheWrite: Int64? = nil
+    var totalTokens: Int64 { input + output + cacheRead + (cacheWrite ?? 0) }
 }
 
 struct AlertItem: Codable, Identifiable, Equatable {
@@ -221,4 +244,18 @@ struct NetSnapshot: Codable {
     let surgeRunning: Bool
     let aiExitTZ: EgressTZInfo?
     let checkedAt: String?
+}
+
+struct MetricSmoother {
+    let weight: Double
+    let threshold: Double
+    private(set) var published: Double?
+    private(set) var filtered: Double?
+    mutating func push(_ value: Double) -> Double? {
+        let next = filtered.map { $0 * (1 - weight) + value * weight } ?? value
+        filtered = next
+        if let published, abs(next - published) < threshold { return nil }
+        published = next
+        return next
+    }
 }

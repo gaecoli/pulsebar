@@ -3,6 +3,9 @@ import Foundation
 // MARK: - Pure Alert Cooldown & Budget Evaluation (Unit-Testable, Zero UI Dependencies)
 
 enum AlertPolicy {
+    static let quotaElevated = 65.0
+    static let quotaCritical = 85.0
+    static let quotaNotify = 90.0
     static let defaultCooldown: TimeInterval = 21600 // 6 hours
 
     static func shouldFire(
@@ -47,7 +50,7 @@ enum AlertPolicy {
         if let mem = memUsedPct {
             if mem >= 90 { s -= 20 } else if mem >= 80 { s -= 10 } else if mem >= 70 { s -= 4 }
         }
-        if let freeGB = diskFreeGB, freeGB > 0 {
+        if let freeGB = diskFreeGB, freeGB >= 0 {
             if freeGB < 15 { s -= 25 } else if freeGB < 40 { s -= 12 } else if freeGB < 80 { s -= 5 }
         }
         if let temp = socTempC {

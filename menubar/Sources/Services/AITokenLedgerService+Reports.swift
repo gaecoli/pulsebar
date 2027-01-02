@@ -101,7 +101,13 @@ extension AITokenLedgerService {
 
         let now = Date()
         let todayStr = formatDay(now)
-        let cutoff30 = formatDay(now.addingTimeInterval(-29 * 86400))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = ledgerTimeZone
+        let dayKeys = (0..<30).map { formatDay(calendar.date(byAdding: .day, value: -$0, to: now) ?? now) }
+        let cutoff30 = dayKeys[29]
+        let cutoff7 = dayKeys[6]
+        var dailyCost: [String: Double] = [:], dailySaved: [String: Double] = [:]
+        var weekModels: [String: TokenBucket] = [:], monthModels: [String: TokenBucket] = [:]
 
         var grand = TokenBucket()
         var byToolEvents: [String: (today: Int64, total: Int64)] = [:]
@@ -143,7 +149,11 @@ extension AITokenLedgerService {
             let (act, sav) = Self.estimateCost(bucket: b, model: mdl)
             grandUSD += act
             grandSaved += sav
-            if day.count == 10 && day >= cutoff30 {
+            if day.count == 10 && day >= cutoff30 && day <= todayStr {
+                dailyCost[day, default: 0] += act
+                dailySaved[day, default: 0] += sav
+                monthModels[tmKey, default: TokenBucket()].add(b)
+                if day >= cutoff7 { weekModels[tmKey, default: TokenBucket()].add(b) }
                 d30USD += act
                 d30Saved += sav
             }
@@ -159,9 +169,9 @@ extension AITokenLedgerService {
         var last30: [DaySummary] = []
         var last7: [DaySummary] = []
         for i in stride(from: 29, through: 0, by: -1) {
-            let d = formatDay(now.addingTimeInterval(Double(-i) * 86400))
+            let d = dayKeys[i]
             let b = dayBuckets[d] ?? TokenBucket()
-            let ds = DaySummary(date: d, total: b, cacheHitRatePct: Self.round2(b.cacheHitPct))
+            let ds = DaySummary(date: d, total: b, cacheHitRatePct: Self.round2(b.cacheHitPct), estimatedUSD: dailyCost[d], savedUSD: dailySaved[d])
             last30.append(ds)
             if i < 7 { last7.append(ds) }
         }
@@ -223,6 +233,8 @@ extension AITokenLedgerService {
             today: todaySummary,
             todayByModel: todayByModel,
             allByModel: allByModel,
+            weekByModel: Self.rankModels(weekModels),
+            monthByModel: Self.rankModels(monthModels),
             last7Days: last7,
             last30Days: last30,
             providerHealth: pHealth
@@ -836,7 +848,8 @@ extension AITokenLedgerService {
                 events: b.events,
                 cacheHitRatePct: round2(b.cacheHitPct),
                 usd: round2(usd),
-                cacheSavedUSD: round2(saved)
+                cacheSavedUSD: round2(saved),
+                cacheWrite: b.cacheWrite
             ))
         }
         out.sort {

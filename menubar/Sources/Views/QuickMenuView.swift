@@ -4,6 +4,8 @@ import AppKit
 // MARK: - Stay-Open Control-Center-Style Right-Click Quick Popover
 
 struct QuickMenuView: View {
+    static let width: CGFloat = DS.Size.quickMenuWidth
+    var onHeight: (CGFloat) -> Void
     var store: MonitorStore
     @Bindable var prefs: MenuBarPreferences
     var onOpenMain: () -> Void
@@ -32,6 +34,7 @@ struct QuickMenuView: View {
             DS.Palette.windowScrim
                 .ignoresSafeArea()
 
+            ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 9) {
                 // Header
                 HStack(spacing: 6) {
@@ -50,7 +53,6 @@ struct QuickMenuView: View {
                 // Update banner (only when new version exists)
                 if store.hasUpdate, let latest = store.latestVersion {
                     Button {
-                        onClose()
                         store.performSelfUpgrade()
                     } label: {
                         HStack(spacing: 6) {
@@ -63,12 +65,12 @@ struct QuickMenuView: View {
                                 .font(.system(size: 9.5, weight: .medium))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.18), in: Capsule())
+                                .background(DS.Palette.accent.opacity(0.18), in: Capsule())
                         }
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(DS.Palette.accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(Color.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(DS.Palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -125,10 +127,11 @@ struct QuickMenuView: View {
                             Spacer()
                             if store.keepAwake {
                                 HStack(spacing: 4) {
-                                    Circle().fill(Color.orange).frame(width: 5, height: 5)
+                                    Circle().fill(DS.Palette.warning).frame(width: 5, height: 5)
                                     Text(store.keepAwakeBadge == "常亮" ? L("常亮", "Active") : (store.keepAwakeBadge ?? L("持续中", "Active")))
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.orange)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.Palette.warning)
                                 }
                             } else {
                                 Text(L("已关闭", "Off"))
@@ -152,12 +155,12 @@ struct QuickMenuView: View {
                                 } label: {
                                     Text(item.label)
                                         .font(.system(size: 10, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? (item.sec == -1 ? Color.primary : Color.orange) : Color.secondary)
+                                        .foregroundStyle(active ? (item.sec == -1 ? Color.primary : DS.Palette.warning) : Color.secondary)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 4.5)
                                         .background(
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(active ? (item.sec == -1 ? Color.primary.opacity(0.14) : Color.orange.opacity(0.20)) : Color.clear)
+                                                .fill(active ? (item.sec == -1 ? Color.primary.opacity(0.14) : DS.Palette.warning.opacity(0.20)) : Color.clear)
                                         )
                                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 }
@@ -189,6 +192,8 @@ struct QuickMenuView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(L("AI 日预算减少 5 美元", "Decrease daily AI budget by $5"))
+                                .help(L("AI 日预算减少 5 美元", "Decrease daily AI budget by $5"))
                                 Text(prefs.aiDailyBudgetUSD > 0 ? String(format: "$%.0f", prefs.aiDailyBudgetUSD) : L("关闭", "Off"))
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .frame(minWidth: 34)
@@ -201,6 +206,8 @@ struct QuickMenuView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(L("AI 日预算增加 5 美元", "Increase daily AI budget by $5"))
+                                .help(L("AI 日预算增加 5 美元", "Increase daily AI budget by $5"))
                                 Button {
                                     withAnimation(.easeOut(duration: 0.14)) { showThresholdSliders.toggle() }
                                 } label: {
@@ -209,7 +216,8 @@ struct QuickMenuView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .help(L("自定义告警阈值", "Customize thresholds"))
+                                .accessibilityLabel(showThresholdSliders ? L("收起告警阈值", "Collapse thresholds") : L("展开告警阈值", "Expand thresholds"))
+                                .help(showThresholdSliders ? L("收起告警阈值", "Collapse thresholds") : L("展开告警阈值", "Expand thresholds"))
                             }
                             .padding(.leading, 23)
 
@@ -372,13 +380,32 @@ struct QuickMenuView: View {
                         onClose()
                         onOpenMaintenance()
                     }
-                    actionTile(L("优化", "Optimize"), icon: "wand.and.stars") {
+                    actionTile(store.isMaintaining ? L("优化中", "Busy") : L("优化", "Optimize"),
+                               icon: store.isMaintaining ? "hourglass" : "wand.and.stars",
+                               disabled: store.isMaintaining) {
                         store.runOptimize()
                     }
                     actionTile(L("清洁", "Wipe"), icon: "sparkles") {
-                        onClose()
                         store.startCleanScreen()
                     }
+                }
+
+                // Inline feedback strip so QuickMenu actions stay visible even when main panel is closed
+                if let toast = store.toastText, !toast.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DS.Palette.success)
+                        Text(toast)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(DS.Palette.success.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.success.opacity(0.24), lineWidth: 0.6))
                 }
 
                 // Clean Footer
@@ -408,11 +435,19 @@ struct QuickMenuView: View {
                 .padding(.top, 1)
             }
             .padding(12)
+            .frame(width: Self.width)
+            .background(GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.height, initial: true) { _, h in
+                    DispatchQueue.main.async { onHeight(h) }
+                }
+            })
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(width: 280)
+        .frame(width: Self.width)
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
+                .strokeBorder(DS.Palette.cardBorder, lineWidth: 0.85)
         )
     }
 
@@ -435,6 +470,8 @@ struct QuickMenuView: View {
                 .frame(width: 34, alignment: .leading)
             Slider(value: value, in: range, step: 1)
                 .controlSize(.mini)
+                .accessibilityLabel(label)
+                .accessibilityValue(String(format: "%.0f%@", value.wrappedValue, suffix))
             Text(String(format: "%.0f%@", value.wrappedValue, suffix))
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -455,6 +492,7 @@ struct QuickMenuView: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .labelsHidden()
+                .accessibilityLabel(title)
         }
     }
 
@@ -487,12 +525,12 @@ struct QuickMenuView: View {
         .buttonStyle(.plain)
     }
 
-    private func actionTile(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func actionTile(_ title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3.5) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(disabled ? Color.secondary : Color.primary)
                 Text(title)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -502,10 +540,16 @@ struct QuickMenuView: View {
             .padding(.vertical, 7.5)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                    .fill(DS.Palette.surfaceSubtle)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(DS.Palette.hairline.opacity(0.6), lineWidth: 0.5)
+            )
+            .opacity(disabled ? 0.6 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
     }
 }

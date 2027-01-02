@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${PULSEBAR_VERSION:-2.2.11}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
+DEFAULT_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo "2.2.21")"
+VERSION="${PULSEBAR_VERSION:-$DEFAULT_VERSION}"
 APP="$DIR/build/PulseBar.app"
 BIN="$APP/Contents/MacOS/PulseBar"
 
@@ -35,9 +36,12 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# 1. Bundle Chrome AI Shield extension inside app resources
+# 1. Bundle Chrome AI Shield extension + official AI provider icons inside app resources
 if [ -d "$ROOT/chrome-ext" ]; then
   cp -R "$ROOT/chrome-ext" "$APP/Contents/Resources/chrome-ext"
+fi
+if [ -d "$DIR/assets/providers" ]; then
+  cp -R "$DIR/assets/providers" "$APP/Contents/Resources/providers"
 fi
 
 # 2. Generate macOS squircle AppIcon.icns + Retina MenuBarIcon@2x.png

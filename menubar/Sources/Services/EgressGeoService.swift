@@ -67,6 +67,7 @@ final class EgressGeoService {
     private var isProbing = false
     private var diskLoadState: DiskLoadState = .idle
     private let cachePath: String
+    private let defaults: UserDefaults
     #if PULSEBAR_TESTING
     private var _diskLoadHook: (() -> Void)?
     private var _diskLoadAttempts = 0
@@ -83,8 +84,12 @@ final class EgressGeoService {
     }
     #endif
 
-    init(cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json") {
+    init(
+        cachePath: String = "\(NSHomeDirectory())/.cache/pulsebar/egress-cache.json",
+        defaults: UserDefaults = .standard
+    ) {
         self.cachePath = cachePath
+        self.defaults = defaults
     }
 
     private func loadDiskCacheIfNeeded() {
@@ -141,7 +146,7 @@ final class EgressGeoService {
 
     /// Instant local-only snapshot from memory / persisted 0600 disk cache (zero subprocess/network calls).
     func cachedSnapshotOnly() -> NetSnapshot {
-        if UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
+        if defaults.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
             return NetSnapshot(surgeRunning: false, aiExitTZ: nil, checkedAt: ISO8601DateFormatter().string(from: Date()))
         }
         loadDiskCacheIfNeeded()
@@ -157,7 +162,7 @@ final class EgressGeoService {
     }
 
     private func resolveEgressTZ(hasSurge: Bool, force: Bool) -> EgressTZInfo? {
-        if UserDefaults.standard.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
+        if defaults.bool(forKey: PulseBarPolicy.disableEgressProbeKey) {
             return nil
         }
 

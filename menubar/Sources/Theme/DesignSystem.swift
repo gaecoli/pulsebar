@@ -6,13 +6,13 @@ import AppKit
 
 enum DS {
     enum Spacing {
-        static let md: CGFloat = 9
+        static let md: CGFloat = 10
         static let lg: CGFloat = 12
     }
 
     enum Padding {
         static let panel: CGFloat = 12
-        static let card: CGFloat = 11
+        static let card: CGFloat = 12
         static let pillH: CGFloat = 8
     }
 
@@ -29,6 +29,7 @@ enum DS {
         static let panelMinWidth: CGFloat = 700
         static let panelMinHeight: CGFloat = 560
         static let sidebarWidth: CGFloat = 176
+        static let quickMenuWidth: CGFloat = 284
         static let ringGauge: CGFloat = 50
         static let ringStroke: CGFloat = 4.0
     }
@@ -71,8 +72,16 @@ enum DS {
             dark: NSColor(calibratedRed: 0.145, green: 0.160, blue: 0.195, alpha: 0.94)
         )
         static let cardBorder = adaptive(
-            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.13),
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.11),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.11)
+        )
+        static let controlHover = adaptive(
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.085),
             dark: NSColor(calibratedWhite: 1.0, alpha: 0.12)
+        )
+        static let controlHoverBorder = adaptive(
+            light: NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.36, alpha: 0.18),
+            dark: NSColor(calibratedWhite: 1.0, alpha: 0.22)
         )
         static let cardShadow = adaptive(
             light: NSColor(calibratedRed: 0.10, green: 0.18, blue: 0.34, alpha: 0.055),
@@ -91,21 +100,72 @@ enum DS {
             dark: NSColor(calibratedWhite: 1.0, alpha: 0.13)
         )
 
-        // Curated, eye-friendly semantic accents (rich, legible, zero neon)
-        static let accent = Color(red: 0.16, green: 0.45, blue: 0.94)       // Refined Sapphire
-        static let accentSoft = Color(red: 0.38, green: 0.63, blue: 0.98)
-        static let indigo = Color(red: 0.37, green: 0.41, blue: 0.87)       // Calm Slate-Indigo (Memory)
-        static let indigoSoft = Color(red: 0.55, green: 0.58, blue: 0.95)
-        static let teal = Color(red: 0.10, green: 0.62, blue: 0.59)         // Calm Ocean-Teal (Disk)
-        static let tealSoft = Color(red: 0.28, green: 0.76, blue: 0.72)
+        // Curated, eye-friendly semantic accents (rich in light mode, gently brightened in dark mode for crisp legibility)
+        static let accent = adaptive(
+            light: NSColor(calibratedRed: 0.16, green: 0.45, blue: 0.94, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.34, green: 0.62, blue: 1.00, alpha: 1.0)
+        ) // Refined Sapphire
+        static let accentSoft = adaptive(
+            light: NSColor(calibratedRed: 0.38, green: 0.63, blue: 0.98, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.50, green: 0.74, blue: 1.00, alpha: 1.0)
+        )
+        static let indigo = adaptive(
+            light: NSColor(calibratedRed: 0.37, green: 0.41, blue: 0.87, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.54, green: 0.58, blue: 0.98, alpha: 1.0)
+        ) // Calm Slate-Indigo (Memory)
+        static let indigoSoft = adaptive(
+            light: NSColor(calibratedRed: 0.55, green: 0.58, blue: 0.95, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.68, green: 0.71, blue: 1.00, alpha: 1.0)
+        )
+        static let teal = adaptive(
+            light: NSColor(calibratedRed: 0.10, green: 0.62, blue: 0.59, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.22, green: 0.78, blue: 0.74, alpha: 1.0)
+        ) // Calm Ocean-Teal (Disk)
+        static let tealSoft = adaptive(
+            light: NSColor(calibratedRed: 0.28, green: 0.76, blue: 0.72, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.40, green: 0.86, blue: 0.82, alpha: 1.0)
+        )
         static let success = adaptive(
-            light: NSColor(calibratedRed: 0.15, green: 0.78, blue: 0.37, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
-        ) // Crisp Apple-native vibrant green
-        static let warning = Color(red: 0.84, green: 0.52, blue: 0.12)      // Rich Warm Amber
-        static let danger = Color(red: 0.80, green: 0.24, blue: 0.22)       // Rich Crimson Red
-        static let plum = Color(red: 0.56, green: 0.38, blue: 0.84)         // Muted Plum
-        static let sky = Color(red: 0.18, green: 0.58, blue: 0.78)          // Steel Sky
+            light: NSColor(calibratedRed: 0.12, green: 0.67, blue: 0.38, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.22, green: 0.82, blue: 0.48, alpha: 1.0)
+        ) // Refined Nordic Emerald
+        // Linear / Apple macOS Usage calm quota bar spectrum (zero traffic-light glare, low cognitive load)
+        static let quotaNormal = adaptive(
+            light: NSColor(calibratedRed: 0.23, green: 0.51, blue: 0.96, alpha: 1.0), // Crisp macOS/Linear Sapphire
+            dark: NSColor(calibratedRed: 0.38, green: 0.65, blue: 1.00, alpha: 1.0)
+        )
+        static let quotaLow = adaptive(
+            light: NSColor(calibratedRed: 0.90, green: 0.60, blue: 0.22, alpha: 1.0), // Luminous Soft Amber
+            dark: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.34, alpha: 1.0)
+        )
+        static let quotaLowText = adaptive(
+            light: NSColor(calibratedRed: 0.72, green: 0.42, blue: 0.08, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.97, green: 0.76, blue: 0.40, alpha: 1.0)
+        )
+        static let quotaCritical = adaptive(
+            light: NSColor(calibratedRed: 0.84, green: 0.34, blue: 0.35, alpha: 1.0), // Soft Muted Coral-Rose
+            dark: NSColor(calibratedRed: 0.94, green: 0.46, blue: 0.47, alpha: 1.0)
+        )
+        static let quotaCriticalText = adaptive(
+            light: NSColor(calibratedRed: 0.76, green: 0.28, blue: 0.30, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.95, green: 0.50, blue: 0.52, alpha: 1.0)
+        )
+        static let warning = adaptive(
+            light: NSColor(calibratedRed: 0.84, green: 0.52, blue: 0.12, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.96, green: 0.66, blue: 0.22, alpha: 1.0)
+        ) // Rich Warm Amber
+        static let danger = adaptive(
+            light: NSColor(calibratedRed: 0.80, green: 0.24, blue: 0.22, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.96, green: 0.39, blue: 0.36, alpha: 1.0)
+        ) // Rich Crimson Red
+        static let plum = adaptive(
+            light: NSColor(calibratedRed: 0.56, green: 0.38, blue: 0.84, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.72, green: 0.56, blue: 0.96, alpha: 1.0)
+        ) // Muted Plum
+        static let sky = adaptive(
+            light: NSColor(calibratedRed: 0.18, green: 0.58, blue: 0.78, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.34, green: 0.74, blue: 0.94, alpha: 1.0)
+        ) // Steel Sky
 
         // Unified frosted-glass jewel palette shared across all charts (Disk Lens, AI Usage, Installed Apps)
         static let chartSeries: [Color] = [

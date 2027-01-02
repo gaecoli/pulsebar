@@ -55,30 +55,24 @@ private func HL(_ zh: String, _ en: String) -> String {
 // MARK: - Minimal Zero-SwiftUI Mach Sampler (only active when user enables live menu-bar metrics)
 
 private final class MicroMetricsSampler {
+    // Cached once for process lifetime to avoid leaking Mach send-right references on every sample tick.
+    private static let hostPort: mach_port_t = mach_host_self()
     private var prevCPU: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
-    private var prevNet: (rx: UInt64, tx: UInt64, ts: TimeInterval)?
-    private var lastDiskAt: Date = .distantPast
+    private var networkRates = NetworkRateState()
+    private let diskCache = FinderDiskCache()
     private var lastBatteryAt: Date = .distantPast
 
     var cpuPct: Double = 0
     var memPct: Double = 0
-    var diskPct: Double = 0
+    var diskPct: Double?
     var batteryPct: Int = -1
     var netRxKBps: Double = 0
     var netTxKBps: Double = 0
 
-    func sample(needCPU: Bool, needMem: Bool, needDisk: Bool, needNet: Bool, needBattery: Bool) {
+    func sample(needCPU: Bool, needMem: Bool, needNet: Bool, needBattery: Bool) {
         let now = Date()
         if needCPU { cpuPct = readCPU() }
         if needMem { memPct = readMem() }
-        if needDisk && now.timeIntervalSince(lastDiskAt) >= PulseBarPolicy.hostDiskCacheTTLSec {
-            if let d = readDisk() {
-                diskPct = d
-                lastDiskAt = now
-            } else {
-                lastDiskAt = now.addingTimeInterval(-(PulseBarPolicy.hostDiskCacheTTLSec - PulseBarPolicy.hostMetricRetryBackoffSec))
-            }
-        }
         if needNet { readNet() }
         if needBattery && now.timeIntervalSince(lastBatteryAt) >= PulseBarPolicy.hostBatteryCacheTTLSec {
             if let b = readBattery() {
@@ -94,7 +88,7 @@ private final class MicroMetricsSampler {
         var count: natural_t = 0
         var infoPtr: processor_info_array_t?
         var infoCnt: mach_msg_type_number_t = 0
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &infoPtr, &infoCnt)
+        let kr = host_processor_info(Self.hostPort, PROCESSOR_CPU_LOAD_INFO, &count, &infoPtr, &infoCnt)
         guard kr == KERN_SUCCESS, let info = infoPtr else { return cpuPct }
         defer {
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(infoCnt) * vm_size_t(MemoryLayout<integer_t>.size))
@@ -118,12 +112,12 @@ private final class MicroMetricsSampler {
 
     private func readMem() -> Double {
         var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
+        host_page_size(Self.hostPort, &pageSize)
         var stat = vm_statistics64()
         var cnt = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &stat) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(cnt)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &cnt)
+                host_statistics64(Self.hostPort, HOST_VM_INFO64, $0, &cnt)
             }
         }
         guard kr == KERN_SUCCESS else { return memPct }
@@ -137,39 +131,18 @@ private final class MicroMetricsSampler {
         return min(100, max(0, Double(used) / Double(total) * 100.0))
     }
 
-    private func readDisk() -> Double? {
-        let url = URL(fileURLWithPath: "/")
-        guard let vals = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
-              let total = vals.volumeTotalCapacity, total > 0 else { return nil }
-        let avail = vals.volumeAvailableCapacityForImportantUsage ?? 0
-        let used = max(0, Double(total) - Double(avail))
-        return min(100, max(0, used / Double(total) * 100.0))
+    func refreshDisk(on queue: DispatchQueue, changed: @escaping () -> Void) {
+        diskCache.request(on: queue) { [weak self] disk in
+            DispatchQueue.main.async {
+                guard let self, self.diskPct != disk?.usedPct else { return }
+                self.diskPct = disk?.usedPct
+                changed()
+            }
+        }
     }
 
     private func readNet() {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
-        defer { freeifaddrs(ifaddr) }
-        var rx: UInt64 = 0, tx: UInt64 = 0
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let cur = ptr {
-            let name = String(cString: cur.pointee.ifa_name)
-            if cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
-               name.hasPrefix("en"),
-               let data = cur.pointee.ifa_data {
-                let d = data.assumingMemoryBound(to: if_data.self).pointee
-                rx &+= UInt64(d.ifi_ibytes)
-                tx &+= UInt64(d.ifi_obytes)
-            }
-            ptr = cur.pointee.ifa_next
-        }
-        let now = Date().timeIntervalSince1970
-        if let prev = prevNet, now > prev.ts, rx >= prev.rx, tx >= prev.tx {
-            let dt = now - prev.ts
-            netRxKBps = Double(rx - prev.rx) / 1024.0 / dt
-            netTxKBps = Double(tx - prev.tx) / 1024.0 / dt
-        }
-        prevNet = (rx, tx, now)
+        (netRxKBps, netTxKBps) = networkRates.read()
     }
 
     private func readBattery() -> Int? {
@@ -533,13 +506,14 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     private func refreshStatusItemBadge() {
         guard let btn = statusItem?.button else { return }
         let hkHint = hotKeySpec().map { " · \($0.label)" } ?? ""
+        let awakeHint = keepAwakeActive ? HL(" · 常亮中", " · Awake") : ""
         let d = UserDefaults.standard
         let aiState = PulseBarAICacheState.read(from: d).menubarValue
         let baseTooltip: String
         if hasUpdate, let latest = d.string(forKey: "PulseBarLatestVersion") {
-            baseTooltip = HL("PulseBar · 新版本 v\(latest) 可升级", "PulseBar · Update v\(latest) available")
+            baseTooltip = HL("PulseBar · 新版本 v\(latest) 可升级\(awakeHint)", "PulseBar · Update v\(latest) available\(awakeHint)")
         } else {
-            baseTooltip = HL("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(hkHint)")
+            baseTooltip = HL("PulseBar · 左键面板 · 右键设置 · ⌥常亮 · ⌘清DNS\(awakeHint)\(hkHint)", "PulseBar · Left: Panel · Right: Settings · ⌥ Awake · ⌘ DNS\(awakeHint)\(hkHint)")
         }
         btn.toolTip = MenubarAITooltip.appendingBlockedHint(
             to: baseTooltip,
@@ -573,7 +547,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         var sys: [(full: String, val: String)] = []
         if d.bool(forKey: "PulseBarMenuShowCPU") { sys.append(("CPU", String(format: "%.0f%%", sampler.cpuPct))) }
         if d.bool(forKey: "PulseBarMenuShowMem") { sys.append(("MEM", String(format: "%.0f%%", sampler.memPct))) }
-        if d.bool(forKey: "PulseBarMenuShowDisk") { sys.append(("SSD", String(format: "%.0f%%", sampler.diskPct))) }
+        if d.bool(forKey: "PulseBarMenuShowDisk") { sys.append(("SSD", sampler.diskPct.map { String(format: "%.0f%%", $0) } ?? "—")) }
         if d.bool(forKey: "PulseBarMenuShowBattery"), sampler.batteryPct >= 0 { sys.append(("BAT", "\(sampler.batteryPct)%")) }
         if d.bool(forKey: "PulseBarMenuShowAIUSD") {
             sys.append(("AI", aiState.menuBarText))
@@ -670,10 +644,12 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             t.setEventHandler { [weak self] in
                 guard let self else { return }
                 let d = UserDefaults.standard
+                if d.bool(forKey: "PulseBarMenuShowDisk") {
+                    self.sampler.refreshDisk(on: self.bgQueue) { [weak self] in self?.refreshStatusItemBadge() }
+                }
                 self.sampler.sample(
                     needCPU: d.bool(forKey: "PulseBarMenuShowCPU"),
                     needMem: d.bool(forKey: "PulseBarMenuShowMem"),
-                    needDisk: d.bool(forKey: "PulseBarMenuShowDisk"),
                     needNet: d.bool(forKey: "PulseBarMenuShowNet"),
                     needBattery: d.bool(forKey: "PulseBarMenuShowBattery")
                 )

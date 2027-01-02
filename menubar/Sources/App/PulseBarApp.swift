@@ -124,6 +124,7 @@ final class MenuBarPreferences {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
             NSApp.appearance = appearance.nsAppearance
+            if WorkerIPC.isWorkerMode { WorkerIPC.post(WorkerIPC.prefsChanged) }
         }
     }
 
@@ -664,7 +665,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         prefs.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         prefs.syncHiddenBarFromHost()
 
+        let w = QuickMenuView.width
+        let anchor = savedAnchorRect()
+        let targetScreen: NSScreen? = anchor.flatMap { a in
+            NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: a.midX, y: a.midY)) })
+        } ?? NSScreen.main
+        let bounds = targetScreen?.visibleFrame.insetBy(dx: 8, dy: 8) ?? NSRect(x: 8, y: 8, width: 1424, height: 860)
+        let targetTopY: CGFloat = {
+            if let a = anchor {
+                return min(a.minY - 6, bounds.maxY)
+            }
+            return bounds.maxY - 2
+        }()
+        let targetX: CGFloat = {
+            if let a = anchor {
+                return min(max(a.midX - w / 2, bounds.minX), bounds.maxX - w)
+            }
+            return bounds.maxX - w - 8
+        }()
+
         let view = QuickMenuView(
+            onHeight: { [weak self] height in
+                guard let qp = self?.quickPanel else { return }
+                let maxAvail = max(180, targetTopY - bounds.minY)
+                let h = min(ceil(height), maxAvail)
+                guard h > 0 else { return }
+                let desired = NSRect(x: targetX, y: targetTopY - h, width: w, height: h)
+                if abs(qp.frame.height - desired.height) >= 0.5
+                    || abs(qp.frame.maxY - desired.maxY) >= 0.5
+                    || abs(qp.frame.minX - desired.minX) >= 0.5 {
+                    qp.setFrame(desired, display: true)
+                }
+            },
             store: MonitorStore.shared,
             prefs: prefs,
             onOpenMain: { [weak self] in self?.togglePanel() },
@@ -683,12 +715,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSViewController()
         vc.view = hostingView
 
-        let size = hostingView.fittingSize
-        let w: CGFloat = 276
-        let h: CGFloat = max(230, size.height)
+        let maxAvailH = max(230, targetTopY - bounds.minY)
+        let initialH = min(max(420, hostingView.fittingSize.height), maxAvailH)
 
         let qp = FloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+            contentRect: NSRect(x: targetX, y: targetTopY - initialH, width: w, height: initialH),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -701,16 +732,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         qp.level = .popUpMenu
         qp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        if let anchor = savedAnchorRect(),
-           let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }) ?? NSScreen.main {
-            let sf = screen.visibleFrame
-            let x = min(max(anchor.midX - w / 2, sf.minX + 8), sf.maxX - w - 8)
-            let y = anchor.minY - h - 6
-            qp.setFrameOrigin(NSPoint(x: x, y: y))
-        } else if let screen = NSScreen.main {
-            let sf = screen.visibleFrame
-            qp.setFrameOrigin(NSPoint(x: sf.maxX - w - 16, y: sf.maxY - h - 10))
-        }
+        // Apply exact frame AFTER attaching contentViewController so ScrollView sizing never drifts origin downward.
+        qp.setFrame(NSRect(x: targetX, y: targetTopY - initialH, width: w, height: initialH), display: false)
 
         qp.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

@@ -13,7 +13,9 @@ test:
 		menubar/Sources/Models/PolicyConstants.swift \
 		menubar/Sources/Models/TelemetryModels.swift \
 		menubar/Sources/Theme/Localization.swift \
+		menubar/Sources/Theme/DesignSystem.swift \
 		menubar/Sources/Models/AlertPolicy.swift \
+		menubar/Sources/Models/ProcessCatalog.swift \
 		menubar/Sources/Services/SelfCheckService.swift \
 		menubar/Sources/Services/SystemMaintenanceService.swift \
 		menubar/Sources/Services/DiskAnalyzerService.swift \
@@ -25,9 +27,12 @@ test:
 		menubar/Sources/Services/AITokenLedgerService.swift \
 		menubar/Sources/Services/AITokenLedgerService+Scanner.swift \
 		menubar/Sources/Services/AITokenLedgerService+Reports.swift \
+		menubar/Sources/Services/AIProjectAttributionService.swift \
 		tests/run_tests.swift \
 		-o menubar/build/pulsebar-tests
-	./menubar/build/pulsebar-tests
+	@TMP_HOME=$$(mktemp -d /tmp/pulsebar-test-home.XXXXXX); \
+		trap 'rm -rf "$$TMP_HOME"' EXIT; \
+		HOME="$$TMP_HOME" CFFIXED_USER_HOME="$$TMP_HOME" ./menubar/build/pulsebar-tests
 
 soak:
 	./scripts/soak.sh

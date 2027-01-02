@@ -1,8 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="${1:-2.2.8}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEFAULT_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || true)"
+VERSION="${1:-${PULSEBAR_VERSION:-$DEFAULT_VERSION}}"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: Missing version (pass as arg or set VERSION file)" >&2
+  exit 1
+fi
 DIST="$ROOT/dist"
 APP="$ROOT/menubar/build/PulseBar.app"
 

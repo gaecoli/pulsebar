@@ -459,6 +459,10 @@ struct MenuBarFinderView: View {
                                     }
                                     Divider()
                                     Button(L("退出 \(item.appName)", "Quit \(item.appName)"), role: .destructive) {
+                                        guard MonitorStore.shared.confirmAction(
+                                            L("退出 \(item.appName)？", "Quit \(item.appName)?"),
+                                            detail: L("未保存的工作可能丢失。", "Unsaved changes may be lost.")
+                                        ) else { return }
                                         NSRunningApplication(processIdentifier: item.pid)?.terminate()
                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { refreshItems() }
                                     }
@@ -482,7 +486,13 @@ struct MenuBarFinderView: View {
             Group {
                 Button("") { moveSelection(-1) }.keyboardShortcut(.upArrow, modifiers: [])
                 Button("") { moveSelection(1) }.keyboardShortcut(.downArrow, modifiers: [])
-                Button("") { onClose() }.keyboardShortcut(.escape, modifiers: [])
+                Button("") {
+                    if !query.isEmpty {
+                        query = ""
+                    } else {
+                        onClose()
+                    }
+                }.keyboardShortcut(.escape, modifiers: [])
             }
             .opacity(0)
             .frame(width: 0, height: 0)

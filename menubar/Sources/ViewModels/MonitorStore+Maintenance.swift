@@ -311,6 +311,7 @@ extension MonitorStore {
     }
 
     func purgeArtifactsAction(_ items: [PulseBarPurge.Artifact]) {
+        guard confirmAction(L("清理 \(items.count) 项构建产物？", "Clean \(items.count) build artifacts?"), detail: L("项目可能需要重新构建或下载依赖。", "Projects may need to rebuild or download dependencies.")) else { return }
         guard !isMaintaining, !items.isEmpty else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen
@@ -429,6 +430,7 @@ extension MonitorStore {
     }
 
     func stopListeningPort(_ port: PulseBarSystemOps.ListeningPort) {
+        guard confirmAction(L("停止 \(port.process)（端口 \(port.port)）？", "Stop \(port.process) on port \(port.port)?"), detail: L("连接将中断，未保存的工作可能丢失。", "Connections will close and unsaved changes may be lost.")) else { return }
         guard stoppingPortIDs.insert(port.id).inserted else { return }
         let sessionGen = panelSessionGen
         appOpQueue.async { [weak self] in
@@ -484,6 +486,7 @@ extension MonitorStore {
     }
 
     func runSafeClean(includeInstallers: Bool) {
+        if includeInstallers && !confirmAction(L("清理缓存及安装包？", "Clean caches and installers?"), detail: L("将清理缓存、推出空闲镜像，并将下载目录内的安装包移入废纸篓。", "Cleans caches, ejects idle images and moves installers from Downloads to Trash.")) { return }
         guard !isMaintaining else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen
@@ -521,6 +524,7 @@ extension MonitorStore {
     }
 
     func runOptimize() {
+        guard confirmAction(L("执行系统优化？", "Optimize the system?"), detail: L("将清理旧缓存并刷新 DNS 和快速查看缓存。", "Removes old caches and refreshes DNS and Quick Look.")) else { return }
         guard !isMaintaining else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen
@@ -543,6 +547,7 @@ extension MonitorStore {
     }
 
     func toggleStartupItem(_ item: PulseBarSystemOps.StartupItem) {
+        guard confirmAction(L("更改启动项状态？", "Change startup item?"), detail: L("此操作会更改服务的自动启动设置。", "This changes whether the service starts automatically.")) else { return }
         guard !isMaintaining else { return }
         isMaintaining = true
         let sessionGen = panelSessionGen

@@ -5,6 +5,27 @@ extension PopoverView {
 
     var overviewTab: some View {
         VStack(spacing: DS.Spacing.md) {
+            if !store.ledger.ledgerRecoveryBlocked,
+               let ws = store.ledgerWriteStatus, ws.isBlocked {
+                LiquidGlassCard(padding: 9) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DS.Palette.warning)
+                            .font(.system(size: 11))
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(ws.mainBlocked
+                                 ? L("AI 账本写入受阻", "AI ledger write blocked")
+                                 : L("AI 账本备份受阻", "AI ledger backup blocked"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(ws.detail)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
             let hostAlerts = (store.live?.alerts ?? []).filter { $0.category != "network" }
             if !hostAlerts.isEmpty {
                 LiquidGlassCard(padding: 8) {
@@ -12,7 +33,7 @@ extension PopoverView {
                         ForEach(hostAlerts) { a in
                             HStack(spacing: 6) {
                                 Image(systemName: a.level == "error" ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .foregroundStyle(a.level == "error" ? .red : .orange)
+                                    .foregroundStyle(a.level == "error" ? DS.Palette.danger : DS.Palette.warning)
                                     .font(.system(size: 10.5))
                                 Text(a.message).font(.system(size: 10.5)).lineLimit(2)
                             }
@@ -21,36 +42,43 @@ extension PopoverView {
                 }
             }
 
-            LiquidGlassCard(padding: 11) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
+            LiquidGlassCard(padding: 12) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 7) {
+                        CardIconBadge(systemName: "bolt.fill", tint: DS.Palette.accent)
                         Text(L("系统资源", "System Resources"))
                             .font(DS.Typography.sectionTitle)
                         if let tempC = store.hostSoCTempC {
-                            let tCol: Color = tempC >= 82 ? DS.Palette.danger : (tempC >= 62 ? DS.Palette.warning : DS.Palette.success)
-                            HStack(spacing: 3) {
+                            let tCol: Color = tempC >= 82 ? DS.Palette.quotaCritical : (tempC >= 65 ? DS.Palette.quotaLow : DS.Palette.accent)
+                            HStack(spacing: 4) {
                                 Circle().fill(tCol).frame(width: 5, height: 5)
                                 Text(String(format: "%.0f°C", tempC))
                                     .font(.system(size: 9.5, weight: .medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                         }
                         let hs = store.healthScore
-                        let hCol: Color = hs.score >= 85 ? DS.Palette.success : (hs.score >= 65 ? DS.Palette.warning : DS.Palette.danger)
+                        let hDot: Color = hs.score >= 85 ? DS.Palette.accent : (hs.score >= 65 ? DS.Palette.quotaLow : DS.Palette.quotaCritical)
+                        let hText: Color = hs.score >= 85 ? .secondary : (hs.score >= 65 ? DS.Palette.quotaLowText : DS.Palette.quotaCriticalText)
                         Button {
                             store.openMaintenanceTab()
                         } label: {
-                            Text(L("健康 \(hs.score)", "Health \(hs.score)"))
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(hCol)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(hCol.opacity(0.10), in: Capsule())
+                            HStack(spacing: 4) {
+                                Circle().fill(hDot).frame(width: 5, height: 5)
+                                Text(L("健康 \(hs.score)", "Health \(hs.score)"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(hText)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                         }
                         .buttonStyle(.plain)
                         .help(L("系统健康分（点击进入「清理优化」）", "Health score (click to open Cleaner)"))
@@ -59,21 +87,35 @@ extension PopoverView {
                             .font(DS.Typography.meta)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
+                        Button {
+                            var parts: [String] = [
+                                String(format: "CPU %.1f%%", store.nativeCPUUsedPct ?? 0),
+                                String(format: "Mem %.1f%% (%.1f/%.0fG)", store.nativeMemUsedPct ?? 0, store.nativeMemUsedGB ?? 0, store.hostMemTotalGB),
+                                store.finderDiskUsedPct.map { String(format: "Disk %.1f%% (%.1fG free)", $0, store.finderDiskFreeGB ?? 0) } ?? "Disk —"
+                            ]
+                            if let t = store.hostSoCTempC { parts.append(String(format: "%.0f°C", t)) }
+                            if let w = store.hostBatteryWatts, abs(w) >= 0.2 { parts.append(String(format: "%+.1fW", w)) }
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(parts.joined(separator: " · "), forType: .string)
+                            store.showToast(L("已复制系统摘要", "Copied system summary"))
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text(L("复制摘要", "Copy"))
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .frame(height: 22)
+                            .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.55))
+                            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("复制系统摘要", "Copy system summary"))
+                        .help(L("复制当前系统摘要", "Copy system summary"))
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        var parts = [
-                            String(format: "CPU %.1f%%", store.nativeCPUUsedPct ?? 0),
-                            String(format: "Mem %.1f%% (%.1f/%.0fG)", store.nativeMemUsedPct ?? 0, store.nativeMemUsedGB ?? 0, store.hostMemTotalGB),
-                            String(format: "Disk %.1f%% (%.1fG free)", store.finderDiskUsedPct ?? 0, store.finderDiskFreeGB ?? 0)
-                        ]
-                        if let t = store.hostSoCTempC { parts.append(String(format: "%.0f°C", t)) }
-                        if let w = store.hostBatteryWatts, abs(w) >= 0.2 { parts.append(String(format: "%+.1fW", w)) }
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(parts.joined(separator: " · "), forType: .string)
-                        store.showToast(L("已复制系统摘要", "Copied system summary"))
-                    }
-                    .help(L("点击复制当前系统摘要", "Copy system summary"))
                     HStack(spacing: 4) {
                         let cpuPct = store.nativeCPUUsedPct ?? 0
                         let memPct = store.nativeMemUsedPct ?? 0
@@ -109,13 +151,14 @@ extension PopoverView {
                         }
                         .help(L("点击展开内存明细（Active / Wired / Compressed / Swap）", "Click to toggle memory breakdown"))
                         let diskPct = store.finderDiskUsedPct ?? 0
-                        let diskFree = store.finderDiskFreeGB ?? 0
+                        let diskFree = store.finderDiskFreeGB
                         CompactRingGauge(
                             title: L("磁盘", "Disk"),
                             pct: diskPct,
-                            sub: String(format: "%.2f GB", diskFree),
+                            sub: diskFree.map { String(format: "%.2f GB", $0) } ?? "—",
                             icon: nil,
-                            colors: gaugeColors(diskPct, defaultPair: [DS.Palette.tealSoft, DS.Palette.teal])
+                            colors: gaugeColors(diskPct, defaultPair: [DS.Palette.sky.opacity(0.75), DS.Palette.sky]),
+                            unavailable: diskFree == nil
                         )
                         if store.hostBatteryPct > 0 || store.hostBatteryHealthPct > 0 {
                             let batSub: String = {
@@ -137,7 +180,9 @@ extension PopoverView {
                                 pct: Double(store.hostBatteryPct),
                                 sub: batSub,
                                 icon: store.hostCharging ? "bolt.fill" : (store.hostOnAC ? "powerplug.fill" : nil),
-                                colors: store.hostBatteryPct <= 20 ? [DS.Palette.warning, DS.Palette.danger] : [DS.Palette.success.opacity(0.75), DS.Palette.success]
+                                colors: store.hostBatteryPct <= 20
+                                    ? [DS.Palette.quotaLow, DS.Palette.quotaCritical]
+                                    : [DS.Palette.success.opacity(0.75), DS.Palette.success]
                             )
                         } else {
                             CompactRingGauge(
@@ -263,10 +308,10 @@ extension PopoverView {
                                     }()
                                     let isLow = (bt.percent ?? 100) <= 20
                                     let pctCol: Color = {
-                                        guard let p = bt.percent else { return DS.Palette.success }
-                                        if p <= 10 { return DS.Palette.danger }
-                                        if p <= 20 { return DS.Palette.warning }
-                                        return DS.Palette.success
+                                        guard let p = bt.percent else { return .secondary }
+                                        if p <= 10 { return DS.Palette.quotaCriticalText }
+                                        if p <= 20 { return DS.Palette.quotaLowText }
+                                        return .secondary
                                     }()
                                     HStack(spacing: 5) {
                                         Image(systemName: iconName)
@@ -351,29 +396,27 @@ extension PopoverView {
         let info = store.currentAITZ
         let shortRegion = (info.label.components(separatedBy: " · ").first ?? info.tz)
             .replacingOccurrences(of: "·", with: " · ")
-        return LiquidGlassCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 5) {
-                    Image(systemName: "bolt.shield.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.Palette.accent)
+        return LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    CardIconBadge(systemName: "bolt.shield.fill", tint: DS.Palette.accent)
                     Text(L("环境隔离", "Timezone Guard"))
                         .font(DS.Typography.sectionTitle)
                         .foregroundStyle(.primary)
                     Spacer()
-                    HStack(spacing: 4) {
+                    HStack(spacing: 4.5) {
                         Image(systemName: "globe.americas.fill")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(DS.Palette.accent)
                         Text(shortRegion)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 7.5)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 2.5)
-                    .background(DS.Palette.accent.opacity(0.09), in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.20), lineWidth: 0.6))
+                    .background(DS.Palette.surfaceSubtle, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.6))
                     .help(L("当前 AI 出口区域：\(info.tz)", "Current AI egress timezone: \(info.tz)"))
                 }
                 HStack(spacing: 8) {
@@ -457,33 +500,6 @@ extension PopoverView {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
-    }
-
-    // Smooth monotone cubic Bezier spline (horizontal tangents = silky curves with zero below-zero overshoot).
-    private func smoothCurvePath(points: [CGPoint], closedToBottom bottomY: CGFloat?) -> Path {
-        Path { p in
-            guard let first = points.first else { return }
-            if let bottomY {
-                p.move(to: CGPoint(x: first.x, y: bottomY))
-                p.addLine(to: first)
-            } else {
-                p.move(to: first)
-            }
-            for i in 1..<points.count {
-                let prev = points[i - 1]
-                let cur = points[i]
-                let midX = (prev.x + cur.x) * 0.5
-                p.addCurve(
-                    to: cur,
-                    control1: CGPoint(x: midX, y: prev.y),
-                    control2: CGPoint(x: midX, y: cur.y)
-                )
-            }
-            if let bottomY, let last = points.last {
-                p.addLine(to: CGPoint(x: last.x, y: bottomY))
-                p.closeSubpath()
-            }
-        }
     }
 
     private func memDetailChip(_ label: String, _ gb: Double, _ color: Color) -> some View {
@@ -602,14 +618,12 @@ private struct TopProcessesCard: View {
         let maxCPU = max(25.0, displayProcs.map(\.cpuPct).max() ?? 25.0)
         let maxMem = max(512.0, displayProcs.map(\.memMB).max() ?? 512.0)
 
-        LiquidGlassCard(padding: 11) {
+        LiquidGlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 // Header row: Title + Active Agent chips + Segmented CPU/MEM toggle
                 HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chart.bar.xaxis")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(DS.Palette.accent)
+                    HStack(spacing: 7) {
+                        CardIconBadge(systemName: "chart.bar.xaxis", tint: DS.Palette.indigo)
                         Text(L("高占用进程", "Top Processes"))
                             .font(DS.Typography.sectionTitle)
                             .lineLimit(1)
@@ -626,26 +640,6 @@ private struct TopProcessesCard: View {
                             .font(DS.Typography.meta)
                             .foregroundStyle(.secondary)
                             .help(L("点击任意进程可展开查看它是做什么的、为什么会出现以及处理建议。概览打开时约每 8–12 秒补采系统进程；系统快照进程采用加权 CPU 与驻留内存（RSS），排序仅供参考。", "Click any process row to see what it does, why it's active, and safety guidance. System processes are sampled every 8–12s while Overview is open; snapshot processes use weighted CPU and RSS."))
-                    }
-                    if !store.activeAgents.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 4) {
-                                ForEach(store.activeAgents, id: \.self) { ag in
-                                    HStack(spacing: 3.5) {
-                                        Circle().fill(DS.Palette.success).frame(width: 5, height: 5)
-                                        Text(ag)
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                    }
-                                    .fixedSize(horizontal: true, vertical: true)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(DS.Palette.success.opacity(0.10), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(DS.Palette.success.opacity(0.24), lineWidth: 0.5))
-                                }
-                            }
-                        }
                     }
                     Spacer(minLength: 4)
                     HStack(spacing: 2) {
@@ -722,19 +716,19 @@ private struct TopProcessesCard: View {
                                 : min(max(p.memMB / maxMem, 0), 1)
                             let barColor: Color = {
                                 if procSort == .cpu {
-                                    if p.cpuPct >= 80 { return DS.Palette.danger }
-                                    if p.cpuPct >= 35 { return DS.Palette.warning }
-                                    return DS.Palette.accent
+                                    if p.cpuPct >= 85 { return DS.Palette.quotaCritical }
+                                    if p.cpuPct >= 45 { return DS.Palette.quotaLow }
+                                    return DS.Palette.quotaNormal
                                 } else {
-                                    if p.memMB >= 3072 { return DS.Palette.danger }
-                                    if p.memMB >= 1536 { return DS.Palette.warning }
+                                    if p.memMB >= 4096 { return DS.Palette.quotaCritical }
+                                    if p.memMB >= 2048 { return DS.Palette.quotaLow }
                                     return DS.Palette.indigo
                                 }
                             }()
                             let cpuTextCol: Color = {
                                 guard procSort == .cpu else { return .secondary }
-                                if p.cpuPct >= 80 { return DS.Palette.danger }
-                                if p.cpuPct >= 35 { return DS.Palette.warning }
+                                if p.cpuPct >= 85 { return DS.Palette.quotaCriticalText }
+                                if p.cpuPct >= 45 { return DS.Palette.quotaLowText }
                                 return .primary
                             }()
 
@@ -943,7 +937,7 @@ private struct TopProcessesCard: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if p.systemSample == true || p.memoryIsRSS == true {
+                if p.systemSample == true {
                     Text(L("系统快照 · 驻留内存(RSS)", "System Snapshot · RSS"))
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
@@ -953,6 +947,16 @@ private struct TopProcessesCard: View {
                         .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
                         .help(L("约每 8–12 秒通过系统快照采样一次；CPU 为加权值，内存为驻留集大小（RSS）。",
                                 "Sampled every 8–12s via system snapshot; CPU is weighted and memory is Resident Set Size (RSS)."))
+                } else if p.memoryIsRSS == true {
+                    Text(L("驻留内存(RSS)", "Resident Memory (RSS)"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(DS.Palette.cardFill.opacity(0.8), in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.45))
+                        .help(L("本机原生进程采样：物理占用不可读时回退显示驻留集大小（RSS）。",
+                                "Native process sample: fell back to Resident Set Size (RSS) when physical footprint was unavailable."))
                 }
             }
 
@@ -1005,26 +1009,35 @@ private struct LiveNetworkCard: View {
     let fmtSpeed: (Double) -> String
 
     var body: some View {
-        LiquidGlassCard(padding: 8) {
-            HStack(spacing: 6) {
-                Text(L("网络", "Network"))
-                    .font(DS.Typography.sectionTitle)
-                    .lineLimit(1)
-                    .fixedSize()
+        LiquidGlassCard(padding: 10) {
+            HStack(spacing: 7) {
+                HStack(spacing: 6) {
+                    CardIconBadge(systemName: "network", tint: DS.Palette.accent)
+                    Text(L("网络", "Network"))
+                        .font(DS.Typography.sectionTitle)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 if let netInfo = store.localNetInfo {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(netInfo.ipv4, forType: .string)
                         store.showToast(L("已复制局域网 IP \(netInfo.ipv4)", "Copied LAN IP \(netInfo.ipv4)"))
                     } label: {
-                        Text("LAN \(netInfo.ipv4)")
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(DS.Palette.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(DS.Palette.accent.opacity(0.10), in: Capsule())
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                        HStack(spacing: 3.5) {
+                            Text("LAN")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            Text(netInfo.ipv4)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(DS.Palette.surfaceSubtle, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .help(L("点击复制局域网 IP (\(netInfo.interface))", "Click to copy LAN IP (\(netInfo.interface))"))
@@ -1032,7 +1045,7 @@ private struct LiveNetworkCard: View {
                 if let egress = store.summary?.network?.aiExitTZ {
                     let regionText = [egress.country, egress.city].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
                     let egressText = (egress.ip?.isEmpty == false)
-                        ? "WAN \(egress.ip!)"
+                        ? egress.ip!
                         : regionText
                     if !egressText.isEmpty {
                         Button {
@@ -1041,14 +1054,20 @@ private struct LiveNetworkCard: View {
                             NSPasteboard.general.setString(val, forType: .string)
                             store.showToast(L("已复制公网出口 \(val)", "Copied public egress \(val)"))
                         } label: {
-                            Text(egressText)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(DS.Palette.success)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(DS.Palette.success.opacity(0.10), in: Capsule())
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            HStack(spacing: 3.5) {
+                                Text("WAN")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                Text(egressText)
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         }
                         .buttonStyle(.plain)
                         .help(regionText.isEmpty
@@ -1061,23 +1080,23 @@ private struct LiveNetworkCard: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9))
                             Text(L("出口数据不可用", "WAN data unavailable"))
-                                .font(.system(size: 9, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                         }
-                        .foregroundStyle(DS.Palette.warning)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(DS.Palette.warning.opacity(0.12), in: Capsule())
+                        .foregroundStyle(DS.Palette.quotaLowText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(DS.Palette.quotaLow.opacity(0.10), in: Capsule())
                         .fixedSize()
                         .help(store.ledger.ledgerRecoveryDetail)
                     } else {
                         HStack(spacing: 4) {
                             ProgressView().controlSize(.mini)
                             Text(L("出口", "WAN"))
-                                .font(.system(size: 9, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
                         .background(DS.Palette.surfaceSubtle, in: Capsule())
                         .fixedSize()
                     }
@@ -1087,21 +1106,23 @@ private struct LiveNetworkCard: View {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DS.Palette.quotaNormal)
                         Text(fmtSpeed(store.nativeNetRxKBps))
+                            .foregroundStyle(.primary.opacity(0.86))
                             .lineLimit(1)
                             .fixedSize()
                     }
-                    .foregroundStyle(DS.Palette.success)
                     .frame(minWidth: 66, alignment: .trailing)
 
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DS.Palette.indigo)
                         Text(fmtSpeed(store.nativeNetTxKBps))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize()
                     }
-                    .foregroundStyle(DS.Palette.accent)
                     .frame(minWidth: 66, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold))

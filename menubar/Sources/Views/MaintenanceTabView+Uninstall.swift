@@ -378,6 +378,11 @@ struct UninstallStageView: View {
                         TextField(L("搜索应用名称、Bundle ID 或路径…", "Search app name, bundle ID, or path…"), text: $searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11.5))
+                            .onKeyPress(.escape) {
+                                guard !searchText.isEmpty else { return .ignored }
+                                searchText = ""
+                                return .handled
+                            }
                         if !searchText.isEmpty {
                             Button { searchText = "" } label: {
                                 Image(systemName: "xmark.circle.fill")

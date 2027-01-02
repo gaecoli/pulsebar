@@ -87,26 +87,25 @@ final class MonitorStore {
     var aiProjectUsages: [AIProjectUsage] = []
     var aiProjectUsagesRange: TokenRange?
     var isScanningAIProjects: Bool = false
-    private var aiProjectScanGen: UInt64 = 0
-    private var aiProjectCache: [TokenRange: (ts: Date, items: [AIProjectUsage])] = [:]
+    private var projectRequests = ProjectUsageRequests()
+    private let projectScanQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.ai-projects", qos: .utility)
 
     func refreshAIProjectUsage(range: TokenRange, force: Bool = false) {
-        if !force, let cached = aiProjectCache[range], Date().timeIntervalSince(cached.ts) < 3 {
-            aiProjectUsages = cached.items
+        let request = projectRequests.begin(range, force: force, now: Date())
+        if let cached = request.cached {
+            aiProjectUsages = cached
             aiProjectUsagesRange = range
             isScanningAIProjects = false
             return
         }
-        aiProjectScanGen &+= 1
-        let myGen = aiProjectScanGen
         let sessionGen = panelSessionGen
         isScanningAIProjects = true
         let tz = ledger.ledgerTimeZone
-        bgQueue.async { [weak self] in
+        projectScanQueue.async { [weak self] in
             let items = AIProjectAttributionService.scan(range: range, timeZone: tz)
             DispatchQueue.main.async {
-                guard let self, self.panelSessionGen == sessionGen, self.aiProjectScanGen == myGen else { return }
-                self.aiProjectCache[range] = (Date(), items)
+                guard let self, self.panelSessionGen == sessionGen,
+                      self.projectRequests.complete(request, items: items, now: Date()) else { return }
                 self.aiProjectUsages = items
                 self.aiProjectUsagesRange = range
                 self.isScanningAIProjects = false
@@ -242,6 +241,13 @@ final class MonitorStore {
     var availableAIApps: [AIAppOption] = []
 
     // 4. Non-observed runtime machinery
+    @ObservationIgnored private let finderDiskCache = FinderDiskCache()
+    @ObservationIgnored private var cpuFilter = MetricSmoother(weight: 0.35, threshold: 0.8)
+    @ObservationIgnored private var memFilter = MetricSmoother(weight: 0.30, threshold: 0.5)
+    @ObservationIgnored private let processQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.native-processes", qos: .userInitiated)
+    @ObservationIgnored private let temperatureQueue = DispatchQueue(label: "dev.gaecoli.pulsebar.temperature", qos: .utility)
+    @ObservationIgnored private var processBusy = false
+    @ObservationIgnored private var temperatureBusy = false
     @ObservationIgnored let machService = MachMetricsService()
     @ObservationIgnored let ledger = AITokenLedgerService.shared
     @ObservationIgnored var autoKeepAwakeMachine = AutoKeepAwakeMachine()
@@ -361,12 +367,8 @@ final class MonitorStore {
         // Populate inexpensive initial host metrics; process sampling runs on metricsQueue.
         _ = machService.sampleCPUPercent()
         if let initMem = machService.sampleMemory() {
-            self.nativeMemUsedPct = initMem.usedPct
+            self.nativeMemUsedPct = memFilter.push(initMem.usedPct)
             self.nativeMemUsedGB = initMem.usedGB
-        }
-        if let fastDisk = MachMetricsService.sampleFastDiskStatFS() {
-            self.finderDiskUsedPct = fastDisk.usedPct
-            self.finderDiskFreeGB = fastDisk.freeGB
         }
         self.hostLoad1 = machService.sampleLoad1()
         self.localNetInfo = machService.sampleLocalNetwork()
@@ -605,7 +607,7 @@ final class MonitorStore {
                 AIProjectAttributionService.clearCache()
                 aiProjectUsages.removeAll(keepingCapacity: false)
                 aiProjectUsagesRange = nil
-                aiProjectCache.removeAll(keepingCapacity: false)
+                projectRequests.clear()
                 isScanningAIProjects = false
                 availableAIApps.removeAll(keepingCapacity: false)
                 topCPUProcs.removeAll(keepingCapacity: false)
@@ -615,7 +617,7 @@ final class MonitorStore {
                 lastUninstallScan = .distantPast
                 metricsQueue.async { [weak self] in
                     guard let self else { return }
-                    self.machService.trimIdleCaches()
+                    self.processQueue.async { self.machService.trimIdleCaches() }
                     self.lastSystemAttempt = 0
                     self.systemSampleTime = 0
                     self.systemSample.removeAll(keepingCapacity: false)
@@ -765,54 +767,91 @@ final class MonitorStore {
         }
     }
 
+    private func publishDisk(_ disk: MachMetricsService.DiskSample?) {
+        if finderDiskFreeGB != disk?.freeGB || finderDiskUsedPct != disk?.usedPct {
+            finderDiskFreeGB = disk?.freeGB
+            finderDiskUsedPct = disk?.usedPct
+            if menuBarMetricsActive { AppDelegate.sharedDelegate?.refreshStatusItemBadge() }
+        }
+        let prefs = MenuBarPreferences.shared
+        if let d = disk, prefs.thresholdAlertsEnabled, d.freeGB <= prefs.diskFreeAlertGB {
+            postEdgeAlert(key: "low_disk", title: L("PulseBar 磁盘空间告警", "PulseBar Low Disk Space"),
+                          body: L(String(format: "可用空间仅剩 %.1f GB（阈值 %.0f GB）", d.freeGB, prefs.diskFreeAlertGB),
+                                  String(format: "Only %.1f GB free (threshold %.0f GB)", d.freeGB, prefs.diskFreeAlertGB)))
+        }
+    }
+
+    private func scheduleHeavyMetrics() {
+        let session = panelSessionGen
+        let overview = overviewState
+        if !temperatureBusy {
+            temperatureBusy = true
+            temperatureQueue.async { [weak self] in
+                guard let self else { return }
+                let value = self.machService.sampleSoCTemperature()
+                self.metricsQueue.async {
+                    self.temperatureBusy = false
+                    DispatchQueue.main.async {
+                        guard self.panelSessionGen == session else { return }
+                        if let value, let old = self.hostSoCTempC, abs(old - value) < 0.3 { return }
+                        self.hostSoCTempC = value
+                    }
+                }
+            }
+        }
+        guard !processBusy else { return }
+        processBusy = true
+        processQueue.async { [weak self] in
+            guard let self else { return }
+            let procs = self.machService.sampleProcesses(limit: 6)
+            self.metricsQueue.async {
+                self.processBusy = false
+                guard self.panelSessionGen == session else { return }
+                if overview.active, self.overviewState.generation == overview.generation {
+                    self.latestProcessSample = procs
+                    self.latestProcessGeneration = overview.generation
+                    self.scheduleSystemProcessSample(procs, session: session, overviewGeneration: overview.generation)
+                    self.publishTopProcesses(procs, session: session, overviewGeneration: overview.generation)
+                }
+                DispatchQueue.main.async {
+                    guard self.panelSessionGen == session else { return }
+                    if self.activeAgents != procs.activeAgents { self.activeAgents = procs.activeAgents }
+                    self.evaluateAutoKeepAwake()
+                }
+            }
+        }
+    }
+
     private func sampleHostMetricsOnQueue(includeProcesses: Bool) {
         dispatchPrecondition(condition: .onQueue(metricsQueue))
         let cpu = machService.sampleCPUPercent()
         let mem = machService.sampleMemory()
-        let disk = machService.sampleFinderDisk()
+        let session = panelSessionGen
+        finderDiskCache.request(on: metricsQueue) { [weak self] disk in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panelSessionGen == session else { return }
+                self.publishDisk(disk)
+            }
+        }
         let net = machService.sampleNetSpeedKBps()
 
         let load1 = includeProcesses ? machService.sampleLoad1() : nil
         let bat = includeProcesses ? machService.sampleBattery() : nil
-        let socTemp = includeProcesses ? machService.sampleSoCTemperature() : nil
         let idleSec = includeProcesses ? machService.sampleIdleSeconds() : nil
-        let procs = includeProcesses ? machService.sampleProcesses(limit: 6) : nil
+        if includeProcesses { scheduleHeavyMetrics() }
         let nowStr = includeProcesses ? Self.timeFmt.string(from: Date()) : nil
-        let overview = overviewState
-        if let procs, overview.active {
-            let session = panelSessionGen
-            latestProcessSample = procs
-            latestProcessGeneration = overview.generation
-            scheduleSystemProcessSample(procs, session: session, overviewGeneration: overview.generation)
-            publishTopProcesses(procs, session: session, overviewGeneration: overview.generation)
-        }
-
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             var badgeDirty = false
 
-            if let c = cpu {
-                let smoothed = self.nativeCPUUsedPct.map { $0 * 0.65 + c * 0.35 } ?? c
-                if self.nativeCPUUsedPct == nil || abs((self.nativeCPUUsedPct ?? 0) - smoothed) >= 0.8 {
-                    self.nativeCPUUsedPct = smoothed
-                    badgeDirty = true
-                }
+            if let c = cpu, let value = self.cpuFilter.push(c) {
+                self.nativeCPUUsedPct = value
+                badgeDirty = true
             }
-            if let m = mem {
-                let smoothedMem = self.nativeMemUsedPct.map { $0 * 0.70 + m.usedPct * 0.30 } ?? m.usedPct
-                let smoothedGB = self.nativeMemUsedGB.map { $0 * 0.70 + m.usedGB * 0.30 } ?? m.usedGB
-                if self.nativeMemUsedPct == nil || abs((self.nativeMemUsedPct ?? 0) - smoothedMem) >= 0.5 {
-                    self.nativeMemUsedPct = smoothedMem
-                    self.nativeMemUsedGB = smoothedGB
-                    badgeDirty = true
-                }
-            }
-            if let d = disk {
-                if self.finderDiskFreeGB == nil || abs((self.finderDiskFreeGB ?? 0) - d.freeGB) >= 0.02 {
-                    self.finderDiskFreeGB = d.freeGB
-                    self.finderDiskUsedPct = d.usedPct
-                    badgeDirty = true
-                }
+            if let m = mem, let value = self.memFilter.push(m.usedPct) {
+                self.nativeMemUsedPct = value
+                self.nativeMemUsedGB = m.totalGB * value / 100
+                badgeDirty = true
             }
             let prefs = MenuBarPreferences.shared
             if prefs.thresholdAlertsEnabled {
@@ -830,14 +869,6 @@ final class MonitorStore {
                         title: L("PulseBar 内存告警", "PulseBar High Memory"),
                         body: L(String(format: "内存占用已达 %.0f%%（阈值 %.0f%%）", m.usedPct, prefs.memAlertThreshold),
                                 String(format: "Memory usage reached %.0f%% (threshold %.0f%%)", m.usedPct, prefs.memAlertThreshold))
-                    )
-                }
-                if let d = disk, d.freeGB > 0 && d.freeGB <= prefs.diskFreeAlertGB {
-                    self.postEdgeAlert(
-                        key: "low_disk",
-                        title: L("PulseBar 磁盘空间告警", "PulseBar Low Disk Space"),
-                        body: L(String(format: "可用空间仅剩 %.1f GB（阈值 %.0f GB）", d.freeGB, prefs.diskFreeAlertGB),
-                                String(format: "Only %.1f GB free (threshold %.0f GB)", d.freeGB, prefs.diskFreeAlertGB))
                     )
                 }
             }
@@ -877,16 +908,8 @@ final class MonitorStore {
                         )
                     }
                 }
-                if let tC = socTemp, self.hostSoCTempC == nil || abs((self.hostSoCTempC ?? 0) - tC) >= 0.3 {
-                    self.hostSoCTempC = tC
-                }
                 if let ts = nowStr, self.hostSampleTime != ts {
                     self.hostSampleTime = ts
-                }
-                if let p = procs {
-                    if self.activeAgents != p.activeAgents {
-                        self.activeAgents = p.activeAgents
-                    }
                 }
                 if let idle = idleSec {
                     let nextPresence: String
@@ -903,7 +926,6 @@ final class MonitorStore {
                         self.hostPresence = nextPresence
                     }
                 }
-                self.evaluateAutoKeepAwake()
             }
 
             if badgeDirty && self.menuBarMetricsActive {
@@ -971,9 +993,9 @@ final class MonitorStore {
             if let tz = newSum.network?.aiExitTZ?.tz, !tz.isEmpty {
                 UserDefaults.standard.set(tz, forKey: "PulseBarLastAITZ")
             }
-            if !decision.suppressAlerts {
+            if !decision.suppressAlerts && MenuBarPreferences.shared.thresholdAlertsEnabled {
                 for q in newSum.quotas ?? [] {
-                    if let fh = q.fiveHourUsed, fh >= 90 {
+                    if let fh = q.fiveHourUsed, fh >= AlertPolicy.quotaNotify {
                         let acc = q.account.isEmpty ? q.provider : q.account
                         self.postEdgeAlert(
                             key: "quota_90_\(acc)",
@@ -1150,8 +1172,22 @@ final class MonitorStore {
         }
     }
 
+    // Cancel is the default; do not mutate application state until confirmed.
+    func confirmAction(_ action: String, detail: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = action
+        alert.informativeText = detail
+        alert.addButton(withTitle: L("取消", "Cancel")).keyEquivalent = "\r"
+        alert.addButton(withTitle: L("继续", "Continue")).keyEquivalent = ""
+        alert.window.level = .popUpMenu
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     // Safe PID-verified process stop with system-process protection
     func stopProcess(pid: Int32, name: String, startTimeSec: UInt64?, startTimeUsec: UInt64? = nil) {
+        guard confirmAction(L("停止 \(name)（PID \(pid)）？", "Stop \(name) (PID \(pid))?"),
+                            detail: L("未保存的工作可能丢失。", "Unsaved changes may be lost.")) else { return }
         bgQueue.async { [weak self] in
             guard let self else { return }
             let res = MachMetricsService.safeTerminateProcess(
@@ -1170,6 +1206,8 @@ final class MonitorStore {
 
     // Launch Full-Screen Blackout + Keyboard Lock for screen & keyboard cleaning
     func startCleanScreen() {
+        guard confirmAction(L("开始清洁屏幕？", "Start screen cleaning?"),
+                            detail: L("屏幕将变黑，键盘将暂时锁定。", "The display will go dark and the keyboard will lock temporarily.")) else { return }
         DispatchQueue.main.async {
             AppDelegate.sharedDelegate?.hideQuickMenu()
             AppDelegate.sharedDelegate?.hidePanel()
