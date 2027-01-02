@@ -287,186 +287,7 @@ struct MenuBarFinderView: View {
                                 let isSel = idx == min(selectedIndex, max(0, filtered.count - 1))
                                 let realIdx = items.firstIndex(where: { $0.id == item.id })
                                 let isDrop = dropTargetID == item.id
-                                HStack(spacing: 8) {
-                                    if canReorder {
-                                        Image(systemName: "line.3.horizontal")
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .foregroundStyle(.tertiary)
-                                            .frame(width: 12)
-                                    }
-
-                                    Button {
-                                        MenuBarFinderService.triggerOrActivate(item)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            if let icon = NSRunningApplication(processIdentifier: item.pid)?.icon {
-                                                Image(nsImage: icon)
-                                                    .resizable()
-                                                    .interpolation(.high)
-                                                    .frame(width: 18, height: 18)
-                                            } else {
-                                                Image(systemName: "app.dashed")
-                                                    .font(.system(size: 14))
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(width: 18, height: 18)
-                                            }
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                HStack(spacing: 5) {
-                                                    Text(item.appName)
-                                                        .font(.system(size: 11, weight: .medium))
-                                                        .lineLimit(1)
-                                                    if canReorder, let rIdx = realIdx {
-                                                        Text("#\(rIdx + 1)")
-                                                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                                            .foregroundStyle(.tertiary)
-                                                    }
-                                                }
-                                                if !item.windowTitle.isEmpty {
-                                                    Text(item.windowTitle)
-                                                        .font(.system(size: 9))
-                                                        .foregroundStyle(.secondary)
-                                                        .lineLimit(1)
-                                                }
-                                            }
-                                            Spacer(minLength: 4)
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if item.isHiddenByBar {
-                                        Text(L("已收纳", "Hidden"))
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                            .foregroundStyle(DS.Palette.accent)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(DS.Palette.accent.opacity(0.14), in: Capsule())
-                                    } else if item.isBehindNotch {
-                                        Text(L("刘海遮挡", "Notch"))
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                            .foregroundStyle(DS.Palette.warning)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(DS.Palette.warning.opacity(0.14), in: Capsule())
-                                    }
-
-                                    // One-click reorder controls (leftmost / left / right / rightmost)
-                                    if canReorder, let rIdx = realIdx {
-                                        let canLeft = rIdx > 0 && !isMoving
-                                        let canRight = rIdx < items.count - 1 && !isMoving
-                                        HStack(spacing: 2.5) {
-                                            Button {
-                                                moveItem(at: rIdx, toIndex: 0)
-                                            } label: {
-                                                Image(systemName: "arrow.left.to.line")
-                                                    .font(.system(size: 8.8, weight: .semibold))
-                                                    .foregroundStyle(canLeft ? Color.secondary : Color.secondary.opacity(0.25))
-                                                    .frame(width: 20, height: 20)
-                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(!canLeft)
-                                            .help(L("移到菜单栏最左侧", "Move to leftmost"))
-
-                                            Button {
-                                                moveItem(at: rIdx, toIndex: rIdx - 1)
-                                            } label: {
-                                                Image(systemName: "chevron.left")
-                                                    .font(.system(size: 8.8, weight: .bold))
-                                                    .foregroundStyle(canLeft ? Color.primary : Color.secondary.opacity(0.25))
-                                                    .frame(width: 20, height: 20)
-                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(!canLeft)
-                                            .help(L("左移一位", "Move left"))
-
-                                            Button {
-                                                moveItem(at: rIdx, toIndex: rIdx + 1)
-                                            } label: {
-                                                Image(systemName: "chevron.right")
-                                                    .font(.system(size: 8.8, weight: .bold))
-                                                    .foregroundStyle(canRight ? Color.primary : Color.secondary.opacity(0.25))
-                                                    .frame(width: 20, height: 20)
-                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(!canRight)
-                                            .help(L("右移一位", "Move right"))
-
-                                            Button {
-                                                moveItem(at: rIdx, toIndex: items.count - 1)
-                                            } label: {
-                                                Image(systemName: "arrow.right.to.line")
-                                                    .font(.system(size: 8.8, weight: .semibold))
-                                                    .foregroundStyle(canRight ? Color.secondary : Color.secondary.opacity(0.25))
-                                                    .frame(width: 20, height: 20)
-                                                    .background(DS.Palette.surfaceSubtle, in: Circle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(!canRight)
-                                            .help(L("移到菜单栏最右侧", "Move to rightmost"))
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    (isDrop ? DS.Palette.accent.opacity(0.20) : (isSel ? DS.Palette.accent.opacity(0.11) : DS.Palette.cardFill)),
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(isDrop ? DS.Palette.accent : (isSel ? DS.Palette.accent.opacity(0.35) : DS.Palette.cardBorder), lineWidth: isDrop ? 1.2 : 0.6)
-                                )
-                                .draggable(item.id) {
-                                    Text(item.appName)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(DS.Palette.cardFill, in: Capsule())
-                                }
-                                .dropDestination(for: String.self) { droppedIDs, _ in
-                                    handleDrop(droppedIDs: droppedIDs, targetItem: item)
-                                } isTargeted: { targeted in
-                                    dropTargetID = targeted ? item.id : (dropTargetID == item.id ? nil : dropTargetID)
-                                }
-                                .contextMenu {
-                                    Button(L("打开 / 激活 \(item.appName)", "Open / Activate \(item.appName)")) {
-                                        MenuBarFinderService.triggerOrActivate(item)
-                                        onClose()
-                                    }
-                                    if canReorder, let rIdx = realIdx {
-                                        if rIdx > 0 {
-                                            Button(L("左移一位", "Move Left")) {
-                                                moveItem(at: rIdx, toIndex: rIdx - 1)
-                                            }
-                                            Button(L("移到菜单栏最左侧", "Move to Leftmost")) {
-                                                moveItem(at: rIdx, toIndex: 0)
-                                            }
-                                        }
-                                        if rIdx < items.count - 1 {
-                                            Button(L("右移一位", "Move Right")) {
-                                                moveItem(at: rIdx, toIndex: rIdx + 1)
-                                            }
-                                            Button(L("移到菜单栏最右侧", "Move to Rightmost")) {
-                                                moveItem(at: rIdx, toIndex: items.count - 1)
-                                            }
-                                        }
-                                    }
-                                    Button(L("在 Finder 中显示", "Reveal in Finder")) {
-                                        MenuBarFinderService.revealApp(pid: item.pid)
-                                    }
-                                    Divider()
-                                    Button(L("退出 \(item.appName)", "Quit \(item.appName)"), role: .destructive) {
-                                        guard MonitorStore.shared.confirmAction(
-                                            L("退出 \(item.appName)？", "Quit \(item.appName)?"),
-                                            detail: L("未保存的工作可能丢失。", "Unsaved changes may be lost.")
-                                        ) else { return }
-                                        NSRunningApplication(processIdentifier: item.pid)?.terminate()
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { refreshItems() }
-                                    }
-                                }
+                                itemRow(item: item, isSel: isSel, realIdx: realIdx, isDrop: isDrop)
                             }
                         }
                         .background(ZeroScrollbarHelper())
@@ -507,6 +328,203 @@ struct MenuBarFinderView: View {
         }
         .onDisappear {
             stopAXPoll()
+        }
+    }
+
+    @ViewBuilder
+    private func itemRow(item: MenuBarItemInfo, isSel: Bool, realIdx: Int?, isDrop: Bool) -> some View {
+        let rowBg: Color = isDrop
+            ? DS.Palette.accent.opacity(0.20)
+            : (isSel ? DS.Palette.accent.opacity(0.11) : DS.Palette.cardFill)
+        let rowBorder: Color = isDrop
+            ? DS.Palette.accent
+            : (isSel ? DS.Palette.accent.opacity(0.35) : DS.Palette.cardBorder)
+
+        HStack(spacing: 8) {
+            if canReorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12)
+            }
+
+            Button {
+                MenuBarFinderService.triggerOrActivate(item)
+            } label: {
+                HStack(spacing: 8) {
+                    if let icon = NSRunningApplication(processIdentifier: item.pid)?.icon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 18, height: 18)
+                    } else {
+                        Image(systemName: "app.dashed")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(item.appName)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                            if canReorder, let rIdx = realIdx {
+                                Text("#\(rIdx + 1)")
+                                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        if !item.windowTitle.isEmpty {
+                            Text(item.windowTitle)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if item.isHiddenByBar {
+                Text(L("已收纳", "Hidden"))
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(DS.Palette.accent.opacity(0.14), in: Capsule())
+            } else if item.isBehindNotch {
+                Text(L("刘海遮挡", "Notch"))
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.warning)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(DS.Palette.warning.opacity(0.14), in: Capsule())
+            }
+
+            if canReorder, let rIdx = realIdx {
+                reorderControls(realIdx: rIdx)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(rowBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(rowBorder, lineWidth: isDrop ? 1.2 : 0.6)
+        )
+        .draggable(item.id) {
+            Text(item.appName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(DS.Palette.cardFill, in: Capsule())
+        }
+        .dropDestination(for: String.self) { droppedIDs, _ in
+            handleDrop(droppedIDs: droppedIDs, targetItem: item)
+        } isTargeted: { targeted in
+            dropTargetID = targeted ? item.id : (dropTargetID == item.id ? nil : dropTargetID)
+        }
+        .contextMenu {
+            rowContextMenu(item: item, realIdx: realIdx)
+        }
+    }
+
+    @ViewBuilder
+    private func reorderControls(realIdx rIdx: Int) -> some View {
+        let canLeft = rIdx > 0 && !isMoving
+        let canRight = rIdx < items.count - 1 && !isMoving
+        HStack(spacing: 2.5) {
+            Button {
+                moveItem(at: rIdx, toIndex: 0)
+            } label: {
+                Image(systemName: "arrow.left.to.line")
+                    .font(.system(size: 8.8, weight: .semibold))
+                    .foregroundStyle(canLeft ? Color.secondary : Color.secondary.opacity(0.25))
+                    .frame(width: 20, height: 20)
+                    .background(DS.Palette.surfaceSubtle, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canLeft)
+            .help(L("移到菜单栏最左侧", "Move to leftmost"))
+
+            Button {
+                moveItem(at: rIdx, toIndex: rIdx - 1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 8.8, weight: .bold))
+                    .foregroundStyle(canLeft ? Color.primary : Color.secondary.opacity(0.25))
+                    .frame(width: 20, height: 20)
+                    .background(DS.Palette.surfaceSubtle, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canLeft)
+            .help(L("左移一位", "Move left"))
+
+            Button {
+                moveItem(at: rIdx, toIndex: rIdx + 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.8, weight: .bold))
+                    .foregroundStyle(canRight ? Color.primary : Color.secondary.opacity(0.25))
+                    .frame(width: 20, height: 20)
+                    .background(DS.Palette.surfaceSubtle, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRight)
+            .help(L("右移一位", "Move right"))
+
+            Button {
+                moveItem(at: rIdx, toIndex: items.count - 1)
+            } label: {
+                Image(systemName: "arrow.right.to.line")
+                    .font(.system(size: 8.8, weight: .semibold))
+                    .foregroundStyle(canRight ? Color.secondary : Color.secondary.opacity(0.25))
+                    .frame(width: 20, height: 20)
+                    .background(DS.Palette.surfaceSubtle, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRight)
+            .help(L("移到菜单栏最右侧", "Move to rightmost"))
+        }
+    }
+
+    @ViewBuilder
+    private func rowContextMenu(item: MenuBarItemInfo, realIdx: Int?) -> some View {
+        Button(L("打开 / 激活 \(item.appName)", "Open / Activate \(item.appName)")) {
+            MenuBarFinderService.triggerOrActivate(item)
+            onClose()
+        }
+        if canReorder, let rIdx = realIdx {
+            if rIdx > 0 {
+                Button(L("左移一位", "Move Left")) {
+                    moveItem(at: rIdx, toIndex: rIdx - 1)
+                }
+                Button(L("移到菜单栏最左侧", "Move to Leftmost")) {
+                    moveItem(at: rIdx, toIndex: 0)
+                }
+            }
+            if rIdx < items.count - 1 {
+                Button(L("右移一位", "Move Right")) {
+                    moveItem(at: rIdx, toIndex: rIdx + 1)
+                }
+                Button(L("移到菜单栏最右侧", "Move to Rightmost")) {
+                    moveItem(at: rIdx, toIndex: items.count - 1)
+                }
+            }
+        }
+        Button(L("在 Finder 中显示", "Reveal in Finder")) {
+            MenuBarFinderService.revealApp(pid: item.pid)
+        }
+        Divider()
+        Button(L("退出 \(item.appName)", "Quit \(item.appName)"), role: .destructive) {
+            guard MonitorStore.shared.confirmAction(
+                L("退出 \(item.appName)？", "Quit \(item.appName)?"),
+                detail: L("未保存的工作可能丢失。", "Unsaved changes may be lost.")
+            ) else { return }
+            NSRunningApplication(processIdentifier: item.pid)?.terminate()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { refreshItems() }
         }
     }
 
