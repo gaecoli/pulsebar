@@ -446,6 +446,7 @@ extension MonitorStore {
         let extDir = Bundle.main.resourceURL?.appendingPathComponent("chrome-ext").path ?? ""
         bgQueue.async { [weak self] in
             guard let self else { return }
+            _ = ChromeShieldService.installNativeHostManifests()
             let fm = FileManager.default
             for rel in ["Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage", "GrShaderCache", "GraphiteDawnCache", "ShaderCache"] {
                 try? fm.removeItem(atPath: (profileDir as NSString).appendingPathComponent(rel))
@@ -464,7 +465,46 @@ extension MonitorStore {
                 args.append("--load-extension=\(extDir)")
             }
             let (code, _) = self.runQuickProcess(path: "/usr/bin/open", args: args)
+            let shield = ChromeShieldService.status()
+            DispatchQueue.main.async {
+                self.chromeShieldStatus = shield
+            }
             self.showToast(code == 0 ? L("已启动隔离浏览器 (\(safeTZ))", "Launched isolated browser (\(safeTZ))") : L("启动浏览器失败", "Failed to launch browser"))
+        }
+    }
+
+    func installChromeShieldSync() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let browsers = ChromeShieldService.installNativeHostManifests()
+            let shield = ChromeShieldService.status()
+            let parsed = self.ledger.runDiagnostics()
+            DispatchQueue.main.async {
+                self.chromeShieldStatus = shield
+                self.doctorLines = parsed
+                if browsers.isEmpty {
+                    self.showToast(L("安装 0 端口联动失败", "Failed to install Native Messaging host"))
+                } else {
+                    self.showToast(L("已启用 0 端口联动（\(browsers.joined(separator: " / "))）", "Native Messaging enabled (\(browsers.joined(separator: ", ")))"))
+                }
+            }
+        }
+    }
+
+    func revealChromeExtensionFolder() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = ChromeShieldService.installNativeHostManifests()
+            let shield = ChromeShieldService.status()
+            DispatchQueue.main.async {
+                self.chromeShieldStatus = shield
+                if let dir = shield.extensionPath {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: dir)
+                    self.showToast(L("已在 Finder 打开扩展目录，可在 chrome://extensions 加载", "Opened chrome-ext folder — load unpacked in chrome://extensions"))
+                } else {
+                    self.showToast(L("未找到内置扩展目录", "Bundled chrome-ext folder not found"))
+                }
+            }
         }
     }
 }

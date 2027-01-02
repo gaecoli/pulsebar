@@ -2,6 +2,14 @@
 
 All notable changes to PulseBar are documented here.
 
+## [v2.2.23] - 2027-01-02
+
+### Privacy & Security
+- **Chrome Privacy Shield (MV3 `v2.0.0`)**: Upgraded bundled `chrome-ext` with `declarativeNetRequest` rules (`rules_local_shield.json`) blocking external third-party websites from probing `localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0`, `*.local`, and RFC1918/link-local LAN subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`) while preserving local dev & first-party router pages; popup shows live blocked scan counter, recent blocked probes, and adaptive light/dark UI.
+- **Zero-Open-Port Native Messaging Sync**: Replaced obsolete `127.0.0.1:9199` polling with official Chrome Native Messaging (`dev.gaecoli.pulsebar` over stdio, deterministic extension ID `nnklblicagnmkkmeaoapopfedchnfino`, symlink-safe manifest installation across Chrome/Brave/Arc/Edge/Chromium) and removed all `data-pb-*` DOM attributes from `<html>`.
+- **Local Port Exposure Audit**: Classified listening TCP ports into **LAN-exposed** (`0.0.0.0` / `*` / `::` / LAN IP) vs **Loopback-only** (`127.0.0.1` / `::1`) with exposed-first sorting, expandable list, `pulsebar ports` & `pulsebar chrome-shield` CLI commands, and a dedicated Chrome Privacy Shield card in System Health.
+- **Docs & Tests**: Documented Chrome Privacy Shield & Port Exposure Audit in `README.md` and `docs/index.html`; expanded isolated zero-pollution regression suite to **846 passed + 34 incremental regressions**.
+
 ## [v2.2.22] - 2027-01-02
 
 ### Design & UX

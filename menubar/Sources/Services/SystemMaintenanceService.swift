@@ -393,12 +393,34 @@ enum PulseBarSystemOps {
     // MARK: - On-Demand Local Listening TCP Ports (Zero background polling, identity-verified PID termination)
 
     struct ListeningPort: Identifiable, Hashable {
+        enum Exposure: String, Hashable {
+            case loopback
+            case lanExposed
+        }
+
         var id: String { "\(pid):\(port)" }
         let pid: Int32
         let process: String
         let port: Int
         let address: String
         let startTimeSec: UInt64
+
+        var exposure: Exposure { Self.classifyAddress(address) }
+        var isLANExposed: Bool { exposure == .lanExposed }
+
+        static func classifyAddress(_ raw: String) -> Exposure {
+            let cleaned = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                .lowercased()
+            if cleaned == "127.0.0.1"
+                || cleaned == "::1"
+                || cleaned == "localhost"
+                || cleaned.hasPrefix("127.") {
+                return .loopback
+            }
+            return .lanExposed
+        }
 
         init(pid: Int32, process: String, port: Int, address: String, startTimeSec: UInt64 = 0) {
             self.pid = pid
@@ -428,8 +450,7 @@ enum PulseBarSystemOps {
         let (code, out) = runProcess(path: lsof, args: ["-nP", "-iTCP", "-sTCP:LISTEN"], timeoutSeconds: 4.0)
         guard code == 0, !out.isEmpty else { return [] }
 
-        var seen = Set<String>()
-        var result: [ListeningPort] = []
+        var byKey: [String: ListeningPort] = [:]
         for (idx, rawLine) in out.split(separator: "\n").enumerated() {
             if idx == 0 { continue } // header
             let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
@@ -441,12 +462,19 @@ enum PulseBarSystemOps {
             guard let port = Int(portStr) else { continue }
             let addr = String(nameField[..<colonIdx])
             let key = "\(pid):\(port)"
-            if seen.insert(key).inserted {
+            if let existing = byKey[key] {
+                if !existing.isLANExposed && ListeningPort.classifyAddress(addr) == .lanExposed {
+                    byKey[key] = ListeningPort(pid: pid, process: cmd, port: port, address: addr, startTimeSec: existing.startTimeSec)
+                }
+            } else {
                 let startSec = processStartTimeSec(pid: pid) ?? 0
-                result.append(ListeningPort(pid: pid, process: cmd, port: port, address: addr, startTimeSec: startSec))
+                byKey[key] = ListeningPort(pid: pid, process: cmd, port: port, address: addr, startTimeSec: startSec)
             }
         }
-        return result.sorted { $0.port < $1.port }
+        return byKey.values.sorted { a, b in
+            if a.isLANExposed != b.isLANExposed { return a.isLANExposed }
+            return a.port < b.port
+        }
     }
 
     /// Re-verifies process identity, start time & port ownership right before sending SIGTERM (prevents PID reuse accidents).

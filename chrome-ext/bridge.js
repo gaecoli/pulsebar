@@ -1,16 +1,22 @@
 (function () {
   const DEFAULTS = { enabled: true, tz: "America/Los_Angeles", locale: "en-US" };
+  const EVENT_NAME = "pb_tz_sync_v2";
 
+  // Deliver config strictly via an ephemeral in-memory event (zero persistent data-* attributes on <html>)
   function pushToPage(cfg) {
-    const el = document.documentElement;
-    if (!el) return;
-    el.dataset.pbEnabled = cfg.enabled ? "1" : "0";
-    el.dataset.pbTz = cfg.tz || "America/Los_Angeles";
-    el.dataset.pbLocale = cfg.locale || "en-US";
-    window.dispatchEvent(new CustomEvent("__pulsebar_tz_cfg", { detail: cfg }));
+    window.dispatchEvent(
+      new CustomEvent(EVENT_NAME, {
+        detail: {
+          enabled: !!cfg.enabled,
+          tz: cfg.tz || DEFAULTS.tz,
+          locale: cfg.locale || DEFAULTS.locale
+        }
+      })
+    );
   }
 
   chrome.storage.local.get(DEFAULTS, (cfg) => {
+    if (chrome.runtime.lastError || !cfg) return;
     pushToPage(cfg);
   });
 

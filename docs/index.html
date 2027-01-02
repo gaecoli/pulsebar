@@ -59,7 +59,7 @@
 <body>
   <main class="wrap">
     <div class="topbar">
-      <div class="brand"><span class="brand-dot"></span>PulseBar <span style="color:var(--muted);font-weight:500">v2.2.22</span></div>
+      <div class="brand"><span class="brand-dot"></span>PulseBar <span style="color:var(--muted);font-weight:500">v2.2.23</span></div>
       <div class="nav-right">
         <a href="https://github.com/gaecoli/pulsebar" style="font-size:13px;font-weight:600">GitHub ↗</a>
         <div class="lang-switch" role="tablist" aria-label="Language">
@@ -78,7 +78,7 @@
       <span class="badge">Apple Silicon &amp; Intel</span>
       <span class="badge" data-zh="0 后台守护进程" data-en="0 Background Daemons"></span>
       <span class="badge" data-zh="44 套官方 AI 图标" data-en="44 Official AI Icons"></span>
-      <span class="badge" data-zh="858 项隔离回归通过" data-en="858 Isolated Tests Pass"></span>
+      <span class="badge" data-zh="880 项隔离回归通过" data-en="880 Isolated Tests Pass"></span>
       <span class="badge">MIT</span>
     </div>
 
@@ -123,10 +123,14 @@
         <h3 data-zh="外设与刘海屏助手" data-en="Devices &amp; Menu Bar Finder"></h3>
         <p data-zh="外接屏 DDC/CI 亮度与输入源切换、坏点检测、清洁锁屏、蓝牙小电池与 ⌘K 全局菜单栏图标查找器。" data-en="External DDC/CI display controls, dead-pixel test, clean-screen lock, Bluetooth mini-batteries, and ⌘K icon finder."></p>
       </div>
+      <div class="card">
+        <h3 data-zh="Chrome 隐私盾与暴露面审计" data-en="Chrome Privacy Shield &amp; Port Audit"></h3>
+        <p data-zh="内置 MV3 扩展拦截公网页面扫描 localhost / 局域网端口、防 WebRTC 内网 IP 泄漏、零开放端口 Native Messaging 联动，并在主面板标出 0.0.0.0 对外暴露端口。" data-en="Bundled MV3 extension blocks external localhost/LAN port scans, prevents WebRTC IP leaks, syncs over zero-open-port Native Messaging, and audits LAN-exposed 0.0.0.0 ports."></p>
+      </div>
     </section>
 
     <section class="bench-box">
-      <h2 data-zh="实测性能基准（v2.2.22 · Apple Silicon）" data-en="Measured Benchmarks (v2.2.22 · Apple Silicon)"></h2>
+      <h2 data-zh="实测性能基准（v2.2.23 · Apple Silicon）" data-en="Measured Benchmarks (v2.2.23 · Apple Silicon)"></h2>
       <p class="bench-sub" data-zh="同步核心路径全部低于 5ms；CLI 耗时已含 macOS 约 5ms 进程冷启动开销。" data-en="All synchronous telemetry stays well under 5 ms; CLI timings include ~5 ms macOS process spawn overhead."></p>
       <div class="bar-row"><span class="bar-lbl">SyncTick (CPU+Mem+Net+Load)</span><div class="bar-track"><div class="bar-fill ok" style="width:1.2%"></div></div><span class="bar-val">P99 0.50 ms</span></div>
       <div class="bar-row"><span class="bar-lbl">DiskLens quickList /Apps</span><div class="bar-track"><div class="bar-fill ok" style="width:0.8%"></div></div><span class="bar-val">P99 0.13 ms</span></div>

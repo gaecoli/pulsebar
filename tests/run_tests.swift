@@ -5064,6 +5064,93 @@ enum PulseBarTestRunner {
                    "Ledger write followup D: retry with normal hooks writes all pending updates and clears block")
         }
 
+        // 65. Local Port Exposure Classification & Chrome Privacy Shield (Zero-Open-Port Native Messaging)
+        do {
+            let loopbackAddrs = ["127.0.0.1", "127.0.0.53", "::1", "[::1]", "localhost", " LOCALHOST "]
+            for addr in loopbackAddrs {
+                expect(PulseBarSystemOps.ListeningPort.classifyAddress(addr) == .loopback,
+                       "Port exposure: \(addr) classified as loopback")
+            }
+            let exposedAddrs = ["*", "0.0.0.0", "::", "[::]", "192.168.5.9", "10.0.0.2", "172.16.1.4"]
+            for addr in exposedAddrs {
+                expect(PulseBarSystemOps.ListeningPort.classifyAddress(addr) == .lanExposed,
+                       "Port exposure: \(addr) classified as LAN-exposed")
+            }
+            let sampleExposed = PulseBarSystemOps.ListeningPort(pid: 100, process: "node", port: 3000, address: "*")
+            let sampleLocal = PulseBarSystemOps.ListeningPort(pid: 101, process: "postgres", port: 5432, address: "127.0.0.1")
+            expect(sampleExposed.isLANExposed && !sampleLocal.isLANExposed,
+                   "Port exposure: ListeningPort.isLANExposed reflects address classification")
+
+            // Native Messaging manifest installation + symlink protection in isolated home
+            let tmpHome = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("pulsebar-shield-test-\(UUID().uuidString)")
+            try? fm.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tmpHome) }
+
+            let fakeBin = tmpHome.appendingPathComponent("PulseBar")
+            fm.createFile(atPath: fakeBin.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+
+            let installed = ChromeShieldService.installNativeHostManifests(binaryPath: fakeBin.path, home: tmpHome.path)
+            expect(installed.contains("Chrome"), "ChromeShield: installs Native Messaging manifest for Chrome")
+            let st = ChromeShieldService.status(home: tmpHome.path, bundleResourceURL: nil)
+            expect(st.nativeHostInstalled && st.installedBrowsers.contains("Chrome"),
+                   "ChromeShield: status detects installed Native Messaging manifest")
+
+            // Symlink manifest refusal
+            let nmhFile = tmpHome
+                .appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts/\(ChromeShieldService.nativeHostName).json")
+            let decoy = tmpHome.appendingPathComponent("decoy.json")
+            try? Data("untouched".utf8).write(to: decoy)
+            try? fm.removeItem(at: nmhFile)
+            try? fm.createSymbolicLink(atPath: nmhFile.path, withDestinationPath: decoy.path)
+            let symInstalled = ChromeShieldService.installNativeHostManifests(binaryPath: fakeBin.path, home: tmpHome.path)
+            expect(symInstalled.isEmpty && (try? Data(contentsOf: decoy)) == Data("untouched".utf8),
+                   "ChromeShield: refuses to overwrite symlink Native Messaging manifest")
+
+            // Real Pipe round-trip of 4-byte LE Native Messaging framing
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            let req = Data("{\"type\":\"GET_STATUS\",\"refresh\":false}".utf8)
+            inPipe.fileHandleForWriting.write(ChromeShieldService.encodeNativeMessage(req))
+            try? inPipe.fileHandleForWriting.close()
+            let rc = ChromeShieldService.runNativeMessagingLoop(
+                input: inPipe.fileHandleForReading,
+                output: outPipe.fileHandleForWriting,
+                version: "2.2.22-test"
+            )
+            try? outPipe.fileHandleForWriting.close()
+            let rawOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+            expect(rc == 0 && rawOut.count > 4, "ChromeShield: native messaging loop returns framed payload")
+            let respLen = rawOut.prefix(4).withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
+            let respBody = rawOut.dropFirst(4)
+            let respObj = (try? JSONSerialization.jsonObject(with: Data(respBody)) as? [String: Any]) ?? [:]
+            expect(respLen == respBody.count
+                   && (respObj["ok"] as? Bool) == true
+                   && (respObj["version"] as? String) == "2.2.22-test"
+                   && !((respObj["tz"] as? String) ?? "").isEmpty,
+                   "ChromeShield: native messaging response JSON and length header are valid")
+
+            // Verify chrome-ext bundle files on disk (if running from repo root)
+            let extDir = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("chrome-ext")
+            if fm.fileExists(atPath: extDir.appendingPathComponent("manifest.json").path) {
+                let mData = (try? Data(contentsOf: extDir.appendingPathComponent("manifest.json"))) ?? Data()
+                let mStr = String(decoding: mData, as: UTF8.self)
+                let mObj = (try? JSONSerialization.jsonObject(with: mData) as? [String: Any]) ?? [:]
+                let perms = (mObj["permissions"] as? [String]) ?? []
+                expect(!mStr.contains("9199")
+                       && perms.contains("nativeMessaging")
+                       && perms.contains("declarativeNetRequest")
+                       && mObj["host_permissions"] == nil
+                       && !((mObj["key"] as? String) ?? "").isEmpty,
+                       "ChromeShield: manifest uses zero-open-port nativeMessaging & deterministic key (no 9199)")
+                let rData = (try? Data(contentsOf: extDir.appendingPathComponent("rules_local_shield.json"))) ?? Data()
+                let rules = (try? JSONSerialization.jsonObject(with: rData) as? [[String: Any]]) ?? []
+                expect(rules.count >= 6, "ChromeShield: rules_local_shield.json parses with localhost/LAN block rules")
+                let bridgeStr = (try? String(contentsOf: extDir.appendingPathComponent("bridge.js"), encoding: .utf8)) ?? ""
+                expect(!bridgeStr.contains("dataset.pb"), "ChromeShield: bridge.js leaves zero data-pb-* attributes on <html>")
+            }
+        }
+
         print("PulseBar Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

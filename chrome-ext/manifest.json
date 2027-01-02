@@ -1,18 +1,26 @@
 {
   "manifest_version": 3,
-  "name": "PulseBar AI Shield",
-  "version": "1.0.0",
-  "description": "Zero-invasion timezone alignment for foreign AI sites + WebRTC IP leak protection, synced with PulseBar.",
+  "name": "PulseBar Privacy Shield",
+  "version": "2.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzx7z/AmlqYy44c6XB4OPRen4tr/lyl98lVHSNh41URiUtpFRlM1/lOr+B4K5vLuoaV4u14wIBA011uARxSoyhnd0jmEqsXAAkZPT/kEBz0Y2/4uUdporItESSkKDfiyzSFgsQ+1Abw6hbKG4hGsaoMqsehooHfzLyGiKdtjrzU1JyM7fbyIXkG0uy8OMs+Oij1gAUyE+DoYAIO6uSSzBbaURWIu/mKnEf9x8qTdNLj+xn4t4pgZMfp8IgSoV7/pBTh+RQjiOAtiTGqjAlJNIC34eVOchXVRjuf2vksWA7uoigKUrOkKexzBDZZcYYI+Zdi9b3MKY2zg9FCCahzmpxwIDAQAB",
+  "description": "Blocks external web pages from scanning localhost/LAN ports, prevents WebRTC local IP leaks, and syncs via zero-open-port Native Messaging with PulseBar.",
   "icons": {
     "128": "icon128.png"
   },
   "permissions": [
     "privacy",
     "storage",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "declarativeNetRequestFeedback",
+    "nativeMessaging"
   ],
   "declarative_net_request": {
     "rule_resources": [
+      {
+        "id": "local_port_shield",
+        "enabled": true,
+        "path": "rules_local_shield.json"
+      },
       {
         "id": "ai_accept_lang",
         "enabled": true,
@@ -20,9 +28,6 @@
       }
     ]
   },
-  "host_permissions": [
-    "http://127.0.0.1:9199/*"
-  ],
   "background": {
     "service_worker": "background.js"
   },

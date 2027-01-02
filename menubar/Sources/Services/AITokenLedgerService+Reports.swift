@@ -631,12 +631,13 @@ extension AITokenLedgerService {
         let envTZ = ProcessInfo.processInfo.environment["TZ"] ?? ""
         rows.append((true, "零入侵时区隔离", envTZ.isEmpty ? "未污染全局时区，按应用独立隔离" : "已隔离 TZ=\(envTZ)"))
 
-        let extPaths = [
-            Bundle.main.resourceURL?.appendingPathComponent("chrome-ext/manifest.json").path,
-            "/Applications/PulseBar.app/Contents/Resources/chrome-ext/manifest.json"
-        ].compactMap { $0 }
-        if extPaths.contains(where: { FileManager.default.fileExists(atPath: $0) }) {
-            rows.append((true, "Chrome 隔离扩展", "MV3 时区 + WebRTC + 语言伪装就绪"))
+        let shield = ChromeShieldService.status(home: home)
+        if shield.extensionBundled {
+            if shield.nativeHostInstalled {
+                rows.append((true, "Chrome 隐私盾", "MV3 防本机扫描 + WebRTC + 0 端口联动就绪"))
+            } else {
+                rows.append((true, "Chrome 隐私盾", "MV3 防本机扫描 + WebRTC 已内置 · 未启用 0 端口联动"))
+            }
         }
 
         let hygiene = PulseBarHygiene.scan(home: home, includeSystem: false, includeInstallers: true)

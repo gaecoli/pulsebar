@@ -22,6 +22,8 @@ extension MonitorStore {
                     scanDiskSpace(path: lastDiskPath, force: false)
                     prewarmQuickDiskScopes()
                 }
+            } else if selectedTab == .startup && listeningPorts.isEmpty && !isScanningPorts {
+                refreshListeningPorts()
             }
             if !doctorLines.isEmpty && analyzeReport != nil { return }
         }
@@ -36,6 +38,9 @@ extension MonitorStore {
                 prewarmQuickDiskScopes()
             }
         }
+        if selectedTab == .startup && listeningPorts.isEmpty && !isScanningPorts {
+            refreshListeningPorts()
+        }
         lastMaintenanceScan = now
         let sessionGen = panelSessionGen
         bgQueue.async { [weak self] in
@@ -44,11 +49,13 @@ extension MonitorStore {
             let parsed = self.ledger.runDiagnostics()
             let analysis = PulseBarHygiene.analyze()
             let startups = PulseBarSystemOps.listStartupItems(includeSystemAgents: false)
+            let shield = ChromeShieldService.status()
             DispatchQueue.main.async {
                 guard self.visiblePanels > 0, self.panelSessionGen == sessionGen else { return }
                 self.doctorLines = parsed
                 self.analyzeReport = analysis
                 self.startupItems = startups
+                self.chromeShieldStatus = shield
                 self.hasCompletedInitialMaintenance = true
             }
         }

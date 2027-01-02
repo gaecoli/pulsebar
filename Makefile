@@ -21,6 +21,7 @@ test:
 		menubar/Sources/Services/DiskAnalyzerService.swift \
 		menubar/Sources/Services/AppUninstallerService.swift \
 		menubar/Sources/Services/EgressGeoService.swift \
+		menubar/Sources/Services/ChromeShieldService.swift \
 		menubar/Sources/Services/MachMetricsService.swift \
 		menubar/Sources/Services/SystemProcessSampler.swift \
 		menubar/Sources/Services/PrivacyMonitorService.swift \

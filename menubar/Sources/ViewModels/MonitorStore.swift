@@ -194,6 +194,8 @@ final class MonitorStore {
     var computeBreakdown: MachMetricsService.ComputeBreakdown?
     var localNetInfo: MachMetricsService.LocalNetworkInfo?
     var listeningPorts: [PulseBarSystemOps.ListeningPort] = []
+    var showAllListeningPorts = false
+    var chromeShieldStatus: ChromeShieldService.ShieldStatus = ChromeShieldService.status()
     var isScanningPorts = false
     var isScanningDisk = false
     var hasCompletedInitialMaintenance = false

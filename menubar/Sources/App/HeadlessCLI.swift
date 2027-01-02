@@ -10,9 +10,18 @@ enum HeadlessCLI {
     static func runIfRequested(args: [String]) -> Int32? {
         guard args.count >= 2 else { return nil }
         let sub = args[1]
+        if sub == "--native-host" || sub.hasPrefix("chrome-extension://") {
+            return ChromeShieldService.runNativeMessagingLoop()
+        }
         switch sub {
         case "status":
             return runStatus()
+        case "ports":
+            runPorts()
+            return 0
+        case "chrome-shield":
+            runChromeShield(args: Array(args.dropFirst(2)))
+            return 0
         case "doctor":
             let clean = args.contains("--clean")
             runDoctor(clean: clean)
@@ -87,6 +96,8 @@ enum HeadlessCLI {
           pulsebar startup         List user LaunchAgent startup items (add --all for /Library)
           pulsebar startup enable <label>   Enable & load a user LaunchAgent
           pulsebar startup disable <label>  Disable & unload a user LaunchAgent (reversible)
+          pulsebar ports           Audit local listening TCP ports (loopback vs LAN-exposed)
+          pulsebar chrome-shield [install|status]  Manage zero-open-port Chrome Native Messaging host
           pulsebar uninstall [list]         List installed apps & detected user leftovers
           pulsebar uninstall <name|id> [--dry-run] [--with-leftovers]
             --with-leftovers       Also move matching user data after reviewing it
@@ -464,6 +475,40 @@ enum HeadlessCLI {
                          it.axIndex.map(String.init) ?? "-",
                          it.windowTitle))
         }
+    }
+
+    private static func runPorts() {
+        let ports = PulseBarSystemOps.listListeningPorts()
+        let exposed = ports.filter(\.isLANExposed)
+        print("━━━ Listening TCP Ports (\(ports.count) total · \(exposed.count) LAN-exposed) ━━━")
+        if ports.isEmpty {
+            print("No listening TCP ports found.")
+            return
+        }
+        for p in ports {
+            let tag = p.isLANExposed ? "[LAN EXPOSED]" : "[loopback]   "
+            print(String(format: "  %@ :%-5d  %-16@  %-20@  PID %d",
+                         tag as NSString, p.port, p.address as NSString, p.process as NSString, p.pid))
+        }
+    }
+
+    private static func runChromeShield(args: [String]) {
+        let action = args.first ?? "status"
+        if action == "install" {
+            let installed = ChromeShieldService.installNativeHostManifests()
+            if installed.isEmpty {
+                print("Failed to install Chrome Native Messaging manifest.")
+            } else {
+                print("Installed zero-open-port Native Messaging host (\(ChromeShieldService.nativeHostName)) for: \(installed.joined(separator: ", "))")
+                print("Extension ID: \(ChromeShieldService.extensionID)")
+            }
+            return
+        }
+        let st = ChromeShieldService.status()
+        print("━━━ Chrome Privacy Shield ━━━")
+        print("Extension ID  : \(ChromeShieldService.extensionID)")
+        print("Extension Dir : \(st.extensionPath ?? "not found")")
+        print("Native Host   : \(st.nativeHostInstalled ? "INSTALLED (\(st.installedBrowsers.joined(separator: ", ")))" : "NOT INSTALLED (run: pulsebar chrome-shield install)")")
     }
 
     private static func runOnceJSON() -> Int32 {

@@ -1,0 +1,113 @@
+[
+  {
+    "id": 101,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||localhost^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 102,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||127.0.0.1^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 103,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||0.0.0.0^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 104,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||[::1]^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 105,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||[::]^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 106,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||local^",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 107,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "regexFilter": "^https?://(127\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)[0-9.]+(:[0-9]+)?(/|$)",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "xmlhttprequest", "websocket", "script", "image", "stylesheet",
+        "font", "media", "object", "ping", "csp_report", "sub_frame", "other"
+      ]
+    }
+  },
+  {
+    "id": 108,
+    "priority": 2,
+    "action": { "type": "block" },
+    "condition": {
+      "regexFilter": "^wss?://(127\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)[0-9.]+(:[0-9]+)?(/|$)",
+      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["localhost", "127.0.0.1", "0.0.0.0", "local"],
+      "resourceTypes": [
+        "websocket", "other"
+      ]
+    }
+  }
+]

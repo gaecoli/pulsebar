@@ -3,78 +3,209 @@
 <head>
   <meta charset="utf-8" />
   <style>
+    :root {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --subtle: #f1f4f9;
+      --line: #dfe4ec;
+      --text: #101828;
+      --muted: #5b6678;
+      --accent: #2973f0;
+      --accent-bg: rgba(41, 115, 240, 0.11);
+      --green: #1f9d63;
+      --green-bg: rgba(31, 157, 99, 0.12);
+      --amber: #c77710;
+      --amber-bg: rgba(217, 130, 24, 0.13);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101520;
+        --card: #181e2b;
+        --subtle: #1f2737;
+        --line: #2a3346;
+        --text: #f3f5f8;
+        --muted: #98a2b3;
+        --accent: #52a9ff;
+        --accent-bg: rgba(82, 169, 255, 0.15);
+        --green: #34d399;
+        --green-bg: rgba(52, 211, 153, 0.15);
+        --amber: #f5b942;
+        --amber-bg: rgba(245, 185, 66, 0.15);
+      }
+    }
+    * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 268px;
-      padding: 14px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: #0f131a;
-      color: #f3f5f8;
+      width: 308px;
+      padding: 13px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
     }
-    .hdr { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-    .hdr img { width: 26px; height: 26px; border-radius: 6px; }
-    .title { font-size: 13px; font-weight: 700; }
-    .sub { font-size: 10px; color: #8c96a6; }
+    .hdr { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
+    .hdr img { width: 28px; height: 28px; border-radius: 7px; }
+    .title { font-size: 13px; font-weight: 700; line-height: 1.2; }
+    .sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
     .card {
-      background: rgba(255,255,255,0.06);
-      border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 12px;
-      padding: 10px;
-      margin-bottom: 10px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      padding: 10px 11px;
+      margin-bottom: 9px;
     }
-    .row { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 12px; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #5eead4; }
-    .badge { padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 600; }
-    .ok { background: rgba(52,211,153,0.18); color: #34d399; }
-    .off { background: rgba(251,146,60,0.18); color: #fb923c; }
-    button {
-      width: 100%;
-      padding: 7px;
-      border-radius: 8px;
-      border: 1px solid rgba(94,234,212,0.35);
-      background: rgba(94,234,212,0.14);
-      color: #5eead4;
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin: 5px 0;
       font-size: 11.5px;
+    }
+    .row:first-child { margin-top: 0; }
+    .row:last-child { margin-bottom: 0; }
+    .label-sub { display: block; font-size: 10px; color: var(--muted); margin-top: 1px; }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .badge {
+      padding: 2px 7.5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ok { background: var(--green-bg); color: var(--green); }
+    .warn { background: var(--amber-bg); color: var(--amber); }
+    .accent { background: var(--accent-bg); color: var(--accent); }
+    .toggle-row { cursor: pointer; padding: 2px 0; }
+    input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
+    .blocked-list {
+      margin-top: 7px;
+      max-height: 108px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .blocked-item {
+      background: var(--subtle);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 5px 7px;
+      font-size: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .blocked-route {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .blocked-empty {
+      margin-top: 6px;
+      font-size: 10.5px;
+      color: var(--muted);
+      background: var(--subtle);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+    .actions { display: flex; gap: 7px; }
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      font-size: 11px;
       font-weight: 600;
       cursor: pointer;
     }
-    button:hover { background: rgba(94,234,212,0.22); }
-    input[type="checkbox"] { accent-color: #34d399; cursor: pointer; }
+    button.primary {
+      background: var(--accent-bg);
+      border-color: rgba(41, 115, 240, 0.28);
+      color: var(--accent);
+    }
+    button:hover { filter: brightness(0.97); }
+    .link-btn {
+      flex: 0;
+      padding: 2px 6px;
+      font-size: 10px;
+      font-weight: 500;
+      border-radius: 6px;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
   <div class="hdr">
     <img src="icon128.png" alt="PulseBar" />
     <div>
-      <div class="title">PulseBar AI Shield</div>
-      <div class="sub">主浏览器无侵入 · 仅对国外 AI 站生效</div>
+      <div class="title">PulseBar Privacy Shield</div>
+      <div class="sub">防本机/局域网扫描 · WebRTC 护盾 · 0 开放端口联动</div>
     </div>
   </div>
+
   <div class="card">
     <div class="row">
-      <span>出口时区</span>
-      <span id="tz" class="mono">--</span>
+      <span>PulseBar 联动</span>
+      <span id="status" class="badge warn">检测中</span>
     </div>
     <div class="row">
       <span>出口地区</span>
       <span id="place" class="mono">--</span>
     </div>
     <div class="row">
-      <span>PulseBar 联动</span>
-      <span id="status" class="badge off">检测中</span>
+      <span>对齐时区</span>
+      <span id="tz" class="mono">--</span>
     </div>
   </div>
+
   <div class="card">
-    <label class="row">
-      <span>启用 AI 时区对齐</span>
-      <input id="enabled" type="checkbox" />
+    <label class="row toggle-row">
+      <div>
+        <div>防外部扫描本机/局域网</div>
+        <span class="label-sub">拦截公网页面探测 127.0.0.1 / localhost / 内网</span>
+      </div>
+      <input id="localScanShield" type="checkbox" />
     </label>
-    <label class="row">
-      <span>WebRTC 防 IP 泄漏</span>
+    <label class="row toggle-row">
+      <div>
+        <div>WebRTC 防内网 IP 泄漏</div>
+        <span class="label-sub">禁用非代理 UDP 候选地址</span>
+      </div>
       <input id="webrtc" type="checkbox" />
     </label>
+    <label class="row toggle-row">
+      <div>
+        <div>出口时区与语言对齐</div>
+        <span class="label-sub">无 DOM 痕迹注入，仅作用于配置站点</span>
+      </div>
+      <input id="enabled" type="checkbox" />
+    </label>
   </div>
-  <button id="syncBtn">同步最新出口时区</button>
+
+  <div class="card">
+    <div class="row">
+      <span>已拦截外部本机探测</span>
+      <div style="display:flex;align-items:center;gap:5px;">
+        <span id="blockedCount" class="badge accent">0 次</span>
+        <button id="clearBtn" class="link-btn" type="button">清空</button>
+      </div>
+    </div>
+    <div id="blockedList" class="blocked-list"></div>
+  </div>
+
+  <div class="actions">
+    <button id="syncBtn" class="primary" type="button">同步 PulseBar 状态</button>
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>

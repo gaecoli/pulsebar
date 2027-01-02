@@ -76,6 +76,7 @@ extension PopoverView {
         VStack(spacing: DS.Spacing.md) {
             maintenanceStartupCard
             maintenancePortsCard
+            maintenanceChromeShieldCard
             maintenanceDoctorCard
         }
     }

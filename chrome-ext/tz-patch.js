@@ -1,6 +1,7 @@
 (function () {
-  if (window.__pulsebarTzPatched) return;
-  window.__pulsebarTzPatched = true;
+  const GUARD_SYM = Symbol.for("pb.tz.v2");
+  if (window[GUARD_SYM]) return;
+  Object.defineProperty(window, GUARD_SYM, { value: true, enumerable: false, configurable: false });
 
   const OrigDTF = Intl.DateTimeFormat;
   const OrigResolved = OrigDTF.prototype.resolvedOptions;
@@ -14,21 +15,16 @@
 
   let cfg = { enabled: true, tz: "America/Los_Angeles", locale: "en-US" };
 
-  function readCfg() {
-    const ds = document.documentElement?.dataset;
-    if (ds && ds.pbTz) {
-      cfg.enabled = ds.pbEnabled !== "0";
-      cfg.tz = ds.pbTz;
-      cfg.locale = ds.pbLocale || "en-US";
+  window.addEventListener("pb_tz_sync_v2", (e) => {
+    if (e?.detail && typeof e.detail === "object") {
+      cfg = {
+        enabled: !!e.detail.enabled,
+        tz: e.detail.tz || cfg.tz,
+        locale: e.detail.locale || cfg.locale
+      };
     }
-    return cfg;
-  }
-
-  window.addEventListener("__pulsebar_tz_cfg", (e) => {
-    if (e?.detail) cfg = { ...cfg, ...e.detail };
   });
 
-  // Compute exact UTC offset in minutes (same sign as Date.prototype.getTimezoneOffset: West = positive, e.g. PST = 480)
   function getOffsetMinutesForTZ(date, tz) {
     try {
       const parts = new OrigDTF("en-US", {
@@ -77,11 +73,10 @@
 
   // 1. Patch Intl.DateTimeFormat
   function PatchedDTF(locales, options) {
-    const c = readCfg();
-    if (!c.enabled) return new OrigDTF(locales, options);
+    if (!cfg.enabled) return new OrigDTF(locales, options);
     const opts = options ? { ...options } : {};
-    if (!opts.timeZone) opts.timeZone = c.tz;
-    const loc = locales === undefined ? c.locale : locales;
+    if (!opts.timeZone) opts.timeZone = cfg.tz;
+    const loc = locales === undefined ? cfg.locale : locales;
     return new OrigDTF(loc, opts);
   }
   PatchedDTF.prototype = OrigDTF.prototype;
@@ -90,16 +85,14 @@
 
   OrigDTF.prototype.resolvedOptions = function () {
     const res = OrigResolved.call(this);
-    const c = readCfg();
-    if (c.enabled && !res.timeZone) res.timeZone = c.tz;
+    if (cfg.enabled && !res.timeZone) res.timeZone = cfg.tz;
     return res;
   };
 
   // 2. Patch Date.prototype.getTimezoneOffset
   Date.prototype.getTimezoneOffset = function () {
-    const c = readCfg();
-    if (!c.enabled || isNaN(this.getTime())) return OrigGetOffset.call(this);
-    return getOffsetMinutesForTZ(this, c.tz);
+    if (!cfg.enabled || isNaN(this.getTime())) return OrigGetOffset.call(this);
+    return getOffsetMinutesForTZ(this, cfg.tz);
   };
 
   // 3. Patch Date.prototype.toString / toTimeString / toDateString
@@ -122,60 +115,53 @@
   }
 
   Date.prototype.toDateString = function () {
-    const c = readCfg();
-    if (!c.enabled || isNaN(this.getTime())) return OrigToDateString.call(this);
-    const m = shiftedParts(this, c.tz);
+    if (!cfg.enabled || isNaN(this.getTime())) return OrigToDateString.call(this);
+    const m = shiftedParts(this, cfg.tz);
     return `${m.weekday} ${m.month} ${m.day} ${m.year}`;
   };
 
   Date.prototype.toTimeString = function () {
-    const c = readCfg();
-    if (!c.enabled || isNaN(this.getTime())) return OrigToTimeString.call(this);
-    const m = shiftedParts(this, c.tz);
-    const off = getOffsetMinutesForTZ(this, c.tz);
-    return `${m.hour}:${m.minute}:${m.second} ${formatGMTOffset(off)} (${getTZLongName(this, c.tz)})`;
+    if (!cfg.enabled || isNaN(this.getTime())) return OrigToTimeString.call(this);
+    const m = shiftedParts(this, cfg.tz);
+    const off = getOffsetMinutesForTZ(this, cfg.tz);
+    return `${m.hour}:${m.minute}:${m.second} ${formatGMTOffset(off)} (${getTZLongName(this, cfg.tz)})`;
   };
 
   Date.prototype.toString = function () {
-    const c = readCfg();
-    if (!c.enabled || isNaN(this.getTime())) return OrigToString.call(this);
+    if (!cfg.enabled || isNaN(this.getTime())) return OrigToString.call(this);
     return `${this.toDateString()} ${this.toTimeString()}`;
   };
 
   // 4. Patch toLocale*String
   Date.prototype.toLocaleString = function (locales, options) {
-    const c = readCfg();
-    if (!c.enabled) return OrigToLocaleString.call(this, locales, options);
+    if (!cfg.enabled) return OrigToLocaleString.call(this, locales, options);
     const opts = options ? { ...options } : {};
-    if (!opts.timeZone) opts.timeZone = c.tz;
-    return OrigToLocaleString.call(this, locales === undefined ? c.locale : locales, opts);
+    if (!opts.timeZone) opts.timeZone = cfg.tz;
+    return OrigToLocaleString.call(this, locales === undefined ? cfg.locale : locales, opts);
   };
 
   Date.prototype.toLocaleDateString = function (locales, options) {
-    const c = readCfg();
-    if (!c.enabled) return OrigToLocaleDateString.call(this, locales, options);
+    if (!cfg.enabled) return OrigToLocaleDateString.call(this, locales, options);
     const opts = options ? { ...options } : {};
-    if (!opts.timeZone) opts.timeZone = c.tz;
-    return OrigToLocaleDateString.call(this, locales === undefined ? c.locale : locales, opts);
+    if (!opts.timeZone) opts.timeZone = cfg.tz;
+    return OrigToLocaleDateString.call(this, locales === undefined ? cfg.locale : locales, opts);
   };
 
   Date.prototype.toLocaleTimeString = function (locales, options) {
-    const c = readCfg();
-    if (!c.enabled) return OrigToLocaleTimeString.call(this, locales, options);
+    if (!cfg.enabled) return OrigToLocaleTimeString.call(this, locales, options);
     const opts = options ? { ...options } : {};
-    if (!opts.timeZone) opts.timeZone = c.tz;
-    return OrigToLocaleTimeString.call(this, locales === undefined ? c.locale : locales, opts);
+    if (!opts.timeZone) opts.timeZone = cfg.tz;
+    return OrigToLocaleTimeString.call(this, locales === undefined ? cfg.locale : locales, opts);
   };
 
-  // 5. Patch navigator.language & navigator.languages on foreign AI domains (aligns with Accept-Language: en-US)
+  // 5. Patch navigator.language & navigator.languages when alignment is enabled
   try {
     const origLangDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "language");
     const origLangsDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "languages");
     if (origLangDesc?.get) {
       Object.defineProperty(Navigator.prototype, "language", {
         get() {
-          const c = readCfg();
-          return c.enabled ? (c.locale || "en-US") : origLangDesc.get.call(this);
+          return cfg.enabled ? (cfg.locale || "en-US") : origLangDesc.get.call(this);
         },
         configurable: true
       });
@@ -183,9 +169,8 @@
     if (origLangsDesc?.get) {
       Object.defineProperty(Navigator.prototype, "languages", {
         get() {
-          const c = readCfg();
-          if (!c.enabled) return origLangsDesc.get.call(this);
-          const loc = c.locale || "en-US";
+          if (!cfg.enabled) return origLangsDesc.get.call(this);
+          const loc = cfg.locale || "en-US";
           const base = loc.split("-")[0];
           return Object.freeze(base && base !== loc ? [loc, base] : [loc]);
         },

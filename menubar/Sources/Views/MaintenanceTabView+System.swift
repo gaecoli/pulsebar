@@ -88,11 +88,19 @@ extension PopoverView {
     }
 
     var maintenancePortsCard: some View {
-        LiquidGlassCard(padding: 12) {
+        let exposedCount = store.listeningPorts.filter(\.isLANExposed).count
+        let visiblePorts = store.showAllListeningPorts
+            ? store.listeningPorts
+            : Array(store.listeningPorts.prefix(12))
+
+        return LiquidGlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
-                    CardIconBadge(systemName: "network", tint: DS.Palette.accent)
-                    Text(L("本地监听端口", "Listening TCP Ports"))
+                    CardIconBadge(
+                        systemName: "network",
+                        tint: exposedCount > 0 ? DS.Palette.warning : DS.Palette.accent
+                    )
+                    Text(L("本地监听端口 · 暴露面审计", "Listening Ports · Exposure Audit"))
                         .font(DS.Typography.sectionTitle)
                     if !store.listeningPorts.isEmpty {
                         Text("\(store.listeningPorts.count)")
@@ -102,6 +110,23 @@ extension PopoverView {
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 1.5)
                             .background(DS.Palette.accent.opacity(0.11), in: Capsule())
+
+                        if exposedCount > 0 {
+                            Text(L("\(exposedCount) 个对外暴露", "\(exposedCount) LAN-exposed"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.warning)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1.5)
+                                .background(DS.Palette.warning.opacity(0.12), in: Capsule())
+                        } else {
+                            Text(L("全部仅本机", "Loopback only"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DS.Palette.success)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1.5)
+                                .background(DS.Palette.success.opacity(0.11), in: Capsule())
+                        }
                     }
                     Spacer()
                     Button {
@@ -120,7 +145,7 @@ extension PopoverView {
                 }
 
                 if store.listeningPorts.isEmpty {
-                    Text(L("点击「刷新端口」按需查看本机 LISTEN 端口与进程（零后台轮询）", "Click Refresh to inspect local LISTEN ports on demand (zero polling)"))
+                    Text(L("点击「刷新端口」按需审计本机 LISTEN 端口及局域网暴露面（零后台轮询）", "Click Refresh to audit local LISTEN ports and LAN exposure on demand (zero polling)"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
@@ -130,18 +155,42 @@ extension PopoverView {
                         .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
                 } else {
                     VStack(spacing: 4.5) {
-                        ForEach(store.listeningPorts.prefix(15)) { p in
-                            HStack(spacing: 8) {
+                        ForEach(visiblePorts) { p in
+                            let exposed = p.isLANExposed
+                            let addrDisplay = p.address == "*" ? "0.0.0.0 / *" : p.address
+                            HStack(spacing: 7) {
                                 Text(":\(String(p.port))")
                                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(DS.Palette.accent)
+                                    .foregroundStyle(exposed ? DS.Palette.warning : DS.Palette.accent)
                                     .frame(width: 54, alignment: .leading)
                                 Text(p.process)
                                     .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
-                                Text("PID \(p.pid)")
+                                Text(exposed ? L("局域网暴露", "LAN") : L("仅本机", "Local"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(exposed ? DS.Palette.warning : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        (exposed ? DS.Palette.warning.opacity(0.13) : DS.Palette.cardFill.opacity(0.85)),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            exposed ? DS.Palette.warning.opacity(0.26) : DS.Palette.hairline,
+                                            lineWidth: 0.5
+                                        )
+                                    )
+                                    .help(exposed
+                                          ? L("监听在 \(addrDisplay)，同局域网设备或外部探测可能访问此端口", "Bound to \(addrDisplay) — reachable from LAN")
+                                          : L("仅监听在 \(addrDisplay)，外部设备无法直接连入", "Bound to \(addrDisplay) — loopback only"))
+                                Text(addrDisplay)
                                     .font(DS.Typography.code)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text("PID \(p.pid)")
+                                    .font(DS.Typography.code)
+                                    .foregroundStyle(.secondary.opacity(0.8))
                                 Spacer()
                                 if p.pid > 1 && p.pid != getpid() {
                                     Button {
@@ -160,8 +209,122 @@ extension PopoverView {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(DS.Palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .strokeBorder(exposed ? DS.Palette.warning.opacity(0.25) : DS.Palette.hairline, lineWidth: 0.5)
+                            )
                         }
+                    }
+
+                    if store.listeningPorts.count > 12 {
+                        Button {
+                            store.showAllListeningPorts.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(store.showAllListeningPorts
+                                     ? L("收起列表", "Show less")
+                                     : L("展开全部 \(store.listeningPorts.count) 个端口", "Show all \(store.listeningPorts.count) ports"))
+                                    .font(.system(size: 10, weight: .medium))
+                                Image(systemName: store.showAllListeningPorts ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(DS.Palette.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    var maintenanceChromeShieldCard: some View {
+        let st = store.chromeShieldStatus
+        return LiquidGlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    CardIconBadge(
+                        systemName: "shield.lefthalf.filled",
+                        tint: st.nativeHostInstalled ? DS.Palette.success : DS.Palette.accent
+                    )
+                    Text(L("Chrome 隐私盾（MV3 扩展）", "Chrome Privacy Shield (MV3)"))
+                        .font(DS.Typography.sectionTitle)
+                    Text(st.nativeHostInstalled
+                         ? L("0 端口联动就绪", "0-Port Sync Ready")
+                         : L("未启用联动", "Sync Not Installed"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(st.nativeHostInstalled ? DS.Palette.success : DS.Palette.warning)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            (st.nativeHostInstalled ? DS.Palette.success : DS.Palette.warning).opacity(0.11),
+                            in: Capsule()
+                        )
+                    Spacer()
+                }
+
+                Text(L(
+                    "拦截公网页面扫描本机 localhost / 127.0.0.1 / 局域网端口，启用 WebRTC 防内网 IP 泄漏，并通过 Native Messaging 与 PulseBar 零开放端口联动。",
+                    "Blocks external sites from scanning localhost / 127.0.0.1 / LAN ports, prevents WebRTC local IP leaks, and syncs via zero-open-port Native Messaging."
+                ))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 7) {
+                    Button {
+                        store.installChromeShieldSync()
+                    } label: {
+                        Label(
+                            st.nativeHostInstalled ? L("刷新 0 端口联动", "Refresh Sync") : L("启用 0 端口联动", "Enable 0-Port Sync"),
+                            systemImage: "link.badge.plus"
+                        )
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(DS.Palette.accent.opacity(0.11), in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.24), lineWidth: 0.5))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.revealChromeExtensionFolder()
+                    } label: {
+                        Label(L("打开扩展目录", "Reveal Extension"), systemImage: "folder")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.launchIsolatedChrome()
+                    } label: {
+                        Label(L("隔离浏览器", "Isolated Chrome"), systemImage: "safari")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(DS.Palette.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Palette.hairline, lineWidth: 0.5))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+                    if !st.installedBrowsers.isEmpty {
+                        Text(st.installedBrowsers.joined(separator: " · "))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
             }
