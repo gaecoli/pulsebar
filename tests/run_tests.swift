@@ -203,6 +203,11 @@ enum PulseBarTestRunner {
         Lang.set(.zh)
         expect(L("中文", "English") == "中文", "L() returns Chinese when Lang=.zh")
         Lang.set(origLang)
+        // Pin Chinese baseline in-memory so localized detail assertions stay deterministic
+        // on non-Chinese CI runners (English checks below explicitly toggle Lang.isChinese).
+        let origIsChinese = Lang.isChinese
+        Lang.isChinese = true
+        defer { Lang.isChinese = origIsChinese }
 
         // 2. AlertPolicy cooldown
         let t0 = Date(timeIntervalSince1970: 1_000_000)
